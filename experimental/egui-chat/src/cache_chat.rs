@@ -203,6 +203,7 @@ enum Request {
         peer: i64,
         muted: bool,
     },
+    PeerInfo(i64),
     Page {
         peer: i64,
         before: Option<i32>,
@@ -217,6 +218,7 @@ enum Request {
 enum Update {
     Dialogs(Result<Vec<DialogRow>, String>),
     Folders(Result<Vec<Folder>, String>),
+    PeerInfo(i64, Result<online::PeerInfo, String>),
     Page {
         revision: u64,
         before: Option<i32>,
@@ -359,7 +361,8 @@ fn worker(ctx: egui::Context, live: bool) -> (mpsc::Sender<Request>, mpsc::Recei
                 | Request::Report { .. }
                 | Request::Archive { .. }
                 | Request::PinDialog { .. }
-                | Request::Mute { .. } => continue,
+                | Request::Mute { .. }
+                | Request::PeerInfo(_) => continue,
                 Request::Image { key, original } => Update::Image(
                     key,
                     profile
@@ -522,6 +525,14 @@ fn online_worker(
                     Ok::<_, oxigram_core::error::UiError>(rows)
                 });
                 sink.publish(Update::Dialogs(result.map_err(live_error)));
+            }
+            Request::PeerInfo(peer) => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let info = online::peer_info(&telegram, peer).await.map_err(live_error);
+                    sink.publish(Update::PeerInfo(peer, info));
+                });
             }
             Request::Page {
                 peer,
@@ -1028,6 +1039,9 @@ pub struct CacheChat {
     active_folder: Option<i32>,
     archived: bool,
     peer: Option<i64>,
+    peer_info: HashMap<i64, online::PeerInfo>,
+    peer_info_requested: HashSet<i64>,
+    peer_info_errors: HashMap<i64, String>,
     revision: u64,
     history: Vec<MessageRow>,
     layout: Vec<Bubble>,
@@ -1104,6 +1118,9 @@ impl CacheChat {
             active_folder: None,
             archived: false,
             peer: None,
+            peer_info: HashMap::new(),
+            peer_info_requested: HashSet::new(),
+            peer_info_errors: HashMap::new(),
             revision: 0,
             history: Vec::new(),
             layout: Vec::new(),
@@ -1338,6 +1355,15 @@ impl CacheChat {
                     self.filter();
                 }
                 Update::Folders(Err(err)) => self.error = Some(err),
+                Update::PeerInfo(peer, result) => match result {
+                    Ok(info) => {
+                        self.peer_info.insert(peer, info);
+                        self.peer_info_errors.remove(&peer);
+                    }
+                    Err(error) => {
+                        self.peer_info_errors.insert(peer, error);
+                    }
+                },
                 Update::Page {
                     revision,
                     before,
@@ -2832,59 +2858,154 @@ impl CacheChat {
             ui.label("Selecione uma conversa.");
             return;
         };
-        ui.add_space(18.0);
-        ui.vertical_centered(|ui| {
-            ui.label(
-                egui::RichText::new(dialog_title(&dialog))
-                    .font(appearance::themed_font(ui.ctx(), appearance::STYLE_HEADING))
-                    .color(colors.text),
-            );
-            ui.label(match dialog.kind.as_str() {
-                "group" => "Grupo",
-                "channel" => "Canal",
-                "saved" => "Mensagens salvas",
-                _ if dialog.bot => "Bot",
-                _ if dialog.contact => "Contato",
-                _ => "Conversa",
+        if self.connected && self.peer_info_requested.insert(dialog.id) {
+            let _ = self.request.send(Request::PeerInfo(dialog.id));
+        }
+        let peer_info = self.peer_info.get(&dialog.id);
+        let peer_info_error = self.peer_info_errors.get(&dialog.id).cloned();
+        egui::Frame::new()
+            .inner_margin(12.0)
+            .show(ui, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    ui.add_space(18.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(
+                            egui::RichText::new(dialog_title(&dialog))
+                                .font(appearance::themed_font(ui.ctx(), appearance::STYLE_HEADING))
+                                .color(colors.text),
+                        );
+                        ui.label(match dialog.kind.as_str() {
+                            "group" => "Grupo",
+                            "channel" => "Canal",
+                            "saved" => "Mensagens salvas",
+                            _ if dialog.bot => "Bot",
+                            _ if dialog.contact => "Contato",
+                            _ => "Conversa",
+                        });
+                        if let Some(username) = peer_info.and_then(|info| info.username.as_deref()) {
+                            ui.label(egui::RichText::new(format!("@{username}")).color(colors.muted));
+                        }
+                    });
+                    ui.add_space(12.0);
+
+                    if let Some(info) = peer_info {
+                        if let Some(phone) = &info.phone {
+                            ui.label("Telefone");
+                            ui.label(phone);
+                            ui.add_space(8.0);
+                        }
+                        if !info.about.trim().is_empty() {
+                            ui.label("Bio");
+                            ui.label(&info.about);
+                            ui.add_space(8.0);
+                        }
+                        if let Some(members) = info.members {
+                            let label = if info.kind == "channel" {
+                                "inscritos"
+                            } else {
+                                "participantes"
+                            };
+                            ui.label(if let Some(online) = info.online {
+                                format!("{members} {label} · {online} online")
+                            } else {
+                                format!("{members} {label}")
+                            });
+                            ui.add_space(8.0);
+                        }
+                        if let Some(birthday) = &info.birthday {
+                            ui.label(format!("Aniversário · {birthday}"));
+                            ui.add_space(8.0);
+                        }
+                        if let Some(common_chats) = info.common_chats {
+                            let label = if common_chats == 1 {
+                                "conversa em comum"
+                            } else {
+                                "conversas em comum"
+                            };
+                            ui.label(format!("{common_chats} {label}"));
+                            ui.add_space(8.0);
+                        }
+                        if let Some(invite_link) = &info.invite_link {
+                            ui.label("Link de convite");
+                            ui.label(egui::RichText::new(invite_link).color(colors.link_in));
+                            ui.add_space(8.0);
+                        }
+                        if !info.media.is_empty() {
+                            ui.separator();
+                            ui.label("Mídia compartilhada");
+                            for media in &info.media {
+                                let label = match media.kind {
+                                    "photo" => "Fotos",
+                                    "video" => "Vídeos",
+                                    "file" => "Arquivos",
+                                    "audio" => "Música",
+                                    "link" => "Links",
+                                    "voice" => "Mensagens de voz",
+                                    "gif" => "GIFs",
+                                    _ => continue,
+                                };
+                                ui.horizontal(|ui| {
+                                    ui.label(label);
+                                    ui.with_layout(
+                                        egui::Layout::right_to_left(egui::Align::Center),
+                                        |ui| {
+                                            ui.label(media.count.to_string());
+                                        },
+                                    );
+                                });
+                            }
+                        }
+                    } else if let Some(error) = peer_info_error {
+                        ui.colored_label(colors.muted, format!("Detalhes indisponíveis: {error}"));
+                        if ui.button("Tentar novamente").clicked() {
+                            self.peer_info_requested.remove(&dialog.id);
+                            self.peer_info_errors.remove(&dialog.id);
+                        }
+                    } else if self.connected {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Carregando detalhes…");
+                        });
+                    }
+
+                    ui.separator();
+                    ui.label("Estado");
+                    ui.label(if self.connected {
+                        dialog
+                            .presence
+                            .as_ref()
+                            .map(|presence| crate::rich_text::format_presence(presence).0)
+                            .unwrap_or_else(|| "Conectado".to_owned())
+                    } else if self.live {
+                        "Histórico em cache".to_owned()
+                    } else {
+                        "Histórico local".to_owned()
+                    });
+                    ui.add_space(8.0);
+                    ui.label("Última mensagem");
+                    ui.label(if dialog.last_text.is_empty() {
+                        "Sem mensagens".to_owned()
+                    } else {
+                        dialog.last_text.clone()
+                    });
+                    if dialog.pinned {
+                        ui.add_space(8.0);
+                        ui.label("📌 Conversa fixada");
+                    }
+                    if dialog.muted {
+                        ui.label("🔕 Notificações silenciadas");
+                    }
+                    if dialog.unread > 0 {
+                        ui.add_space(8.0);
+                        let unread_label = if dialog.unread == 1 {
+                            "mensagem não lida"
+                        } else {
+                            "mensagens não lidas"
+                        };
+                        ui.label(format!("{} {unread_label}", dialog.unread));
+                    }
+                });
             });
-        });
-        ui.add_space(12.0);
-        ui.separator();
-        ui.label("Estado");
-        ui.label(if self.connected {
-            dialog
-                .presence
-                .as_ref()
-                .map(|presence| crate::rich_text::format_presence(presence).0)
-                .unwrap_or_else(|| "Conectado".to_owned())
-        } else if self.live {
-            "Histórico em cache".to_owned()
-        } else {
-            "Histórico local".to_owned()
-        });
-        ui.add_space(8.0);
-        ui.label("Última mensagem");
-        ui.label(if dialog.last_text.is_empty() {
-            "Sem mensagens".to_owned()
-        } else {
-            dialog.last_text.clone()
-        });
-        if dialog.pinned {
-            ui.add_space(8.0);
-            ui.label("📌 Conversa fixada");
-        }
-        if dialog.muted {
-            ui.label("🔕 Notificações silenciadas");
-        }
-        if dialog.unread > 0 {
-            ui.add_space(8.0);
-            let unread_label = if dialog.unread == 1 {
-                "mensagem não lida"
-            } else {
-                "mensagens não lidas"
-            };
-            ui.label(format!("{} {unread_label}", dialog.unread));
-        }
     }
 
     fn conversation(&mut self, ui: &mut Ui, show_back: bool, can_open_info: bool) {

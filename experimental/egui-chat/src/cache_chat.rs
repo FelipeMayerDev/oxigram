@@ -2504,7 +2504,7 @@ impl CacheChat {
                 if items.item(Icon::Refresh, refresh) {
                     self.refresh();
                 }
-                if items.item(Icon::Archive, "Arquivados") {
+                if items.item_with_shortcut(Icon::Archive, "Arquivados", "Ctrl+9") {
                     self.open_archived_chats();
                 }
                 if items.item(Icon::InfoSidebar, "Atalhos do teclado") {

@@ -1057,6 +1057,7 @@ pub struct CacheChat {
     filtered: Vec<usize>,
     search: String,
     chat_filter: ChatListFilter,
+    window_title: Option<String>,
     folders: Vec<Folder>,
     active_folder: Option<i32>,
     archived: bool,
@@ -1141,6 +1142,7 @@ impl CacheChat {
             filtered: Vec::new(),
             search: String::new(),
             chat_filter: ChatListFilter::All,
+            window_title: None,
             folders: Vec::new(),
             active_folder: None,
             archived: false,
@@ -1236,6 +1238,25 @@ impl CacheChat {
             })
             .map(|(index, _)| index)
             .collect();
+    }
+
+    fn update_window_title(&mut self, ctx: &egui::Context) {
+        let title = self
+            .peer
+            .and_then(|peer| self.dialogs.iter().find(|row| row.id == peer))
+            .map(|dialog| {
+                let unread = self
+                    .dialogs
+                    .iter()
+                    .map(|row| row.unread.max(0) as u64)
+                    .sum::<u64>();
+                format!("{} – ({unread})", dialog_title(dialog))
+            })
+            .unwrap_or_else(|| "Oxigram".to_owned());
+        if self.window_title.as_deref() != Some(title.as_str()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.window_title = Some(title);
+        }
     }
 
     fn navigate_folder(&mut self, direction: isize) {
@@ -3706,6 +3727,7 @@ impl eframe::App for CacheChat {
                 ui.heading("Perfil protegido");
                 ui.label("Abra este perfil no cliente Oxigram.");
             });
+            self.update_window_title(ui.ctx());
             return;
         }
         let can_use_chat_shortcut = !self.search_open
@@ -3963,6 +3985,7 @@ impl eframe::App for CacheChat {
                 self.notice = None;
             }
         }
+        self.update_window_title(ui.ctx());
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

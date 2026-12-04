@@ -48,6 +48,37 @@ fn viewable_media(row: &MessageRow) -> bool {
     image_message(row) || matches!(row.kind.as_str(), "gif" | "sticker")
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum ChatListFilter {
+    #[default]
+    All,
+    People,
+    Groups,
+    Channels,
+}
+
+impl ChatListFilter {
+    const OPTIONS: [Self; 4] = [Self::All, Self::People, Self::Groups, Self::Channels];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "Todos",
+            Self::People => "Pessoas",
+            Self::Groups => "Grupos",
+            Self::Channels => "Canais",
+        }
+    }
+
+    fn includes(self, row: &DialogRow) -> bool {
+        match self {
+            Self::All => true,
+            Self::People => row.kind == "user",
+            Self::Groups => matches!(row.kind.as_str(), "group" | "supergroup"),
+            Self::Channels => row.kind == "channel",
+        }
+    }
+}
+
 struct Profile {
     config: PathBuf,
     data: PathBuf,
@@ -965,6 +996,7 @@ pub struct CacheChat {
     dialogs: Vec<DialogRow>,
     filtered: Vec<usize>,
     search: String,
+    chat_filter: ChatListFilter,
     archived: bool,
     peer: Option<i64>,
     revision: u64,
@@ -1035,6 +1067,7 @@ impl CacheChat {
             dialogs: Vec::new(),
             filtered: Vec::new(),
             search: String::new(),
+            chat_filter: ChatListFilter::All,
             archived: false,
             peer: None,
             revision: 0,
@@ -1103,6 +1136,7 @@ impl CacheChat {
             .enumerate()
             .filter(|(_, row)| {
                 self.archived == row.archived
+                    && (self.archived || self.chat_filter.includes(row))
                     && (query.is_empty() || dialog_title(row).to_lowercase().contains(&query))
             })
             .map(|(index, _)| index)
@@ -2149,6 +2183,19 @@ impl CacheChat {
             {
                 self.filter();
             }
+        }
+        if !self.archived {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                for filter in ChatListFilter::OPTIONS {
+                    let selected = self.chat_filter == filter;
+                    let label = egui::RichText::new(filter.label()).size(theme.typography.small);
+                    if ui.selectable_label(selected, label).clicked() {
+                        self.chat_filter = filter;
+                        self.filter();
+                    }
+                }
+            });
         }
         if !self.archived && self.search.is_empty() && self.dialogs.iter().any(|row| row.archived) {
             let (rect, response) = ui.allocate_exact_size(

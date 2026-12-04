@@ -1,12 +1,12 @@
 use chrono::{Datelike, Local, NaiveDate};
 use eframe::egui::{
-    Color32, FontFamily, FontId, Stroke, TextFormat, text::LayoutJob,
+    Color32, Context, FontId, Stroke, TextFormat, text::LayoutJob,
 };
 use oxigram_core::chats::Folder;
 use oxigram_core::store::chats::{DialogRow, Entity, Presence, entity_byte_range};
 
-use crate::appearance::strong;
-use crate::dev_style::{DEFAULT_THEME, Palette, Typography};
+use crate::appearance::{self, strong};
+use crate::dev_style::{DEFAULT_THEME, Palette};
 
 #[derive(Clone, Debug)]
 pub struct LinkSpan {
@@ -23,17 +23,51 @@ pub fn build_message_job(
     max_width: f32,
     colors: Palette,
 ) -> (LayoutJob, Vec<LinkSpan>, bool) {
-    build_message_job_with_typography(text, entities, outgoing, revealed_spoiler, max_width, colors, DEFAULT_THEME.typography)
+    build_message_job_with_fonts(
+        text,
+        entities,
+        outgoing,
+        revealed_spoiler,
+        max_width,
+        colors,
+        FontId::proportional(DEFAULT_THEME.typography.message),
+        strong(DEFAULT_THEME.typography.message),
+        FontId::monospace(DEFAULT_THEME.typography.monospace),
+    )
 }
 
-pub fn build_message_job_with_typography(
+pub fn build_message_job_with_theme(
+    ctx: &Context,
     text: &str,
     entities: &[Entity],
     outgoing: bool,
     revealed_spoiler: bool,
     max_width: f32,
     colors: Palette,
-    typography: Typography,
+) -> (LayoutJob, Vec<LinkSpan>, bool) {
+    build_message_job_with_fonts(
+        text,
+        entities,
+        outgoing,
+        revealed_spoiler,
+        max_width,
+        colors,
+        appearance::themed_font(ctx, appearance::STYLE_MESSAGE),
+        appearance::themed_font(ctx, appearance::STYLE_MESSAGE_STRONG),
+        appearance::themed_font(ctx, appearance::STYLE_MONOSPACE),
+    )
+}
+
+fn build_message_job_with_fonts(
+    text: &str,
+    entities: &[Entity],
+    outgoing: bool,
+    revealed_spoiler: bool,
+    max_width: f32,
+    colors: Palette,
+    message_font: FontId,
+    bold_message_font: FontId,
+    monospace_font: FontId,
 ) -> (LayoutJob, Vec<LinkSpan>, bool) {
     let fg = if outgoing { colors.text_out } else { colors.text };
     let link_fg = if outgoing { colors.link_out } else { colors.link_in };
@@ -64,7 +98,7 @@ pub fn build_message_job_with_typography(
             text,
             0.0,
             TextFormat {
-                font_id: FontId::proportional(typography.message),
+                font_id: message_font,
                 color: fg,
                 ..Default::default()
             },
@@ -119,11 +153,11 @@ pub fn build_message_job_with_typography(
         }
 
         let font_id = if mono {
-            FontId::new(typography.monospace, FontFamily::Monospace)
+            monospace_font.clone()
         } else if bold {
-            strong(typography.message)
+            bold_message_font.clone()
         } else {
-            FontId::proportional(typography.message)
+            message_font.clone()
         };
         let mut fmt = TextFormat {
             font_id,

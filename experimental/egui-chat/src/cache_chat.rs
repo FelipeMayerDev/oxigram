@@ -2094,7 +2094,18 @@ impl CacheChat {
             return;
         };
         ui.horizontal_wrapped(|ui| {
-            ui.label(format!("Selecionadas: {}", self.selection.len()));
+            let count = self.selection.len();
+            ui.label(if count == 1 {
+                "Selecionada: 1".to_owned()
+            } else {
+                format!("Selecionadas: {count}")
+            });
+            if ui.button("Copiar").clicked() {
+                let text = self.selected_message_text();
+                if !text.is_empty() {
+                    ui.ctx().copy_text(text);
+                }
+            }
             if ui.button("Encaminhar…").clicked() {
                 self.start_forward(peer, self.selection.iter().copied().collect());
             }
@@ -2105,6 +2116,22 @@ impl CacheChat {
                 self.selection.clear();
             }
         });
+    }
+
+    fn selected_message_text(&self) -> String {
+        self.history
+            .iter()
+            .filter(|row| self.selection.contains(&row.id))
+            .filter_map(|row| {
+                if row.text.is_empty() {
+                    crate::bubble::attachment_label(row)
+                } else {
+                    Some(chats::mask_spoilers(&row.text, &row.entities).into_owned())
+                }
+            })
+            .filter(|text| !text.trim().is_empty())
+            .collect::<Vec<_>>()
+            .join("\n\n")
     }
 
     fn chats(&mut self, ui: &mut Ui) {
@@ -3091,22 +3118,23 @@ impl CacheChat {
                     .as_ref()
                     .map(|web| web.url.as_str())
                     .filter(|url| url.starts_with("https://") || url.starts_with("http://"));
-                if !row.text.is_empty() || web_url.is_some() {
-                    response.context_menu(|ui| {
-                        if !row.text.is_empty() && ui.button("Copiar texto").clicked() {
-                            ui.ctx().copy_text(
-                                chats::mask_spoilers(&row.text, &row.entities).into_owned(),
-                            );
-                            ui.close();
-                        }
-                        if let Some(url) = web_url
-                            && ui.button("Abrir link").clicked()
-                        {
-                            ui.ctx().open_url(egui::OpenUrl::new_tab(url));
-                            ui.close();
-                        }
-                    });
-                }
+                response.context_menu(|ui| {
+                    if ui.button("Selecionar").clicked() {
+                        self.selection.insert(row.id);
+                        ui.close();
+                    }
+                    if !row.text.is_empty() && ui.button("Copiar texto").clicked() {
+                        ui.ctx()
+                            .copy_text(chats::mask_spoilers(&row.text, &row.entities).into_owned());
+                        ui.close();
+                    }
+                    if let Some(url) = web_url
+                        && ui.button("Abrir link").clicked()
+                    {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                        ui.close();
+                    }
+                });
             }
         });
     }

@@ -64,7 +64,9 @@ fn main() -> eframe::Result {
             viewport: egui::ViewportBuilder::default()
                 .with_app_id(app_id)
                 .with_inner_size([1080.0, 760.0])
-                .with_min_inner_size([580.0, 430.0]),
+                .with_min_inner_size([580.0, 430.0])
+                .with_clamp_size_to_monitor_size(true),
+            persist_window: true,
             ..Default::default()
         },
         Box::new(move |cc| {
@@ -424,6 +426,7 @@ struct Chat {
     benchmark: Option<Benchmark>,
     result: Option<String>,
     autoplay: bool,
+    window_position_checked: bool,
 }
 
 impl Chat {
@@ -434,11 +437,19 @@ impl Chat {
             benchmark: auto_bench.then(Benchmark::new),
             result: None,
             autoplay: true,
+            window_position_checked: false,
         }
     }
 }
 
 impl eframe::App for Chat {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if !self.window_position_checked {
+            layout::restore_visible_window(ctx, frame);
+            self.window_position_checked = true;
+        }
+    }
+
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let start = Instant::now();
         self.media.poll(ui.ctx());

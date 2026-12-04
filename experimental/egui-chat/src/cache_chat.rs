@@ -1303,6 +1303,7 @@ impl MessageStash {
 }
 
 pub struct CacheChat {
+    window_position_checked: bool,
     dev_style: Option<crate::dev_style::Watcher>,
     request: mpsc::Sender<Request>,
     updates: mpsc::Receiver<Update>,
@@ -1407,6 +1408,7 @@ impl CacheChat {
             let _ = request.send(Request::Dialogs);
         }
         let mut app = Self {
+            window_position_checked: false,
             dev_style: dev.then(crate::dev_style::Watcher::new),
             request,
             updates,
@@ -4731,7 +4733,11 @@ fn visible(offsets: &[f32], top: f32, bottom: f32) -> std::ops::Range<usize> {
 }
 
 impl eframe::App for CacheChat {
-    fn logic(&mut self, ctx: &egui::Context, _: &mut eframe::Frame) {
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if !self.window_position_checked {
+            crate::layout::restore_visible_window(ctx, frame);
+            self.window_position_checked = true;
+        }
         if let Some(watcher) = &mut self.dev_style {
             watcher.poll(ctx);
         }

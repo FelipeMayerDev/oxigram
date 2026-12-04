@@ -1136,6 +1136,24 @@ impl CacheChat {
         }
     }
 
+    fn navigate_chat(&mut self, direction: isize) {
+        let count = self.filtered.len();
+        if count == 0 {
+            return;
+        }
+        let current = self.peer.and_then(|peer| {
+            self.filtered
+                .iter()
+                .position(|index| self.dialogs[*index].id == peer)
+        });
+        let origin = current.unwrap_or(if direction > 0 { count - 1 } else { 0 });
+        let target = (origin as isize + direction).rem_euclid(count as isize) as usize;
+        let peer = self.dialogs[self.filtered[target]].id;
+        if self.peer != Some(peer) {
+            self.open(peer);
+        }
+    }
+
     fn page(&mut self, before: Option<i32>) {
         if let Some(peer) = self.peer {
             self.pending = self
@@ -3077,6 +3095,20 @@ impl eframe::App for CacheChat {
             ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::F));
         if open_search && self.connected && self.peer.is_some() {
             self.search_open = true;
+        }
+        let can_navigate_chat = !self.search_open
+            && self.media_viewer.is_none()
+            && self.report.is_none()
+            && self.confirm_delete.is_none()
+            && self.forward.is_none();
+        let previous_chat = can_navigate_chat
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowUp));
+        let next_chat = can_navigate_chat
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowDown));
+        if previous_chat {
+            self.navigate_chat(-1);
+        } else if next_chat {
+            self.navigate_chat(1);
         }
         let theme = crate::dev_style::current(ui.ctx());
         let width = ui.available_width();

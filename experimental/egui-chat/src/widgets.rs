@@ -36,14 +36,24 @@ pub struct Menu<'a> {
 
 impl Menu<'_> {
     pub fn item(&mut self, icon: Icon, label: &str) -> bool {
-        self.item_colored(icon, label, false)
+        self.item_colored(icon, label, false, None)
+    }
+
+    pub fn item_with_shortcut(&mut self, icon: Icon, label: &str, shortcut: &str) -> bool {
+        self.item_colored(icon, label, false, Some(shortcut))
     }
 
     pub fn danger(&mut self, icon: Icon, label: &str) -> bool {
-        self.item_colored(icon, label, true)
+        self.item_colored(icon, label, true, None)
     }
 
-    fn item_colored(&mut self, icon: Icon, label: &str, danger: bool) -> bool {
+    fn item_colored(
+        &mut self,
+        icon: Icon,
+        label: &str,
+        danger: bool,
+        shortcut: Option<&str>,
+    ) -> bool {
         let style = self.theme.photo_menu;
         let colors = self.theme.colors;
         let (row, response) = self
@@ -76,6 +86,15 @@ impl Menu<'_> {
             appearance::themed_font(self.ui.ctx(), appearance::STYLE_MENU),
             if danger { style.danger } else { colors.text },
         );
+        if let Some(shortcut) = shortcut {
+            painter.text(
+                Pos2::new(row.right() - 18.0, row.center().y),
+                Align2::RIGHT_CENTER,
+                shortcut,
+                appearance::themed_font(self.ui.ctx(), appearance::STYLE_SMALL),
+                style.muted,
+            );
+        }
         if response.clicked() {
             self.ui.close();
             true

@@ -24,6 +24,7 @@ use crate::photo_menu;
 const PAGE_SIZE: usize = 80;
 const THUMB_LIMIT: usize = 48;
 const THUMB_IN_FLIGHT: usize = 12;
+const TOAST_FOR: Duration = Duration::from_millis(2_500);
 const APP_ID: &str = "app.oxigram.desktop";
 type MediaKey = (i64, i32);
 
@@ -47,6 +48,38 @@ fn image_message(row: &MessageRow) -> bool {
 
 fn viewable_media(row: &MessageRow) -> bool {
     image_message(row) || matches!(row.kind.as_str(), "gif" | "sticker")
+}
+
+fn album_end(rows: &[MessageRow], start: usize) -> usize {
+    let Some(row) = rows.get(start) else {
+        return start;
+    };
+    let is_media = |row: &MessageRow| matches!(row.kind.as_str(), "photo" | "video");
+    let Some(grouped_id) = row
+        .grouped_id
+        .as_deref()
+        .filter(|grouped_id| !grouped_id.is_empty())
+        .filter(|_| is_media(row))
+    else {
+        return start + 1;
+    };
+    let same_group = |candidate: &MessageRow| {
+        candidate.peer_id == row.peer_id
+            && is_media(candidate)
+            && candidate.grouped_id.as_deref() == Some(grouped_id)
+    };
+    if start > 0 && same_group(&rows[start - 1]) {
+        return start + 1;
+    }
+    let mut end = start + 1;
+    while end < rows.len() && same_group(&rows[end]) {
+        end += 1;
+    }
+    if (2..=10).contains(&(end - start)) {
+        end
+    } else {
+        start + 1
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -164,6 +197,7 @@ enum Request {
         source: i64,
         ids: Vec<i32>,
         target: i64,
+        drop_author: bool,
     },
     React {
         peer: i64,
@@ -204,6 +238,7 @@ enum Request {
         muted: bool,
     },
     PeerInfo(i64),
+    GroupMembers(i64),
     Page {
         peer: i64,
         before: Option<i32>,
@@ -219,6 +254,7 @@ enum Update {
     Dialogs(Result<Vec<DialogRow>, String>),
     Folders(Result<Vec<Folder>, String>),
     PeerInfo(i64, Result<online::PeerInfo, String>),
+    GroupMembers(i64, Result<Vec<online::GroupMember>, String>),
     Page {
         revision: u64,
         before: Option<i32>,
@@ -362,7 +398,8 @@ fn worker(ctx: egui::Context, live: bool) -> (mpsc::Sender<Request>, mpsc::Recei
                 | Request::Archive { .. }
                 | Request::PinDialog { .. }
                 | Request::Mute { .. }
-                | Request::PeerInfo(_) => continue,
+                | Request::PeerInfo(_)
+                | Request::GroupMembers(_) => continue,
                 Request::Image { key, original } => Update::Image(
                     key,
                     profile
@@ -534,6 +571,16 @@ fn online_worker(
                     sink.publish(Update::PeerInfo(peer, info));
                 });
             }
+            Request::GroupMembers(peer) => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let members = online::group_members(&telegram, peer)
+                        .await
+                        .map_err(live_error);
+                    sink.publish(Update::GroupMembers(peer, members));
+                });
+            }
             Request::Page {
                 peer,
                 before,
@@ -624,9 +671,16 @@ fn online_worker(
                 source,
                 ids,
                 target,
+                drop_author,
             } => sink.publish(Update::Action(
                 runtime
-                    .block_on(actions::forward(&telegram, source, &ids, target))
+                    .block_on(actions::forward_with_options(
+                        &telegram,
+                        source,
+                        &ids,
+                        target,
+                        drop_author,
+                    ))
                     .map(|_| ())
                     .map_err(live_error),
             )),
@@ -989,6 +1043,77 @@ fn dialog_title(row: &DialogRow) -> &str {
     }
 }
 
+fn dialog_preview(row: &DialogRow) -> String {
+    let is_group = matches!(row.kind.as_str(), "group" | "supergroup" | "channel");
+    let line = row.last_text.lines().next().unwrap_or_default();
+    let marker_kind = line
+        .strip_prefix('[')
+        .and_then(|text| text.strip_suffix(']'))
+        .filter(|kind| {
+            matches!(
+                *kind,
+                "photo"
+                    | "sticker"
+                    | "video"
+                    | "gif"
+                    | "round"
+                    | "voice"
+                    | "audio"
+                    | "document"
+                    | "poll"
+                    | "contact"
+                    | "location"
+                    | "dice"
+            )
+        });
+    let text = if marker_kind.is_some() { "" } else { line };
+    let kind = if !row.details.last_kind.is_empty() {
+        row.details.last_kind.as_str()
+    } else if row.details.last_has_image {
+        "photo"
+    } else {
+        marker_kind.unwrap_or_default()
+    };
+    let kind = if row.details.last_has_image && kind == "document" {
+        "photo"
+    } else {
+        kind
+    };
+    let media = match kind {
+        "text" | "service" | "" => None,
+        "round" => Some("Vídeo curto"),
+        "dice" => Some("Dado"),
+        _ => Some(crate::rich_text::media_kind_label(kind).unwrap_or("Anexo")),
+    };
+    let preview = if !text.is_empty() {
+        if is_group {
+            match media {
+                Some(label) => format!("{label} · {text}"),
+                None => text.to_owned(),
+            }
+        } else {
+            text.to_owned()
+        }
+    } else {
+        media.unwrap_or_default().to_owned()
+    };
+    if is_group && !preview.is_empty() && kind != "service" {
+        let sender = if row.last_outgoing {
+            "Você"
+        } else {
+            row.details
+                .last_sender
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+        };
+        if !sender.is_empty() {
+            return format!("{sender}: {preview}");
+        }
+    }
+    preview
+}
+
 fn dialog_date(unix: i64) -> String {
     let Some(date) = chrono::DateTime::from_timestamp(unix, 0) else {
         return String::new();
@@ -1035,6 +1160,7 @@ pub struct CacheChat {
     filtered: Vec<usize>,
     search: String,
     chat_filter: ChatListFilter,
+    window_title: Option<String>,
     folders: Vec<Folder>,
     active_folder: Option<i32>,
     archived: bool,
@@ -1042,6 +1168,10 @@ pub struct CacheChat {
     peer_info: HashMap<i64, online::PeerInfo>,
     peer_info_requested: HashSet<i64>,
     peer_info_errors: HashMap<i64, String>,
+    group_members: HashMap<i64, Vec<online::GroupMember>>,
+    group_members_requested: HashSet<i64>,
+    group_members_errors: HashMap<i64, String>,
+    member_search: String,
     revision: u64,
     history: Vec<MessageRow>,
     layout: Vec<Bubble>,
@@ -1074,10 +1204,12 @@ pub struct CacheChat {
     sending: Option<i64>,
     attachments: HashMap<i64, PathBuf>,
     media_viewer: Option<MediaKey>,
+    profile_photo_viewer: Option<(String, TextureHandle)>,
     confirm_delete: Option<(i64, Vec<i32>)>,
     forward: Option<(i64, Vec<i32>)>,
     forward_query: String,
     forward_target: Option<i64>,
+    forward_hide_sender: bool,
     selection: BTreeSet<i32>,
     photo_reactions: HashMap<i64, Vec<String>>,
     pending_photo_reactions: HashSet<i64>,
@@ -1114,6 +1246,7 @@ impl CacheChat {
             filtered: Vec::new(),
             search: String::new(),
             chat_filter: ChatListFilter::All,
+            window_title: None,
             folders: Vec::new(),
             active_folder: None,
             archived: false,
@@ -1121,6 +1254,10 @@ impl CacheChat {
             peer_info: HashMap::new(),
             peer_info_requested: HashSet::new(),
             peer_info_errors: HashMap::new(),
+            group_members: HashMap::new(),
+            group_members_requested: HashSet::new(),
+            group_members_errors: HashMap::new(),
+            member_search: String::new(),
             revision: 0,
             history: Vec::new(),
             layout: Vec::new(),
@@ -1153,10 +1290,12 @@ impl CacheChat {
             sending: None,
             attachments: HashMap::new(),
             media_viewer: None,
+            profile_photo_viewer: None,
             confirm_delete: None,
             forward: None,
             forward_query: String::new(),
             forward_target: None,
+            forward_hide_sender: false,
             selection: BTreeSet::new(),
             photo_reactions: HashMap::new(),
             pending_photo_reactions: HashSet::new(),
@@ -1206,6 +1345,25 @@ impl CacheChat {
             .collect();
     }
 
+    fn update_window_title(&mut self, ctx: &egui::Context) {
+        let title = self
+            .peer
+            .and_then(|peer| self.dialogs.iter().find(|row| row.id == peer))
+            .map(|dialog| {
+                let unread = self
+                    .dialogs
+                    .iter()
+                    .map(|row| row.unread.max(0) as u64)
+                    .sum::<u64>();
+                format!("{} – ({unread})", dialog_title(dialog))
+            })
+            .unwrap_or_else(|| "Oxigram".to_owned());
+        if self.window_title.as_deref() != Some(title.as_str()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.window_title = Some(title);
+        }
+    }
+
     fn navigate_folder(&mut self, direction: isize) {
         if self.folders.is_empty() {
             return;
@@ -1227,6 +1385,7 @@ impl CacheChat {
         self.peer = Some(peer);
         self.media_viewer = None;
         self.composing = None;
+        self.member_search.clear();
         self.selection.clear();
         self.search_open = false;
         self.search_sequence += 1;
@@ -1313,6 +1472,11 @@ impl CacheChat {
         }
     }
 
+    fn open_archived_chats(&mut self) {
+        self.archived = true;
+        self.filter();
+    }
+
     fn page(&mut self, before: Option<i32>) {
         if let Some(peer) = self.peer {
             self.pending = self
@@ -1362,6 +1526,15 @@ impl CacheChat {
                     }
                     Err(error) => {
                         self.peer_info_errors.insert(peer, error);
+                    }
+                },
+                Update::GroupMembers(peer, result) => match result {
+                    Ok(members) => {
+                        self.group_members.insert(peer, members);
+                        self.group_members_errors.remove(&peer);
+                    }
+                    Err(error) => {
+                        self.group_members_errors.insert(peer, error);
                     }
                 },
                 Update::Page {
@@ -1610,7 +1783,7 @@ impl CacheChat {
     }
 
     fn notify(&mut self, message: impl Into<String>) {
-        self.notice = Some((message.into(), Instant::now() + Duration::from_secs(3)));
+        self.notice = Some((message.into(), Instant::now() + TOAST_FOR));
     }
 
     fn can_stash_message(&self) -> bool {
@@ -1689,6 +1862,7 @@ impl CacheChat {
     fn start_forward(&mut self, peer: i64, ids: Vec<i32>) {
         self.forward = Some((peer, ids));
         self.forward_target = None;
+        self.forward_hide_sender = false;
         self.forward_query.clear();
     }
 
@@ -1883,15 +2057,17 @@ impl CacheChat {
                 vec2(button_size, button_size),
                 egui::Sense::hover(),
             );
-            let attach = icon_button(
-                ui,
-                Rect::from_center_size(attach_rect.center(), vec2(36.0, 36.0)),
-                "composer-attach",
-                Icon::Attach,
-                theme.colors.menu_icon,
-                can_attach,
-            )
-            .on_hover_text("Anexar arquivo");
+            let attach = appearance::on_hover_text(
+                icon_button(
+                    ui,
+                    Rect::from_center_size(attach_rect.center(), vec2(36.0, 36.0)),
+                    "composer-attach",
+                    Icon::Attach,
+                    theme.colors.menu_icon,
+                    can_attach,
+                ),
+                "Anexar arquivo",
+            );
             egui::Popup::menu(&attach).show(|ui| {
                 if ui.button("Foto ou vídeo…").clicked() {
                     let _ = self.request.send(Request::PickAttachment {
@@ -1915,17 +2091,30 @@ impl CacheChat {
             };
             let enabled = self.sending != Some(peer);
             let text_width = (ui.available_width() - button_size - 8.0).max(100.0);
-            let response = ui.add_enabled(
-                enabled,
-                egui::TextEdit::singleline(draft)
-                    .hint_text("Escreva uma mensagem…")
-                    .frame(egui::Frame::NONE)
-                    .align(Align2::LEFT_CENTER)
-                    .min_size(vec2(0.0, composer_height - 12.0))
-                    .desired_width(text_width),
-            );
-            let enter =
-                response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            let max_draft_height =
+                (ui.text_style_height(&egui::TextStyle::Body) * 6.0).max(button_size);
+            let response = egui::ScrollArea::vertical()
+                .id_salt(("composer-draft", peer))
+                .max_width(text_width)
+                .max_height(max_draft_height)
+                .show(ui, |ui| {
+                    ui.add_enabled(
+                        enabled,
+                        egui::TextEdit::multiline(draft)
+                            .hint_text("Escreva uma mensagem…")
+                            .frame(egui::Frame::NONE)
+                            .align(Align2::LEFT_CENTER)
+                            .desired_rows(1)
+                            .min_size(vec2(0.0, composer_height - 12.0))
+                            .desired_width(text_width),
+                    )
+                })
+                .inner;
+            let send_shortcut = response.has_focus()
+                && ui.input_mut(|input| {
+                    input.modifiers.matches_exact(egui::Modifiers::CTRL)
+                        && input.consume_key(egui::Modifiers::CTRL, egui::Key::Enter)
+                });
             let attachment = if can_attach {
                 self.attachments.get(&peer)
             } else {
@@ -1940,7 +2129,7 @@ impl CacheChat {
                 egui::Sense::hover(),
             );
             let send = crate::widgets::send_button(ui, button, Icon::Send, ready);
-            if ready && (send || enter) {
+            if ready && (send || send_shortcut) {
                 let text = draft.clone();
                 let request = match self.composing {
                     Some((id, true)) => Request::Edit { peer, id, text },
@@ -2088,6 +2277,7 @@ impl CacheChat {
                         egui::TextEdit::singleline(&mut self.forward_query)
                             .hint_text("Buscar conversa"),
                     );
+                    ui.checkbox(&mut self.forward_hide_sender, "Ocultar nome do remetente");
                     let query = self.forward_query.trim().to_lowercase();
                     egui::ScrollArea::vertical()
                         .max_height(260.0)
@@ -2119,17 +2309,21 @@ impl CacheChat {
                             source,
                             ids,
                             target,
+                            drop_author: self.forward_hide_sender,
                         });
                         self.forward = None;
+                        self.forward_hide_sender = false;
                         self.selection.clear();
                     }
                 });
             if !open {
                 self.forward = None;
+                self.forward_hide_sender = false;
             }
         }
         self.report_window(ctx);
         self.media_viewer(ctx);
+        self.profile_avatar_viewer(ctx);
         self.shortcuts_window(ctx);
     }
 
@@ -2307,6 +2501,54 @@ impl CacheChat {
         }
     }
 
+    fn profile_avatar_viewer(&mut self, ctx: &egui::Context) {
+        let Some((title, image)) = self.profile_photo_viewer.clone() else {
+            return;
+        };
+        let screen = ctx.content_rect();
+        let max_width = (screen.width() - 64.0).clamp(320.0, 540.0);
+        let max_height = (screen.height() - 180.0).max(220.0);
+
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.profile_photo_viewer = None;
+            return;
+        }
+
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::unique("profile_avatar_viewer")).show(ctx, |ui| {
+            ui.set_min_width(max_width.min(360.0));
+            ui.set_max_width(max_width);
+            ui.horizontal(|ui| {
+                ui.label(title);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("×").clicked() {
+                        close = true;
+                    }
+                });
+            });
+            ui.separator();
+
+            // The shared avatar loader supplies a cached 96 × 96 image; cap upscaling to keep it tidy.
+            let natural = image.size_vec2().max(vec2(1.0, 1.0));
+            let available = vec2(max_width - 28.0, max_height - 90.0).max(vec2(120.0, 120.0));
+            let scale = (available.x / natural.x)
+                .min(available.y / natural.y)
+                .min(4.0);
+            let size = natural * scale;
+            ui.vertical_centered(|ui| {
+                ui.add(egui::Image::new((image.id(), size)).fit_to_exact_size(size));
+            });
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.weak("Prévia em cache · 96 × 96 px · Esc fecha");
+                });
+            });
+        });
+        if close || modal.should_close() {
+            self.profile_photo_viewer = None;
+        }
+    }
+
     fn shortcuts_window(&mut self, ctx: &egui::Context) {
         if !self.shortcuts_open {
             return;
@@ -2452,9 +2694,8 @@ impl CacheChat {
                 if items.item(Icon::Refresh, refresh) {
                     self.refresh();
                 }
-                if items.item(Icon::Archive, "Arquivados") {
-                    self.archived = true;
-                    self.filter();
+                if items.item_with_shortcut(Icon::Archive, "Arquivados", "Ctrl+9") {
+                    self.open_archived_chats();
                 }
                 if items.item(Icon::InfoSidebar, "Atalhos do teclado") {
                     self.shortcuts_open = true;
@@ -2735,19 +2976,42 @@ impl CacheChat {
                             );
                         }
                     }
-                    let unread_width = if row.unread > 0 { 35.0 } else { 10.0 };
-                    let preview = row.last_text.lines().next().unwrap_or_default();
-                    let preview = if preview.is_empty() && row.details.last_has_image {
-                        "Foto"
+                    let preview = dialog_preview(row);
+                    let mentions = row.details.unread_mentions > 0;
+                    let unread_badge_width = if mentions && row.unread > 0 {
+                        let label = if row.unread > 99 {
+                            "99+".to_owned()
+                        } else {
+                            row.unread.to_string()
+                        };
+                        (p.layout_no_wrap(
+                            label,
+                            appearance::themed_font(ui.ctx(), appearance::STYLE_BADGE),
+                            Color32::WHITE,
+                        )
+                        .size()
+                        .x
+                            + 13.0)
+                            .max(19.0)
                     } else {
-                        preview
+                        0.0
+                    };
+                    let unread_width = if mentions {
+                        10.0
+                            + unread_badge_width
+                            + if row.unread > 0 { 5.0 } else { 0.0 }
+                            + 18.0
+                    } else if row.unread > 0 {
+                        35.0
+                    } else {
+                        10.0
                     };
                     list_line(
                         ui,
                             rect.left_top()
                                 + vec2(metrics.dialog_name_left, metrics.dialog_preview_top),
                         rect.right() - left.x - unread_width,
-                        preview,
+                        &preview,
                         appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_PREVIEW),
                             if active {
                                 colors.text_out
@@ -2755,6 +3019,27 @@ impl CacheChat {
                                 colors.muted
                             },
                     );
+                    if mentions {
+                        let badge_right = rect.right() - metrics.dialog_right_padding;
+                        let mention_right = badge_right
+                            - unread_badge_width
+                            - if row.unread > 0 { 5.0 } else { 0.0 };
+                        let mention = Rect::from_center_size(
+                            pos2(
+                                mention_right - 9.0,
+                                rect.top() + metrics.dialog_badge_top,
+                            ),
+                            vec2(18.0, 19.0),
+                        );
+                        p.rect_filled(mention, 9, colors.badge);
+                        p.text(
+                            mention.center(),
+                            Align2::CENTER_CENTER,
+                            "@",
+                            appearance::themed_font(ui.ctx(), appearance::STYLE_BADGE),
+                            Color32::WHITE,
+                        );
+                    }
                     if row.unread > 0 {
                         crate::widgets::badge(
                             ui.painter(),
@@ -2861,14 +3146,54 @@ impl CacheChat {
         if self.connected && self.peer_info_requested.insert(dialog.id) {
             let _ = self.request.send(Request::PeerInfo(dialog.id));
         }
+        if self.connected
+            && dialog.kind == "group"
+            && self.group_members_requested.insert(dialog.id)
+        {
+            let _ = self.request.send(Request::GroupMembers(dialog.id));
+        }
+        let avatar_photo = self.request_avatar(&dialog);
         let peer_info = self.peer_info.get(&dialog.id);
         let peer_info_error = self.peer_info_errors.get(&dialog.id).cloned();
+        let group_members = self.group_members.get(&dialog.id);
+        let group_members_error = self.group_members_errors.get(&dialog.id).cloned();
         egui::Frame::new()
             .inner_margin(12.0)
             .show(ui, |ui| {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.add_space(18.0);
                     ui.vertical_centered(|ui| {
+                        let avatar_size = ui.available_width().min(88.0);
+                        let (avatar, response) = ui.allocate_exact_size(
+                            vec2(avatar_size, avatar_size),
+                            if avatar_photo.is_some() {
+                                egui::Sense::click()
+                            } else {
+                                egui::Sense::hover()
+                            },
+                        );
+                        if let Some(photo) = avatar_photo.as_ref() {
+                            egui::Image::new((photo.id(), avatar.size()))
+                                .corner_radius((avatar_size * 0.5).round() as u8)
+                                .paint_at(ui, avatar);
+                            let clicked = response.clicked();
+                            let _ = response
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Ampliar foto do perfil");
+                            if clicked {
+                                self.profile_photo_viewer =
+                                    Some((dialog_title(&dialog).to_owned(), photo.clone()));
+                            }
+                        } else {
+                            appearance::draw_initials_avatar(
+                                ui.painter(),
+                                avatar.center(),
+                                avatar_size * 0.5,
+                                dialog.id,
+                                &dialog.title,
+                            );
+                        }
+                        ui.add_space(12.0);
                         ui.label(
                             egui::RichText::new(dialog_title(&dialog))
                                 .font(appearance::themed_font(ui.ctx(), appearance::STYLE_HEADING))
@@ -2927,7 +3252,10 @@ impl CacheChat {
                         }
                         if let Some(invite_link) = &info.invite_link {
                             ui.label("Link de convite");
-                            ui.label(egui::RichText::new(invite_link).color(colors.link_in));
+                            ui.hyperlink_to(
+                                egui::RichText::new(invite_link).color(colors.link_in),
+                                invite_link,
+                            );
                             ui.add_space(8.0);
                         }
                         if !info.media.is_empty() {
@@ -2966,6 +3294,101 @@ impl CacheChat {
                             ui.spinner();
                             ui.label("Carregando detalhes…");
                         });
+                    }
+
+                    if dialog.kind == "group"
+                        && (self.connected
+                            || group_members.is_some()
+                            || group_members_error.is_some())
+                    {
+                        ui.separator();
+                        let heading = if group_members.is_some() {
+                            peer_info
+                                .and_then(|info| info.members)
+                                .map_or_else(
+                                    || "Membros".to_owned(),
+                                    |count| format!("Membros ({count})"),
+                                )
+                        } else {
+                            "Membros".to_owned()
+                        };
+                        ui.label(heading);
+                        if let Some(members) = group_members {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.member_search)
+                                    .hint_text("Buscar membros")
+                                    .desired_width(f32::INFINITY),
+                            );
+                            let query = self.member_search.trim().to_lowercase();
+                            let visible = members
+                                .iter()
+                                .filter(|member| {
+                                    query.is_empty() || member.name.to_lowercase().contains(&query)
+                                })
+                                .collect::<Vec<_>>();
+                            let administrators = visible
+                                .iter()
+                                .copied()
+                                .filter(|member| member.creator || member.administrator)
+                                .collect::<Vec<_>>();
+                            let regular_members = visible
+                                .iter()
+                                .copied()
+                                .filter(|member| !member.creator && !member.administrator)
+                                .collect::<Vec<_>>();
+                            if administrators.is_empty() && regular_members.is_empty() {
+                                ui.label("Nenhum membro encontrado.");
+                            } else {
+                                for (heading, section) in [
+                                    ("Administradores", &administrators),
+                                    ("Membros", &regular_members),
+                                ] {
+                                    if section.is_empty() {
+                                        continue;
+                                    }
+                                    ui.label(heading);
+                                    for member in section {
+                                        ui.horizontal(|ui| {
+                                            ui.label(&member.name);
+                                            let detail = if !member.rank.is_empty() {
+                                                member.rank.as_str()
+                                            } else if member.creator {
+                                                "Proprietário"
+                                            } else if member.administrator {
+                                                "Administrador"
+                                            } else {
+                                                ""
+                                            };
+                                            if !detail.is_empty() {
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(egui::Align::Center),
+                                                    |ui| {
+                                                        ui.label(
+                                                            egui::RichText::new(detail)
+                                                                .color(colors.muted),
+                                                        );
+                                                    },
+                                                );
+                                            }
+                                        });
+                                    }
+                                }
+                            }
+                        } else if let Some(error) = group_members_error {
+                            ui.colored_label(
+                                colors.muted,
+                                format!("Membros indisponíveis: {error}"),
+                            );
+                            if ui.button("Tentar novamente").clicked() {
+                                self.group_members_requested.remove(&dialog.id);
+                                self.group_members_errors.remove(&dialog.id);
+                            }
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label("Carregando membros…");
+                            });
+                        }
                     }
 
                     ui.separator();
@@ -3085,17 +3508,18 @@ impl CacheChat {
                     &dialog.title,
                 );
             }
-            let avatar = ui
-                .interact(
+            let avatar = appearance::on_hover_text(
+                ui.interact(
                     Rect::from_center_size(center, size),
                     ui.scope_id().with("chat-peer-avatar"),
                     egui::Sense::click(),
-                )
-                .on_hover_text(if can_open_info {
+                ),
+                if can_open_info {
                     "Abrir informações"
                 } else {
                     "Amplie a janela para abrir Informações"
-                });
+                },
+            );
             if avatar.clicked() {
                 if can_open_info {
                     self.info_open = true;
@@ -3156,19 +3580,24 @@ impl CacheChat {
             });
         self.chat_menu_open = chat_menu_open;
         if self.peer.is_some() {
-            let info = icon_button(
-                ui,
-                Rect::from_center_size(header.right_center() - vec2(102.0, 0.0), vec2(36.0, 36.0)),
-                "chat-info",
-                Icon::InfoSidebar,
-                colors.menu_icon,
-                true,
-            )
-            .on_hover_text(if can_open_info {
-                "Informações (Ctrl+])"
-            } else {
-                "Amplie a janela para abrir Informações"
-            });
+            let info = appearance::on_hover_text(
+                icon_button(
+                    ui,
+                    Rect::from_center_size(
+                        header.right_center() - vec2(102.0, 0.0),
+                        vec2(36.0, 36.0),
+                    ),
+                    "chat-info",
+                    Icon::InfoSidebar,
+                    colors.menu_icon,
+                    true,
+                ),
+                if can_open_info {
+                    "Informações (Ctrl+])"
+                } else {
+                    "Amplie a janela para abrir Informações"
+                },
+            );
             if info.clicked() {
                 if can_open_info {
                     self.info_open = !self.info_open;
@@ -3179,15 +3608,20 @@ impl CacheChat {
         }
         if self.connected
             && self.peer.is_some()
-            && icon_button(
-                ui,
-                Rect::from_center_size(header.right_center() - vec2(63.0, 0.0), vec2(36.0, 36.0)),
-                "chat-search",
-                Icon::Search,
-                colors.menu_icon,
-                true,
+            && appearance::on_hover_text(
+                icon_button(
+                    ui,
+                    Rect::from_center_size(
+                        header.right_center() - vec2(63.0, 0.0),
+                        vec2(36.0, 36.0),
+                    ),
+                    "chat-search",
+                    Icon::Search,
+                    colors.menu_icon,
+                    true,
+                ),
+                "Buscar na conversa (Ctrl+F)",
             )
-            .on_hover_text("Buscar na conversa (Ctrl+F)")
             .clicked()
         {
             self.search_open = true;
@@ -3200,8 +3634,19 @@ impl CacheChat {
         }
         if self.peer.is_some() {
             let composer_height = crate::dev_style::current(ui.ctx()).metrics.composer_height;
+            let draft = if self.composing.is_some_and(|(_, editing)| editing) {
+                self.editing_text.as_str()
+            } else {
+                self.peer
+                    .and_then(|peer| self.drafts.get(&peer))
+                    .map(String::as_str)
+                    .unwrap_or_default()
+            };
+            let draft_rows = draft.matches('\n').count().saturating_add(1).clamp(1, 6);
+            let line_height = ui.text_style_height(&egui::TextStyle::Body);
+            let panel_height = composer_height.max(line_height * draft_rows as f32 + 12.0);
             egui::Panel::bottom("composer")
-                .default_size(composer_height)
+                .exact_size(panel_height)
                 .frame(egui::Frame::new().fill(colors.window_bg).inner_margin(6))
                 .show(ui, |ui| {
                     if self.selection.is_empty() {
@@ -3242,8 +3687,12 @@ impl CacheChat {
                 .partition_point(|offset| *offset <= self.previous_top)
                 .saturating_sub(1)
                 .min(self.layout.len() - 1);
-            let within = (self.previous_top - self.offsets[index])
-                / (self.offsets[index + 1] - self.offsets[index]);
+            let extent = self.offsets[index + 1] - self.offsets[index];
+            let within = if extent > f32::EPSILON {
+                (self.previous_top - self.offsets[index]) / extent
+            } else {
+                0.0
+            };
             Some((index + self.prepend, within.clamp(0.0, 1.0)))
         } else {
             None
@@ -3253,41 +3702,71 @@ impl CacheChat {
             self.layout_scale = scale;
             self.layout_theme = Some(theme);
             let revealed = &self.revealed_spoilers;
-            if resize || self.layout.is_empty() {
-                self.layout = self
-                    .history
-                    .iter()
-                    .enumerate()
-                    .map(|(index, row)| {
-                        Bubble::measure(
-                            ui,
-                            &self.history,
-                            index,
-                            width,
-                            group,
-                            false,
-                            revealed.contains(&(row.peer_id, row.id)),
-                            theme,
-                        )
-                    })
-                    .collect();
+            let full_rebuild = resize || self.layout.is_empty();
+            let mut rebuild_end = if full_rebuild {
+                self.history.len()
             } else {
-                self.layout.splice(
-                    ..1,
-                    (0..=self.prepend).map(|index| {
-                        let row = &self.history[index];
-                        Bubble::measure(
-                            ui,
-                            &self.history,
-                            index,
-                            width,
-                            group,
-                            false,
-                            revealed.contains(&(row.peer_id, row.id)),
-                            theme,
-                        )
-                    }),
-                );
+                self.prepend.saturating_add(1).min(self.history.len())
+            };
+            if !full_rebuild && rebuild_end > 0 && rebuild_end < self.history.len() {
+                let mut album_start = rebuild_end - 1;
+                while album_start > 0 && rebuild_end - album_start <= 10 {
+                    let row = &self.history[album_start];
+                    let previous = &self.history[album_start - 1];
+                    if matches!(row.kind.as_str(), "photo" | "video")
+                        && row.peer_id == previous.peer_id
+                        && row.grouped_id.as_deref().is_some_and(|grouped_id| {
+                            !grouped_id.is_empty()
+                                && previous.grouped_id.as_deref() == Some(grouped_id)
+                        })
+                        && matches!(previous.kind.as_str(), "photo" | "video")
+                    {
+                        album_start -= 1;
+                    } else {
+                        break;
+                    }
+                }
+                rebuild_end = rebuild_end.max(album_end(&self.history, album_start));
+            }
+            let mut measured = Vec::with_capacity(rebuild_end);
+            let mut index = 0;
+            while index < rebuild_end {
+                let row = &self.history[index];
+                let end = album_end(&self.history, index);
+                if end > index + 1 {
+                    let album = Bubble::measure_album(
+                        ui,
+                        &self.history,
+                        index,
+                        end,
+                        width,
+                        group,
+                        false,
+                        revealed,
+                        theme,
+                    );
+                    measured.push(album.clone());
+                    measured
+                        .extend((index + 1..end).map(|_| album.hidden_after_album()));
+                    index = end;
+                } else {
+                    measured.push(Bubble::measure(
+                        ui,
+                        &self.history,
+                        index,
+                        width,
+                        group,
+                        false,
+                        revealed.contains(&(row.peer_id, row.id)),
+                        theme,
+                    ));
+                    index += 1;
+                }
+            }
+            if full_rebuild {
+                self.layout = measured;
+            } else {
+                self.layout.splice(..rebuild_end, measured);
             }
             self.offsets.clear();
             self.offsets.push(0.0);
@@ -3332,41 +3811,118 @@ impl CacheChat {
                 ui.allocate_exact_size(vec2(ui.available_width(), total), egui::Sense::hover());
             let visible = visible(&self.offsets, viewport.min.y, viewport.max.y);
             #[cfg(target_os = "linux")]
-            self.animate(ui.ctx(), visible.clone());
-            for index in visible {
-                let row = &self.history[index];
-                let bubble = &self.layout[index];
-                let image = (bubble.media > 0.0)
-                    .then(|| self.pictures.get(&self.request, row))
-                    .flatten();
+            {
+                let mut animation_end = visible.end;
+                for index in visible.clone() {
+                    animation_end = animation_end.max(album_end(&self.history, index));
+                }
+                self.animate(ui.ctx(), visible.start..animation_end);
+            }
+            let mut interaction_targets = Vec::new();
+            for layout_index in visible {
+                let bubble = &self.layout[layout_index];
+                if bubble.is_hidden() {
+                    continue;
+                }
+                let grouped_end = album_end(&self.history, layout_index);
+                let row = &self.history[layout_index];
+                let mut album_images = if grouped_end > layout_index + 1 {
+                    self.history[layout_index..grouped_end]
+                        .iter()
+                        .map(|row| self.pictures.get(&self.request, row).cloned())
+                        .collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                };
                 #[cfg(target_os = "linux")]
-                let image = self
-                    .playing
-                    .as_ref()
-                    .filter(|(key, _)| *key == (row.peer_id, row.id))
-                    .and_then(|(_, player)| player.texture.as_ref())
-                    .or(image);
+                if grouped_end > layout_index + 1 {
+                    for (row, image) in self.history[layout_index..grouped_end]
+                        .iter()
+                        .zip(&mut album_images)
+                    {
+                        *image = self
+                            .playing
+                            .as_ref()
+                            .filter(|(key, _)| *key == (row.peer_id, row.id))
+                            .and_then(|(_, player)| player.texture.as_ref().cloned())
+                            .or_else(|| image.take());
+                    }
+                }
+                let image = if grouped_end > layout_index + 1 {
+                    album_images.first().and_then(Option::as_ref)
+                } else {
+                    let image = (bubble.media > 0.0)
+                        .then(|| self.pictures.get(&self.request, row))
+                        .flatten();
+                    #[cfg(target_os = "linux")]
+                    let image = self
+                        .playing
+                        .as_ref()
+                        .filter(|(key, _)| *key == (row.peer_id, row.id))
+                        .and_then(|(_, player)| player.texture.as_ref())
+                        .or(image);
+                    image
+                };
                 let output = bubble.paint(
                     ui,
                     rect,
-                    rect.top() + self.offsets[index],
+                    rect.top() + self.offsets[layout_index],
                     row,
                     image,
                     None,
                     read_outbox,
                     0.0,
                     theme,
+                    (grouped_end > layout_index + 1)
+                        .then_some((&self.history[layout_index..grouped_end], &album_images)),
                 );
+                let targets = if grouped_end > layout_index + 1 {
+                    let caption_index = bubble
+                        .album_caption_index()
+                        .unwrap_or(layout_index);
+                    output
+                        .media_cells
+                        .iter()
+                        .enumerate()
+                        .map(|(offset, (cell, _))| {
+                            let target_index = layout_index + offset;
+                            let mut target = output.clone();
+                            target.bounds = *cell;
+                            target.media_rect = Some(*cell);
+                            target.media_cells.clear();
+                            if target_index != layout_index {
+                                target.reply_rect = None;
+                                target.reactions.clear();
+                                target.buttons.clear();
+                            }
+                            if target_index != caption_index {
+                                target.body_rect = None;
+                                target.links.clear();
+                            }
+                            (target_index, target)
+                        })
+                        .collect::<Vec<_>>()
+                } else {
+                    vec![(layout_index, output)]
+                };
+                let has_spoiler = bubble.has_spoiler;
+                interaction_targets.extend(
+                    targets.into_iter().map(|(index, output)| (index, output, has_spoiler)),
+                );
+            }
+            'targets: for (index, output, has_spoiler) in interaction_targets {
+                let row = &self.history[index];
                 let bounds = output.bounds;
                 let key = (row.peer_id, row.id);
                 if let (Some(reply_rect), Some(reply_id)) = (output.reply_rect, row.reply_to_id)
-                    && ui
-                        .interact(
+                    && appearance::on_hover_text(
+                        ui.interact(
                             reply_rect,
                             ui.scope_id().with((key, "reply")),
                             egui::Sense::click(),
-                        )
-                        .on_hover_text("Ir para a mensagem respondida")
+                        ),
+                        "Ir para a mensagem respondida",
+                    )
                         .clicked()
                     && let Ok(target) = self.history.binary_search_by_key(&reply_id, |item| item.id)
                 {
@@ -3378,7 +3934,7 @@ impl CacheChat {
                         Some(egui::Align::Center),
                     );
                 }
-                if bubble.has_spoiler
+                if has_spoiler
                     && !self.revealed_spoilers.contains(&key)
                     && output.body_rect.is_some_and(|body| {
                         ui.interact(
@@ -3391,7 +3947,7 @@ impl CacheChat {
                 {
                     self.revealed_spoilers.insert(key);
                     self.layout.clear();
-                    continue;
+                    break 'targets;
                 }
                 for (link_index, (link_rect, url)) in output.links.iter().enumerate() {
                     if ui
@@ -3548,6 +4104,7 @@ impl CacheChat {
                     }
                 });
             }
+
         });
     }
 }
@@ -3576,11 +4133,13 @@ impl eframe::App for CacheChat {
                 ui.heading("Perfil protegido");
                 ui.label("Abra este perfil no cliente Oxigram.");
             });
+            self.update_window_title(ui.ctx());
             return;
         }
         let can_use_chat_shortcut = !self.search_open
             && !self.shortcuts_open
             && self.media_viewer.is_none()
+            && self.profile_photo_viewer.is_none()
             && self.report.is_none()
             && self.confirm_delete.is_none()
             && self.forward.is_none()
@@ -3697,11 +4256,7 @@ impl eframe::App for CacheChat {
         };
         if let Some(number) = number_shortcut {
             if number == 9 {
-                self.archived = true;
-                self.active_folder = None;
-                self.search.clear();
-                self.chat_filter = ChatListFilter::All;
-                self.filter();
+                self.open_archived_chats();
             } else {
                 self.open_shortcut_chat(number);
             }
@@ -3714,6 +4269,7 @@ impl eframe::App for CacheChat {
         let can_navigate_chat = !self.search_open
             && !self.shortcuts_open
             && self.media_viewer.is_none()
+            && self.profile_photo_viewer.is_none()
             && self.report.is_none()
             && self.confirm_delete.is_none()
             && self.forward.is_none()
@@ -3833,6 +4389,7 @@ impl eframe::App for CacheChat {
                 self.notice = None;
             }
         }
+        self.update_window_title(ui.ctx());
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

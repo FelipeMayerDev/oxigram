@@ -15,7 +15,7 @@ use oxigram_core::{
 };
 use rusqlite::{Connection, OpenFlags};
 
-use crate::appearance::{self, FolderAvatar, Icon, icon_button, strong};
+use crate::appearance::{self, FolderAvatar, Icon, icon_button};
 use crate::bubble::Bubble;
 use crate::color_image;
 use crate::photo_menu;
@@ -2136,7 +2136,7 @@ impl CacheChat {
                 header.left_center() + vec2(metrics.dialog_name_left - 13.0, 0.0),
                 Align2::LEFT_CENTER,
                 "Arquivados",
-                strong(theme.typography.heading),
+                appearance::themed_font(ui.ctx(), appearance::STYLE_HEADING),
                 colors.text,
             );
         } else {
@@ -2215,7 +2215,7 @@ impl CacheChat {
                 rect.left_top() + vec2(metrics.dialog_name_left, metrics.dialog_name_top),
                 Align2::LEFT_TOP,
                 "Arquivados",
-                strong(theme.typography.dialog_name),
+                appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_NAME),
                 colors.text,
             );
             if let Some(last) = self
@@ -2229,7 +2229,7 @@ impl CacheChat {
                     rect.left_top() + vec2(metrics.dialog_name_left, metrics.dialog_preview_top),
                     rect.width() - metrics.dialog_name_left - 44.0,
                     dialog_title(last),
-                    FontId::proportional(theme.typography.dialog_preview),
+                    appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_PREVIEW),
                     colors.muted,
                 );
             }
@@ -2331,7 +2331,7 @@ impl CacheChat {
                     let date_width = p
                             .layout_no_wrap(
                                 date.clone(),
-                                FontId::proportional(theme.typography.dialog_date),
+                                appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_DATE),
                                 colors.muted,
                             )
                         .size()
@@ -2341,7 +2341,7 @@ impl CacheChat {
                                 + vec2(-metrics.dialog_right_padding, metrics.dialog_date_top),
                         Align2::RIGHT_TOP,
                         date,
-                        FontId::proportional(theme.typography.dialog_date),
+                        appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_DATE),
                         if active { colors.text } else { colors.muted },
                     );
                         let mut status_right =
@@ -2372,14 +2372,14 @@ impl CacheChat {
                             left,
                             name_width,
                             title,
-                            strong(theme.typography.dialog_name),
+                            appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_NAME),
                             colors.text,
                         );
                     if row.details.verified {
                         let measured = p
                                 .layout_no_wrap(
                                     title.to_owned(),
-                                    strong(theme.typography.dialog_name),
+                                    appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_NAME),
                                     colors.text,
                                 )
                             .size()
@@ -2411,7 +2411,7 @@ impl CacheChat {
                                 + vec2(metrics.dialog_name_left, metrics.dialog_preview_top),
                         rect.right() - left.x - unread_width,
                         preview,
-                        FontId::proportional(theme.typography.dialog_preview),
+                        appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_PREVIEW),
                             if active {
                                 colors.text_out
                             } else {
@@ -2502,7 +2502,7 @@ impl CacheChat {
             header.left_center() + vec2(16.0, 0.0),
             Align2::LEFT_CENTER,
             "Informações",
-            strong(theme.typography.title),
+            appearance::themed_font(ui.ctx(), appearance::STYLE_TITLE),
             colors.text,
         );
         let close = icon_button(
@@ -2525,7 +2525,7 @@ impl CacheChat {
         ui.vertical_centered(|ui| {
             ui.label(
                 egui::RichText::new(dialog_title(&dialog))
-                    .font(strong(theme.typography.heading))
+                    .font(appearance::themed_font(ui.ctx(), appearance::STYLE_HEADING))
                     .color(colors.text),
             );
             ui.label(match dialog.kind.as_str() {
@@ -2680,7 +2680,7 @@ impl CacheChat {
             header.left_top() + vec2(title_left, 8.0),
             title_width,
             title,
-            strong(theme.typography.title),
+            appearance::themed_font(ui.ctx(), appearance::STYLE_TITLE),
             colors.text,
         );
         list_line(
@@ -2688,7 +2688,7 @@ impl CacheChat {
             header.left_top() + vec2(title_left, 28.0),
             title_width,
             &status,
-            FontId::proportional(theme.typography.small),
+            appearance::themed_font(ui.ctx(), appearance::STYLE_SMALL),
             colors.muted,
         );
         let menu = icon_button(

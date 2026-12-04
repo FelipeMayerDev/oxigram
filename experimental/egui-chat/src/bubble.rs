@@ -2,12 +2,12 @@ use std::sync::Arc;
 
 use chrono::{Local, NaiveDate};
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Galley, Rect, Shape, Stroke, TextureHandle,
+    self, Align2, Color32, CornerRadius, Galley, Rect, Shape, Stroke, TextureHandle,
     Ui, pos2, vec2,
 };
 use oxigram_core::store::chats::{self, InlineButton, MessageRow};
 
-use crate::appearance::{self, strong};
+use crate::appearance;
 use crate::dev_style::Theme;
 use crate::rich_text::{self, LinkSpan};
 
@@ -148,12 +148,17 @@ impl Bubble {
             } else {
                 appearance::peer_name_color(row.sender_id.unwrap_or_default())
             };
-            layout_plain(&row.sender_name, strong(theme.typography.sender_name), name_color, inner)
+            layout_plain(
+                &row.sender_name,
+                appearance::themed_font(ui.ctx(), appearance::STYLE_SENDER_NAME),
+                name_color,
+                inner,
+            )
         });
         let rank = (show_sender && !row.sender_rank.is_empty()).then(|| {
             layout_plain(
                 &row.sender_rank,
-                FontId::proportional(theme.typography.caption),
+                appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
                 if row.outgoing { colors.date_out } else { colors.muted },
                 (inner * 0.45).max(40.0),
             )
@@ -197,8 +202,18 @@ impl Bubble {
                 .unwrap_or_else(|| "Mensagem original".into());
             let r_w = (inner - 14.0).max(40.0);
             (
-                Some(layout_plain(name, strong(theme.typography.reply), bar_color, r_w)),
-                Some(layout_plain(&excerpt, FontId::proportional(theme.typography.reply), foreground, r_w)),
+                Some(layout_plain(
+                    name,
+                    appearance::themed_font(ui.ctx(), appearance::STYLE_REPLY_NAME),
+                    bar_color,
+                    r_w,
+                )),
+                Some(layout_plain(
+                    &excerpt,
+                    appearance::themed_font(ui.ctx(), appearance::STYLE_REPLY_TEXT),
+                    foreground,
+                    r_w,
+                )),
                 bar_color,
             )
         } else {
@@ -211,21 +226,26 @@ impl Bubble {
         let mut links = Vec::new();
         let mut has_spoiler = false;
         let body = if !row.text.is_empty() {
-            let (job, found_links, spoiler) = rich_text::build_message_job_with_typography(
+            let (job, found_links, spoiler) = rich_text::build_message_job_with_theme(
+                ui.ctx(),
                 &row.text,
                 &row.entities,
                 row.outgoing,
                 revealed_spoiler,
                 inner,
                 colors,
-                theme.typography,
             );
             links = found_links;
             has_spoiler = spoiler;
             Some(ui.painter().layout_job(job))
         } else if !has_media {
             attachment_label(row).map(|label| {
-                layout_plain(&label, FontId::proportional(theme.typography.body), foreground, inner)
+                layout_plain(
+                    &label,
+                    appearance::themed_font(ui.ctx(), appearance::STYLE_BODY),
+                    foreground,
+                    inner,
+                )
             })
         } else {
             None
@@ -236,9 +256,21 @@ impl Bubble {
             .iter()
             .flat_map(|web| {
                 [
-                    (&web.site, strong(theme.typography.caption), if row.outgoing { colors.link_out } else { colors.link_in }),
-                    (&web.title, strong(theme.typography.body), foreground),
-                    (&web.description, FontId::proportional(theme.typography.caption), foreground),
+                    (
+                        &web.site,
+                        appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION_STRONG),
+                        if row.outgoing { colors.link_out } else { colors.link_in },
+                    ),
+                    (
+                        &web.title,
+                        appearance::themed_font(ui.ctx(), appearance::STYLE_BODY_STRONG),
+                        foreground,
+                    ),
+                    (
+                        &web.description,
+                        appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
+                        foreground,
+                    ),
                 ]
             })
             .filter(|(label, _, _)| !label.is_empty())
@@ -252,7 +284,7 @@ impl Bubble {
         let voice_label = (voice && row.duration > 0 && !row.text.is_empty()).then(|| {
             layout_plain(
                 &format!("▶ {}:{:02}", row.duration / 60, row.duration % 60),
-                strong(theme.typography.body),
+                appearance::themed_font(ui.ctx(), appearance::STYLE_BODY_STRONG),
                 if row.outgoing { colors.link_out } else { colors.accent },
                 inner,
             )
@@ -267,7 +299,11 @@ impl Bubble {
             let display = format!("{glyph} {}", rich_text::format_compact_count(reaction.count));
             let w = ui
                 .painter()
-                .layout_no_wrap(display.clone(), strong(theme.typography.badge), colors.text)
+                .layout_no_wrap(
+                    display.clone(),
+                    appearance::themed_font(ui.ctx(), appearance::STYLE_BADGE),
+                    colors.text,
+                )
                 .size()
                 .x
                 + 16.0;
@@ -291,7 +327,11 @@ impl Bubble {
         };
         let meta = ui
             .painter()
-            .layout_no_wrap(meta_str, FontId::proportional(theme.typography.metadata), meta_color);
+            .layout_no_wrap(
+                meta_str,
+                appearance::themed_font(ui.ctx(), appearance::STYLE_METADATA),
+                meta_color,
+            );
         let ticks_w = if row.outgoing { 16.0 } else { 0.0 };
         let meta_total_w = meta.size().x + ticks_w;
 
@@ -731,7 +771,13 @@ impl Bubble {
                     };
                     let fg = if *mine { Color32::WHITE } else { colors.accent };
                     p.rect_filled(pill, 11, fill);
-                    p.text(pill.center(), Align2::CENTER_CENTER, label, strong(theme.typography.badge), fg);
+                    p.text(
+                        pill.center(),
+                        Align2::CENTER_CENTER,
+                        label,
+                        appearance::themed_font(p.ctx(), appearance::STYLE_BADGE),
+                        fg,
+                    );
                     reaction_rects.push((pill, emoji.clone()));
                     rx += *pw + 5.0;
                 }
@@ -777,7 +823,7 @@ impl Bubble {
                         b_rect.center(),
                         Align2::CENTER_CENTER,
                         &btn.text,
-                        strong(theme.typography.button),
+                        appearance::themed_font(p.ctx(), appearance::STYLE_BUTTON),
                         Color32::WHITE,
                     );
                     if btn.kind == "url" {
@@ -785,7 +831,7 @@ impl Bubble {
                             b_rect.right_top() + vec2(-5.0, 3.0),
                             Align2::RIGHT_TOP,
                             "↗",
-                            FontId::proportional(theme.typography.tiny),
+                            appearance::themed_font(p.ctx(), appearance::STYLE_TINY),
                             colors.muted,
                         );
                     }
@@ -843,7 +889,11 @@ pub fn paint_date_pill(
     label: &str,
     theme: Theme,
 ) {
-    let galley = p.layout_no_wrap(label.to_owned(), strong(theme.typography.caption), Color32::WHITE);
+    let galley = p.layout_no_wrap(
+        label.to_owned(),
+        appearance::themed_font(p.ctx(), appearance::STYLE_CAPTION),
+        Color32::WHITE,
+    );
     let w = (galley.size().x + 22.0).max(60.0);
     let rect = Rect::from_center_size(pos2(center_x, center_y), vec2(w, 23.0));
     p.rect_filled(rect, 12, theme.colors.service_bg);
@@ -876,12 +926,24 @@ fn paint_media_box(
     if row.kind == "gif" {
         let badge = Rect::from_min_size(area.left_top() + vec2(6.0, 6.0), vec2(32.0, 18.0));
         p.rect_filled(badge, 9, Color32::from_rgba_unmultiplied(0, 0, 0, 130));
-        p.text(badge.center(), Align2::CENTER_CENTER, "GIF", strong(theme.typography.tiny), Color32::WHITE);
+        p.text(
+            badge.center(),
+            Align2::CENTER_CENTER,
+            "GIF",
+            appearance::themed_font(p.ctx(), appearance::STYLE_TINY),
+            Color32::WHITE,
+        );
     } else if row.kind == "video" && row.duration > 0 {
         let text = format!("{}:{:02}", row.duration / 60, row.duration % 60);
         let badge = Rect::from_min_size(area.left_top() + vec2(6.0, 6.0), vec2(40.0, 18.0));
         p.rect_filled(badge, 9, Color32::from_rgba_unmultiplied(0, 0, 0, 130));
-        p.text(badge.center(), Align2::CENTER_CENTER, text, strong(theme.typography.tiny), Color32::WHITE);
+        p.text(
+            badge.center(),
+            Align2::CENTER_CENTER,
+            text,
+            appearance::themed_font(p.ctx(), appearance::STYLE_TINY),
+            Color32::WHITE,
+        );
     }
     if row
         .web

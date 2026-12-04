@@ -1,7 +1,6 @@
-use eframe::egui::{
-    self, Align2, FontId, Frame, Response, Sense, Stroke, Ui, pos2, vec2,
-};
+use eframe::egui::{self, Align2, Frame, Response, Sense, Stroke, Ui, pos2, vec2};
 
+use crate::appearance;
 use crate::dev_style::{self, PhotoMenuStyle};
 use crate::icons::{self, Icon};
 
@@ -125,7 +124,7 @@ pub fn show(response: &Response, options: Options<'_>) -> Option<Action> {
                 ),
                 (options.delete, Action::Delete, "Excluir…", Icon::Delete, true),
             ] {
-                if available && item(ui, label, icon, danger, style, theme.typography.menu) {
+                if available && item(ui, label, icon, danger, style) {
                     return Some(action);
                 }
             }
@@ -232,7 +231,6 @@ fn item(
     icon: Icon,
     danger: bool,
     style: PhotoMenuStyle,
-    font_size: f32,
 ) -> bool {
     let (row, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), style.row_height), Sense::click());
@@ -261,7 +259,7 @@ fn item(
         pos2(row.left() + 38.0, row.center().y),
         Align2::LEFT_CENTER,
         label,
-        FontId::proportional(font_size),
+        appearance::themed_font(ui.ctx(), appearance::STYLE_MENU),
         color,
     );
     if response.clicked() {

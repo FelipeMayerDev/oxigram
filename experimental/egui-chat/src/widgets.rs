@@ -1,10 +1,10 @@
 //! Telegram-style widgets shared by the list, the history and the composer.
 
 use eframe::egui::{
-    self, Align2, Color32, FontId, Pos2, Sense, Stroke, Ui, vec2,
+    self, Align2, Color32, Pos2, Sense, Stroke, Ui, vec2,
 };
 
-use crate::appearance::strong;
+use crate::appearance;
 use crate::dev_style::{self, Theme};
 use crate::icons::{self, Icon};
 
@@ -73,7 +73,7 @@ impl Menu<'_> {
             Pos2::new(row.left() + 38.0, row.center().y),
             Align2::LEFT_CENTER,
             label,
-            FontId::proportional(self.theme.typography.menu),
+            appearance::themed_font(self.ui.ctx(), appearance::STYLE_MENU),
             if danger { style.danger } else { colors.text },
         );
         if response.clicked() {
@@ -101,7 +101,7 @@ pub fn badge(p: &egui::Painter, right: f32, center_y: f32, count: i32, muted: bo
     let Some(label) = badge_label(count) else {
         return;
     };
-    let font = strong(theme.typography.badge);
+    let font = appearance::themed_font(p.ctx(), appearance::STYLE_BADGE);
     let text_w = p
         .layout_no_wrap(label.clone(), font.clone(), Color32::WHITE)
         .size()

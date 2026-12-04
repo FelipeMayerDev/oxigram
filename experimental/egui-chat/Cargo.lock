@@ -3294,6 +3294,7 @@ dependencies = [
  "chrono",
  "dirs",
  "eframe",
+ "egui",
  "fastframe-fonts",
  "fastframe-text",
  "gstreamer",

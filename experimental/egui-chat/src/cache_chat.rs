@@ -164,6 +164,7 @@ enum Request {
         source: i64,
         ids: Vec<i32>,
         target: i64,
+        drop_author: bool,
     },
     React {
         peer: i64,
@@ -624,9 +625,16 @@ fn online_worker(
                 source,
                 ids,
                 target,
+                drop_author,
             } => sink.publish(Update::Action(
                 runtime
-                    .block_on(actions::forward(&telegram, source, &ids, target))
+                    .block_on(actions::forward_with_options(
+                        &telegram,
+                        source,
+                        &ids,
+                        target,
+                        drop_author,
+                    ))
                     .map(|_| ())
                     .map_err(live_error),
             )),
@@ -1078,6 +1086,7 @@ pub struct CacheChat {
     forward: Option<(i64, Vec<i32>)>,
     forward_query: String,
     forward_target: Option<i64>,
+    forward_hide_sender: bool,
     selection: BTreeSet<i32>,
     photo_reactions: HashMap<i64, Vec<String>>,
     pending_photo_reactions: HashSet<i64>,
@@ -1157,6 +1166,7 @@ impl CacheChat {
             forward: None,
             forward_query: String::new(),
             forward_target: None,
+            forward_hide_sender: false,
             selection: BTreeSet::new(),
             photo_reactions: HashMap::new(),
             pending_photo_reactions: HashSet::new(),
@@ -1689,6 +1699,7 @@ impl CacheChat {
     fn start_forward(&mut self, peer: i64, ids: Vec<i32>) {
         self.forward = Some((peer, ids));
         self.forward_target = None;
+        self.forward_hide_sender = false;
         self.forward_query.clear();
     }
 
@@ -2088,6 +2099,7 @@ impl CacheChat {
                         egui::TextEdit::singleline(&mut self.forward_query)
                             .hint_text("Buscar conversa"),
                     );
+                    ui.checkbox(&mut self.forward_hide_sender, "Ocultar nome do remetente");
                     let query = self.forward_query.trim().to_lowercase();
                     egui::ScrollArea::vertical()
                         .max_height(260.0)
@@ -2119,13 +2131,16 @@ impl CacheChat {
                             source,
                             ids,
                             target,
+                            drop_author: self.forward_hide_sender,
                         });
                         self.forward = None;
+                        self.forward_hide_sender = false;
                         self.selection.clear();
                     }
                 });
             if !open {
                 self.forward = None;
+                self.forward_hide_sender = false;
             }
         }
         self.report_window(ctx);

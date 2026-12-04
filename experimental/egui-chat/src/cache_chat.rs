@@ -2982,7 +2982,10 @@ impl CacheChat {
                         }
                         if let Some(invite_link) = &info.invite_link {
                             ui.label("Link de convite");
-                            ui.label(egui::RichText::new(invite_link).color(colors.link_in));
+                            ui.hyperlink_to(
+                                egui::RichText::new(invite_link).color(colors.link_in),
+                                invite_link,
+                            );
                             ui.add_space(8.0);
                         }
                         if !info.media.is_empty() {

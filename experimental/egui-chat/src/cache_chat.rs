@@ -94,6 +94,10 @@ enum Request {
         peer: i64,
         photo: i64,
     },
+    PickAttachment {
+        peer: i64,
+        media_only: bool,
+    },
     Send {
         peer: i64,
         text: String,
@@ -183,6 +187,10 @@ enum Update {
     },
     Image(MediaKey, Option<ColorImage>),
     Avatar((i64, i64), Option<ColorImage>),
+    PickedAttachment {
+        peer: i64,
+        path: Option<PathBuf>,
+    },
     Connected(Result<(), String>),
     Search {
         sequence: u64,
@@ -264,6 +272,24 @@ fn worker(ctx: egui::Context, live: bool) -> (mpsc::Sender<Request>, mpsc::Recei
                         .ok()
                         .and_then(|profile| avatar(&profile.media, peer, photo)),
                 ),
+                Request::PickAttachment { peer, media_only } => {
+                    let title = if media_only {
+                        "Selecionar foto ou vídeo"
+                    } else {
+                        "Selecionar arquivo"
+                    };
+                    let mut dialog = rfd::FileDialog::new().set_title(title);
+                    if media_only {
+                        dialog = dialog.add_filter(
+                            "Fotos e vídeos",
+                            &["jpg", "jpeg", "png", "webp", "gif", "mp4", "mov", "webm"],
+                        );
+                    }
+                    Update::PickedAttachment {
+                        peer,
+                        path: dialog.pick_file(),
+                    }
+                }
                 Request::Dialogs => Update::Dialogs(
                     database(&profile, &mut connection)
                         .and_then(|db| chats::load_dialogs(db).map_err(|err| err.to_string())),
@@ -503,6 +529,24 @@ fn online_worker(
                         };
                     sink.publish(Update::Sent { peer, result });
                 });
+            }
+            Request::PickAttachment { peer, media_only } => {
+                let title = if media_only {
+                    "Selecionar foto ou vídeo"
+                } else {
+                    "Selecionar arquivo"
+                };
+                let mut dialog = rfd::AsyncFileDialog::new().set_title(title);
+                if media_only {
+                    dialog = dialog.add_filter(
+                        "Fotos e vídeos",
+                        &["jpg", "jpeg", "png", "webp", "gif", "mp4", "mov", "webm"],
+                    );
+                }
+                let path = runtime.block_on(async {
+                    dialog.pick_file().await.map(|file| file.path().to_owned())
+                });
+                sink.publish(Update::PickedAttachment { peer, path });
             }
             Request::Delete { peer, ids } => {
                 let result =
@@ -1160,6 +1204,11 @@ impl CacheChat {
                         self.avatars.remove(&old);
                     }
                 }
+                Update::PickedAttachment { peer, path } => {
+                    if let Some(path) = path {
+                        self.attachments.insert(peer, path);
+                    }
+                }
                 Update::Image(key, image) => self.pictures.finish(ctx, key, image),
                 #[cfg(target_os = "linux")]
                 Update::Clip(key, result) => {
@@ -1525,7 +1574,8 @@ impl CacheChat {
     }
 
     fn composer(&mut self, ui: &mut Ui) {
-        let composer_height = crate::dev_style::current(ui.ctx()).metrics.composer_height;
+        let theme = crate::dev_style::current(ui.ctx());
+        let composer_height = theme.metrics.composer_height;
         let Some(peer) = self.peer else { return };
         if !self
             .dialogs
@@ -1574,12 +1624,43 @@ impl CacheChat {
             });
         }
         ui.horizontal_centered(|ui| {
+            let button_size = composer_height - 12.0;
+            let (attach_rect, _) = ui.allocate_exact_size(
+                vec2(button_size, button_size),
+                egui::Sense::hover(),
+            );
+            let attach = icon_button(
+                ui,
+                Rect::from_center_size(attach_rect.center(), vec2(36.0, 36.0)),
+                "composer-attach",
+                Icon::Attach,
+                theme.colors.menu_icon,
+                can_attach,
+            )
+            .on_hover_text("Anexar arquivo");
+            egui::Popup::menu(&attach).show(|ui| {
+                if ui.button("Foto ou vídeo…").clicked() {
+                    let _ = self.request.send(Request::PickAttachment {
+                        peer,
+                        media_only: true,
+                    });
+                    ui.close();
+                }
+                if ui.button("Arquivo…").clicked() {
+                    let _ = self.request.send(Request::PickAttachment {
+                        peer,
+                        media_only: false,
+                    });
+                    ui.close();
+                }
+            });
             let draft = if matches!(self.composing, Some((_, true))) {
                 &mut self.editing_text
             } else {
                 self.drafts.entry(peer).or_default()
             };
             let enabled = self.sending != Some(peer);
+            let text_width = (ui.available_width() - button_size - 8.0).max(100.0);
             let response = ui.add_enabled(
                 enabled,
                 egui::TextEdit::singleline(draft)
@@ -1587,7 +1668,7 @@ impl CacheChat {
                     .frame(egui::Frame::NONE)
                     .align(Align2::LEFT_CENTER)
                     .min_size(vec2(0.0, composer_height - 12.0))
-                    .desired_width((ui.available_width() - 48.0).max(100.0)),
+                    .desired_width(text_width),
             );
             let enter =
                 response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
@@ -1596,11 +1677,12 @@ impl CacheChat {
             } else {
                 None
             };
-            let ready = enabled
+            let ready = self.connected
+                && enabled
                 && self.sending.is_none()
                 && (!draft.trim().is_empty() || attachment.is_some());
             let (button, _) = ui.allocate_exact_size(
-                vec2(composer_height - 12.0, composer_height - 12.0),
+                vec2(button_size, button_size),
                 egui::Sense::hover(),
             );
             let send = crate::widgets::send_button(ui, button, Icon::Send, ready);
@@ -2502,7 +2584,7 @@ impl CacheChat {
         if let Some(error) = &self.error {
             ui.colored_label(Color32::LIGHT_RED, error);
         }
-        if self.connected {
+        if self.peer.is_some() {
             let composer_height = crate::dev_style::current(ui.ctx()).metrics.composer_height;
             egui::Panel::bottom("composer")
                 .default_size(composer_height)

@@ -2,15 +2,16 @@ use std::sync::Arc;
 
 use chrono::{Local, NaiveDate};
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, FontId, Galley, Rect, Shape, Stroke, TextureHandle,
+    self, Align2, Color32, CornerRadius, Galley, Rect, Shape, Stroke, TextureHandle,
     Ui, pos2, vec2,
 };
 use oxigram_core::store::chats::{self, InlineButton, MessageRow};
 
-use crate::appearance::{self, strong};
+use crate::appearance;
 use crate::dev_style::Theme;
 use crate::rich_text::{self, LinkSpan};
 
+#[derive(Clone)]
 pub struct Bubble {
     pub width: f32,
     pub height: f32,
@@ -38,8 +39,24 @@ pub struct Bubble {
     pub pad_x: f32,
     pub pad_y: f32,
     pub gap_below: f32,
+    album: Option<AlbumLayout>,
+    hidden: bool,
 }
 
+#[derive(Clone)]
+struct AlbumLayout {
+    cells: Vec<AlbumCell>,
+    caption_index: usize,
+}
+
+#[derive(Clone)]
+struct AlbumCell {
+    offset: egui::Vec2,
+    size: f32,
+    corners: CornerRadius,
+}
+
+#[derive(Clone)]
 pub struct PaintOutput {
     pub bounds: Rect,
     pub media_rect: Option<Rect>,
@@ -48,6 +65,7 @@ pub struct PaintOutput {
     pub buttons: Vec<(Rect, InlineButton)>,
     pub body_rect: Option<Rect>,
     pub links: Vec<(Rect, String)>,
+    pub media_cells: Vec<(Rect, i32)>,
 }
 
 pub fn local_date(unix: i64) -> Option<NaiveDate> {
@@ -148,12 +166,17 @@ impl Bubble {
             } else {
                 appearance::peer_name_color(row.sender_id.unwrap_or_default())
             };
-            layout_plain(&row.sender_name, strong(theme.typography.sender_name), name_color, inner)
+            layout_plain(
+                &row.sender_name,
+                appearance::themed_font(ui.ctx(), appearance::STYLE_SENDER_NAME),
+                name_color,
+                inner,
+            )
         });
         let rank = (show_sender && !row.sender_rank.is_empty()).then(|| {
             layout_plain(
                 &row.sender_rank,
-                FontId::proportional(theme.typography.caption),
+                appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
                 if row.outgoing { colors.date_out } else { colors.muted },
                 (inner * 0.45).max(40.0),
             )
@@ -197,8 +220,18 @@ impl Bubble {
                 .unwrap_or_else(|| "Mensagem original".into());
             let r_w = (inner - 14.0).max(40.0);
             (
-                Some(layout_plain(name, strong(theme.typography.reply), bar_color, r_w)),
-                Some(layout_plain(&excerpt, FontId::proportional(theme.typography.reply), foreground, r_w)),
+                Some(layout_plain(
+                    name,
+                    appearance::themed_font(ui.ctx(), appearance::STYLE_REPLY_NAME),
+                    bar_color,
+                    r_w,
+                )),
+                Some(layout_plain(
+                    &excerpt,
+                    appearance::themed_font(ui.ctx(), appearance::STYLE_REPLY_TEXT),
+                    foreground,
+                    r_w,
+                )),
                 bar_color,
             )
         } else {
@@ -211,21 +244,26 @@ impl Bubble {
         let mut links = Vec::new();
         let mut has_spoiler = false;
         let body = if !row.text.is_empty() {
-            let (job, found_links, spoiler) = rich_text::build_message_job_with_typography(
+            let (job, found_links, spoiler) = rich_text::build_message_job_with_theme(
+                ui.ctx(),
                 &row.text,
                 &row.entities,
                 row.outgoing,
                 revealed_spoiler,
                 inner,
                 colors,
-                theme.typography,
             );
             links = found_links;
             has_spoiler = spoiler;
             Some(ui.painter().layout_job(job))
         } else if !has_media {
             attachment_label(row).map(|label| {
-                layout_plain(&label, FontId::proportional(theme.typography.body), foreground, inner)
+                layout_plain(
+                    &label,
+                    appearance::themed_font(ui.ctx(), appearance::STYLE_BODY),
+                    foreground,
+                    inner,
+                )
             })
         } else {
             None
@@ -236,9 +274,21 @@ impl Bubble {
             .iter()
             .flat_map(|web| {
                 [
-                    (&web.site, strong(theme.typography.caption), if row.outgoing { colors.link_out } else { colors.link_in }),
-                    (&web.title, strong(theme.typography.body), foreground),
-                    (&web.description, FontId::proportional(theme.typography.caption), foreground),
+                    (
+                        &web.site,
+                        appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION_STRONG),
+                        if row.outgoing { colors.link_out } else { colors.link_in },
+                    ),
+                    (
+                        &web.title,
+                        appearance::themed_font(ui.ctx(), appearance::STYLE_BODY_STRONG),
+                        foreground,
+                    ),
+                    (
+                        &web.description,
+                        appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
+                        foreground,
+                    ),
                 ]
             })
             .filter(|(label, _, _)| !label.is_empty())
@@ -252,7 +302,7 @@ impl Bubble {
         let voice_label = (voice && row.duration > 0 && !row.text.is_empty()).then(|| {
             layout_plain(
                 &format!("▶ {}:{:02}", row.duration / 60, row.duration % 60),
-                strong(theme.typography.body),
+                appearance::themed_font(ui.ctx(), appearance::STYLE_BODY_STRONG),
                 if row.outgoing { colors.link_out } else { colors.accent },
                 inner,
             )
@@ -267,7 +317,11 @@ impl Bubble {
             let display = format!("{glyph} {}", rich_text::format_compact_count(reaction.count));
             let w = ui
                 .painter()
-                .layout_no_wrap(display.clone(), strong(theme.typography.badge), colors.text)
+                .layout_no_wrap(
+                    display.clone(),
+                    appearance::themed_font(ui.ctx(), appearance::STYLE_BADGE),
+                    colors.text,
+                )
                 .size()
                 .x
                 + 16.0;
@@ -291,7 +345,11 @@ impl Bubble {
         };
         let meta = ui
             .painter()
-            .layout_no_wrap(meta_str, FontId::proportional(theme.typography.metadata), meta_color);
+            .layout_no_wrap(
+                meta_str,
+                appearance::themed_font(ui.ctx(), appearance::STYLE_METADATA),
+                meta_color,
+            );
         let ticks_w = if row.outgoing { 16.0 } else { 0.0 };
         let meta_total_w = meta.size().x + ticks_w;
 
@@ -473,10 +531,172 @@ impl Bubble {
             pad_x,
             pad_y,
             gap_below,
+            album: None,
+            hidden: false,
         }
     }
 
+    pub fn measure_album(
+        ui: &Ui,
+        rows: &[MessageRow],
+        start: usize,
+        end: usize,
+        limit: f32,
+        group: bool,
+        left_align_out: bool,
+        revealed_spoiler: &std::collections::HashSet<(i64, i32)>,
+        theme: Theme,
+    ) -> Self {
+        let count = end - start;
+        let columns = if count <= 4 { 2 } else { 3 };
+        let row_count = count.div_ceil(columns);
+        let gap = 3.0;
+        let pad_x = theme.metrics.bubble_pad_x;
+        let max_grid_width = (limit - pad_x * 2.0).max(80.0);
+        let wanted_width = 156.0 * columns as f32 + gap * (columns - 1) as f32;
+        let cell_size = ((wanted_width.min(max_grid_width) - gap * (columns - 1) as f32)
+            / columns as f32)
+            .floor()
+            .max(1.0);
+        let grid_width = cell_size * columns as f32 + gap * (columns - 1) as f32;
+        let grid_height = cell_size * row_count as f32 + gap * (row_count - 1) as f32;
+        let bubble_width = (grid_width + pad_x * 2.0).min(limit);
+        let first = &rows[start];
+        let caption_index = (start..end)
+            .find(|index| !rows[*index].text.is_empty())
+            .unwrap_or(start);
+        let mut bubble = Self::measure(
+            ui,
+            rows,
+            start,
+            bubble_width,
+            group,
+            left_align_out,
+            revealed_spoiler.contains(&(first.peer_id, first.id)),
+            theme,
+        );
+        if caption_index != start {
+            let caption = Self::measure(
+                ui,
+                rows,
+                caption_index,
+                bubble_width,
+                group,
+                left_align_out,
+                revealed_spoiler.contains(&(rows[caption_index].peer_id, rows[caption_index].id)),
+                theme,
+            );
+            bubble.body = caption.body;
+            bubble.links = caption.links;
+            bubble.has_spoiler = caption.has_spoiler;
+        }
+        if (start..end).all(|index| rows[index].text.is_empty()) {
+            bubble.body = None;
+            bubble.links.clear();
+            bubble.has_spoiler = false;
+        }
+
+        let last = Self::measure(
+            ui,
+            rows,
+            end - 1,
+            bubble_width,
+            group,
+            left_align_out,
+            false,
+            theme,
+        );
+        bubble.tail = last.tail;
+        bubble.avatar = last.avatar;
+        bubble.gap_below = last.gap_below;
+        bubble.width = bubble_width;
+        bubble.media = grid_height;
+        bubble.standalone_media = false;
+        bubble.preview.clear();
+
+        let mut cells = Vec::with_capacity(count);
+        for offset in 0..count {
+            let row = offset / columns;
+            let col = offset % columns;
+            let row_columns = (count - row * columns).min(columns);
+            let (top, bottom, left, right) = (
+                row == 0,
+                row + 1 == row_count,
+                col == 0,
+                col + 1 == row_columns,
+            );
+            let radius = 9;
+            cells.push(AlbumCell {
+                offset: vec2(col as f32 * (cell_size + gap), row as f32 * (cell_size + gap)),
+                size: cell_size,
+                corners: CornerRadius {
+                    nw: if top && left { radius } else { 0 },
+                    ne: if top && right { radius } else { 0 },
+                    sw: if bottom && left { radius } else { 0 },
+                    se: if bottom && right { radius } else { 0 },
+                },
+            });
+        }
+        bubble.album = Some(AlbumLayout {
+            cells,
+            caption_index,
+        });
+
+        let mut height = bubble.pad_y * 2.0;
+        if let Some(sender) = &bubble.sender {
+            height += sender.size().y + 3.0;
+        }
+        if let (Some(reply_name), Some(reply_text)) = (&bubble.reply_name, &bubble.reply_text) {
+            height += reply_name.size().y + reply_text.size().y + 12.0;
+        }
+        height += grid_height + if bubble.body.is_some() { 6.0 } else { 4.0 };
+        if let Some(body) = &bubble.body {
+            height += body.size().y + 2.0;
+        }
+        if let Some(voice) = &bubble.voice_label {
+            height += voice.size().y + 4.0;
+        }
+        if !bubble.reactions.is_empty() {
+            let available = (bubble.width - bubble.pad_x * 2.0).max(60.0);
+            let mut x = 0.0;
+            let mut rows_count = 1usize;
+            for (_, _, pill_width, _) in &bubble.reactions {
+                if x > 0.0 && x + *pill_width > available {
+                    rows_count += 1;
+                    x = *pill_width + 5.0;
+                } else {
+                    x += *pill_width + 5.0;
+                }
+            }
+            height += rows_count as f32 * 26.0 + 4.0;
+        }
+        bubble.height = (height + bubble.meta.size().y + 2.0).max(32.0);
+        bubble
+    }
+
+    pub fn hidden_after_album(&self) -> Self {
+        let mut hidden = self.clone();
+        hidden.height = 0.0;
+        hidden.buttons_height = 0.0;
+        hidden.day = None;
+        hidden.gap_below = 0.0;
+        hidden.album = None;
+        hidden.hidden = true;
+        hidden
+    }
+
+    pub fn is_hidden(&self) -> bool {
+        self.hidden
+    }
+
+    pub fn album_caption_index(&self) -> Option<usize> {
+        self.album.as_ref().map(|album| album.caption_index)
+    }
+
     pub fn extent(&self) -> f32 {
+        if self.hidden {
+            return 0.0;
+        }
         self.height
             + self.buttons_height
             + if self.day.is_some() { 38.0 } else { 0.0 }
@@ -495,6 +715,7 @@ impl Bubble {
         read_outbox: i32,
         highlight_alpha: f32,
         theme: Theme,
+        album_media: Option<(&[MessageRow], &[Option<TextureHandle>])>,
     ) -> PaintOutput {
         let p = ui.painter();
         let colors = theme.colors;
@@ -576,6 +797,7 @@ impl Bubble {
         let mut media_rect = None;
         let mut reaction_rects = Vec::new();
         let mut button_rects = Vec::new();
+        let mut media_cells = Vec::new();
 
         if self.standalone_media {
             p.rect_filled(rect, corners, colors.bubble_in);
@@ -662,10 +884,30 @@ impl Bubble {
             }
 
             let is_preview = !self.preview.is_empty();
-            if self.media > 0.0 && !is_preview {
+            if self.media > 0.0 && (!is_preview || album_media.is_some()) {
                 let area = Rect::from_min_size(pos2(inner_x, y), vec2(inner_w, self.media));
-                paint_media_box(ui, area, row, image, theme);
-                media_rect = Some(area);
+                if let (Some((album_rows, album_images)), Some(album)) =
+                    (album_media, self.album.as_ref())
+                {
+                    for ((member, image), cell) in album_rows
+                        .iter()
+                        .zip(album_images)
+                        .zip(&album.cells)
+                    {
+                        let cell_rect = Rect::from_min_size(
+                            pos2(inner_x, y) + cell.offset,
+                            vec2(cell.size, cell.size),
+                        );
+                        paint_media_box(ui, cell_rect, member, image.as_ref(), cell.corners, theme);
+                        media_cells.push((cell_rect, member.id));
+                        media_rect = Some(media_rect.map_or(cell_rect, |bounds: Rect| {
+                            bounds.union(cell_rect)
+                        }));
+                    }
+                } else {
+                    paint_media_box(ui, area, row, image, CornerRadius::same(8), theme);
+                    media_rect = Some(area);
+                }
                 y += self.media + if self.body.is_some() { 6.0 } else { 4.0 };
             }
 
@@ -702,12 +944,12 @@ impl Bubble {
                     p.galley(pos2(inner_x + 9.0, py), line.clone(), colors.text);
                     py += line.size().y + 2.0;
                 }
-                if self.media > 0.0 {
+                if self.media > 0.0 && album_media.is_none() {
                     let m_area = Rect::from_min_size(
                         pos2(inner_x + 9.0, py + 2.0),
                         vec2((inner_w - 13.0).max(40.0), self.media),
                     );
-                    paint_media_box(ui, m_area, row, image, theme);
+                    paint_media_box(ui, m_area, row, image, CornerRadius::same(8), theme);
                     media_rect = Some(m_area);
                 }
                 y += ph + 3.0;
@@ -731,7 +973,13 @@ impl Bubble {
                     };
                     let fg = if *mine { Color32::WHITE } else { colors.accent };
                     p.rect_filled(pill, 11, fill);
-                    p.text(pill.center(), Align2::CENTER_CENTER, label, strong(theme.typography.badge), fg);
+                    p.text(
+                        pill.center(),
+                        Align2::CENTER_CENTER,
+                        label,
+                        appearance::themed_font(p.ctx(), appearance::STYLE_BADGE),
+                        fg,
+                    );
                     reaction_rects.push((pill, emoji.clone()));
                     rx += *pw + 5.0;
                 }
@@ -777,7 +1025,7 @@ impl Bubble {
                         b_rect.center(),
                         Align2::CENTER_CENTER,
                         &btn.text,
-                        strong(theme.typography.button),
+                        appearance::themed_font(p.ctx(), appearance::STYLE_BUTTON),
                         Color32::WHITE,
                     );
                     if btn.kind == "url" {
@@ -785,7 +1033,7 @@ impl Bubble {
                             b_rect.right_top() + vec2(-5.0, 3.0),
                             Align2::RIGHT_TOP,
                             "↗",
-                            FontId::proportional(theme.typography.tiny),
+                            appearance::themed_font(p.ctx(), appearance::STYLE_TINY),
                             colors.muted,
                         );
                     }
@@ -832,6 +1080,7 @@ impl Bubble {
             buttons: button_rects,
             body_rect,
             links,
+            media_cells,
         }
     }
 }
@@ -843,7 +1092,11 @@ pub fn paint_date_pill(
     label: &str,
     theme: Theme,
 ) {
-    let galley = p.layout_no_wrap(label.to_owned(), strong(theme.typography.caption), Color32::WHITE);
+    let galley = p.layout_no_wrap(
+        label.to_owned(),
+        appearance::themed_font(p.ctx(), appearance::STYLE_CAPTION),
+        Color32::WHITE,
+    );
     let w = (galley.size().x + 22.0).max(60.0);
     let rect = Rect::from_center_size(pos2(center_x, center_y), vec2(w, 23.0));
     p.rect_filled(rect, 12, theme.colors.service_bg);
@@ -859,10 +1112,11 @@ fn paint_media_box(
     area: Rect,
     row: &MessageRow,
     image: Option<&TextureHandle>,
+    corners: CornerRadius,
     theme: Theme,
 ) {
     let p = ui.painter();
-    p.rect_filled(area, 8, theme.colors.history_bg);
+    p.rect_filled(area, corners, theme.colors.history_bg);
     if let Some(tex) = image {
         let size = tex.size_vec2();
         let scale = (area.width() / size.x).max(area.height() / size.y);
@@ -870,18 +1124,30 @@ fn paint_media_box(
         let uv = Rect::from_center_size(pos2(0.5, 0.5), visible);
         egui::Image::new((tex.id(), area.size()))
             .uv(uv)
-            .corner_radius(8)
+            .corner_radius(corners)
             .paint_at(ui, area);
     }
     if row.kind == "gif" {
         let badge = Rect::from_min_size(area.left_top() + vec2(6.0, 6.0), vec2(32.0, 18.0));
         p.rect_filled(badge, 9, Color32::from_rgba_unmultiplied(0, 0, 0, 130));
-        p.text(badge.center(), Align2::CENTER_CENTER, "GIF", strong(theme.typography.tiny), Color32::WHITE);
+        p.text(
+            badge.center(),
+            Align2::CENTER_CENTER,
+            "GIF",
+            appearance::themed_font(p.ctx(), appearance::STYLE_TINY),
+            Color32::WHITE,
+        );
     } else if row.kind == "video" && row.duration > 0 {
         let text = format!("{}:{:02}", row.duration / 60, row.duration % 60);
         let badge = Rect::from_min_size(area.left_top() + vec2(6.0, 6.0), vec2(40.0, 18.0));
         p.rect_filled(badge, 9, Color32::from_rgba_unmultiplied(0, 0, 0, 130));
-        p.text(badge.center(), Align2::CENTER_CENTER, text, strong(theme.typography.tiny), Color32::WHITE);
+        p.text(
+            badge.center(),
+            Align2::CENTER_CENTER,
+            text,
+            appearance::themed_font(p.ctx(), appearance::STYLE_TINY),
+            Color32::WHITE,
+        );
     }
     if row
         .web

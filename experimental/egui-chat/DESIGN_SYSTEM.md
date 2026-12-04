@@ -34,7 +34,13 @@ The eframe persistence feature stores native window position and size, divider w
 
 The shared style sheet sets `fsize` to 13 px and `boxFontSize` to 14 px. Dialog names, previews and dates use 13, 13 and 13 px; unread counters use 12 px. The token roles also cover message, reply, caption, metadata and compact labels so those sizes can be tuned in one place.
 
+The cache and live screens register named egui text styles for these roles (`Oxigram Dialog Name`, `Oxigram Dialog Preview`, `Oxigram Message`, `Oxigram Metadata`, and related styles). Chat rows, message bubbles, reply previews, menus and badges resolve their font through those names, so a `theme.json` typography change updates the same UI elements without editing each widget.
+
 The app bundles Open Sans Regular and SemiBold from `native/fonts`. The prototype uses those two weights for regular and emphasized text; monospace falls back to egui's monospace family. Italic and medium font files are not bundled yet.
+
+## Confirmation modal
+
+Message deletion uses a centered modal with the shared dark surface, border, compact corner radius and backdrop. The destructive action uses the theme's danger color; cancel and delete keep the same request behavior as before. Other confirmation and settings boxes remain to be migrated.
 
 ## Color token mapping
 

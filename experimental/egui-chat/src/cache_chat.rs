@@ -988,6 +988,18 @@ fn local_time(unix: i64) -> String {
         .unwrap_or_default()
 }
 
+#[derive(Default)]
+struct MessageStash {
+    text: String,
+    composing: Option<(i32, bool)>,
+    attachment: Option<PathBuf>,
+}
+
+impl MessageStash {
+    fn has_content(&self) -> bool {
+        !self.text.is_empty() || self.composing.is_some() || self.attachment.is_some()
+    }
+}
 
 pub struct CacheChat {
     dev_style: Option<crate::dev_style::Watcher>,
@@ -1025,6 +1037,7 @@ pub struct CacheChat {
     chat_menu_open: bool,
     connected: bool,
     drafts: HashMap<i64, String>,
+    draft_stashes: HashMap<i64, MessageStash>,
     composing: Option<(i32, bool)>,
     editing_text: String,
     sending: Option<i64>,
@@ -1098,6 +1111,7 @@ impl CacheChat {
             chat_menu_open: false,
             connected: false,
             drafts: HashMap::new(),
+            draft_stashes: HashMap::new(),
             composing: None,
             editing_text: String::new(),
             sending: None,
@@ -1513,6 +1527,54 @@ impl CacheChat {
 
     fn notify(&mut self, message: impl Into<String>) {
         self.notice = Some((message.into(), Instant::now() + Duration::from_secs(3)));
+    }
+
+    fn can_stash_message(&self) -> bool {
+        let Some(peer) = self.peer else {
+            return false;
+        };
+        if self.composing.is_some_and(|(_, editing)| editing) {
+            return false;
+        }
+        self.draft_stashes.contains_key(&peer)
+            || self
+                .drafts
+                .get(&peer)
+                .is_some_and(|draft| !draft.is_empty())
+            || self.composing.is_some()
+            || self.attachments.contains_key(&peer)
+    }
+
+    fn stash_message(&mut self) {
+        let Some(peer) = self.peer else {
+            return;
+        };
+        let current = MessageStash {
+            text: self.drafts.get(&peer).cloned().unwrap_or_default(),
+            composing: self.composing,
+            attachment: self.attachments.get(&peer).cloned(),
+        };
+        let stashed = self.draft_stashes.remove(&peer);
+        if current.has_content() {
+            self.draft_stashes.insert(peer, current);
+        }
+
+        self.drafts.remove(&peer);
+        self.composing = None;
+        self.attachments.remove(&peer);
+
+        if let Some(stashed) = stashed {
+            if !stashed.text.is_empty() {
+                self.drafts.insert(peer, stashed.text);
+            }
+            self.composing = stashed.composing;
+            if let Some(attachment) = stashed.attachment {
+                self.attachments.insert(peer, attachment);
+            }
+            self.notify("Rascunho anterior restaurado");
+        } else {
+            self.notify("Rascunho guardado");
+        }
     }
 
     fn request_avatar(&mut self, dialog: &DialogRow) -> Option<TextureHandle> {
@@ -2187,6 +2249,7 @@ impl CacheChat {
                     ("Ctrl+Alt+End", "Ir para a última conversa"),
                     ("Ctrl+J", "Mostrar pessoas e contatos"),
                     ("Ctrl+R", "Marcar conversa como lida"),
+                    ("Ctrl+S", "Guardar ou restaurar rascunho"),
                     ("Ctrl+\\", "Abrir menu da conversa"),
                     ("Ctrl+]", "Alternar painel Informações"),
                     ("Ctrl+F", "Buscar na conversa (conectado)"),
@@ -3302,14 +3365,20 @@ impl eframe::App for CacheChat {
             });
             return;
         }
-        let can_use_global_shortcut = !ui.ctx().text_edit_focused()
-            && !self.search_open
+        let can_use_chat_shortcut = !self.search_open
             && !self.shortcuts_open
             && self.media_viewer.is_none()
             && self.report.is_none()
             && self.confirm_delete.is_none()
             && self.forward.is_none()
             && self.selection.is_empty();
+        let stash_message = can_use_chat_shortcut
+            && self.can_stash_message()
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::S));
+        if stash_message {
+            self.stash_message();
+        }
+        let can_use_global_shortcut = can_use_chat_shortcut && !ui.ctx().text_edit_focused();
         let quit_window = can_use_global_shortcut
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::Q));
         let minimize_window = can_use_global_shortcut

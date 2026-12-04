@@ -24,6 +24,7 @@ use crate::photo_menu;
 const PAGE_SIZE: usize = 80;
 const THUMB_LIMIT: usize = 48;
 const THUMB_IN_FLIGHT: usize = 12;
+const TOAST_FOR: Duration = Duration::from_millis(2_500);
 const APP_ID: &str = "app.oxigram.desktop";
 type MediaKey = (i64, i32);
 
@@ -1651,7 +1652,7 @@ impl CacheChat {
     }
 
     fn notify(&mut self, message: impl Into<String>) {
-        self.notice = Some((message.into(), Instant::now() + Duration::from_secs(3)));
+        self.notice = Some((message.into(), Instant::now() + TOAST_FOR));
     }
 
     fn can_stash_message(&self) -> bool {

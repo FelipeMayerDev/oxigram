@@ -10,12 +10,13 @@ use image::AnimationDecoder;
 mod appearance;
 mod bubble;
 mod cache_chat;
-mod dev_style;
-mod icons;
-mod photo_menu;
-mod rich_text;
 #[cfg(target_os = "linux")]
 mod chat_playback;
+mod dev_style;
+mod icons;
+mod layout;
+mod photo_menu;
+mod rich_text;
 
 #[cfg(target_os = "linux")]
 #[allow(dead_code)]
@@ -75,7 +76,18 @@ fn main() -> eframe::Result {
             ctx.set_fonts(fonts);
             ctx.all_styles_mut(|style| rendering.apply_to_visuals(&mut style.visuals));
             if cached {
-                Ok(Box::new(cache_chat::CacheChat::new(ctx, live, dev)))
+                let preferences = cc
+                    .storage
+                    .and_then(|storage| {
+                        eframe::get_value::<layout::Preferences>(storage, layout::PREFERENCES_KEY)
+                    })
+                    .unwrap_or_default();
+                Ok(Box::new(cache_chat::CacheChat::new(
+                    ctx,
+                    live,
+                    dev,
+                    preferences.info_open,
+                )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))
             }

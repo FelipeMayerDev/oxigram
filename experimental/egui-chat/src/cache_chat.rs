@@ -4,8 +4,8 @@ use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
-    self, Align2, Color32, ColorImage, FontId, Pos2, Rect, TextureHandle, TextureOptions, Ui,
-    pos2, vec2,
+    self, Align2, Color32, ColorImage, FontId, Pos2, Rect, TextureHandle, TextureOptions, Ui, pos2,
+    vec2,
 };
 use oxigram_core::store::chats::{self, DialogRow, MessageRow};
 use oxigram_core::{
@@ -15,8 +15,8 @@ use oxigram_core::{
 };
 use rusqlite::{Connection, OpenFlags};
 
-use crate::bubble::Bubble;
 use crate::appearance::{self, FolderAvatar, Icon, icon_button, strong};
+use crate::bubble::Bubble;
 use crate::color_image;
 use crate::photo_menu;
 
@@ -940,6 +940,7 @@ pub struct CacheChat {
     locked: bool,
     wallpaper: TextureHandle,
     live: bool,
+    info_open: bool,
     connected: bool,
     drafts: HashMap<i64, String>,
     composing: Option<(i32, bool)>,
@@ -975,7 +976,7 @@ pub struct CacheChat {
 }
 
 impl CacheChat {
-    pub fn new(ctx: &egui::Context, live: bool, dev: bool) -> Self {
+    pub fn new(ctx: &egui::Context, live: bool, dev: bool, info_open: bool) -> Self {
         let (request, updates) = worker(ctx.clone(), live);
         let _ = request.send(Request::Dialogs);
         Self {
@@ -1008,6 +1009,7 @@ impl CacheChat {
             locked: false,
             wallpaper: appearance::pattern(ctx),
             live,
+            info_open,
             connected: false,
             drafts: HashMap::new(),
             composing: None,
@@ -1239,7 +1241,8 @@ impl CacheChat {
                         self.error = Some(format!("Não foi possível copiar o link. {error}"))
                     }
                 },
-                Update::ButtonAnswer(result) => match result {
+                Update::ButtonAnswer(result) => {
+                    match result {
                     Ok(answer) => {
                         if let Some(url) = answer.url.as_deref().filter(|url| {
                             url.starts_with("https://") || url.starts_with("http://")
@@ -1251,7 +1254,8 @@ impl CacheChat {
                         }
                     }
                     Err(error) => self.error = Some(error),
-                },
+                    }
+                }
                 Update::Report(flow, result) => {
                     if let Some(report) = self.report.as_mut().filter(|report| report.flow == flow)
                     {
@@ -1496,9 +1500,7 @@ impl CacheChat {
     }
 
     fn composer(&mut self, ui: &mut Ui) {
-        let composer_height = crate::dev_style::current(ui.ctx())
-            .metrics
-            .composer_height;
+        let composer_height = crate::dev_style::current(ui.ctx()).metrics.composer_height;
         let Some(peer) = self.peer else { return };
         if !self
             .dialogs
@@ -1840,8 +1842,7 @@ impl CacheChat {
         let theme = crate::dev_style::current(ui.ctx());
         let metrics = theme.metrics;
         let colors = theme.colors;
-        let (header, _) =
-            ui.allocate_exact_size(
+        let (header, _) = ui.allocate_exact_size(
                 vec2(ui.available_width(), metrics.top_bar_height),
                 egui::Sense::hover(),
             );
@@ -1915,15 +1916,15 @@ impl CacheChat {
             }
         }
         if !self.archived && self.search.is_empty() && self.dialogs.iter().any(|row| row.archived) {
-            let (rect, response) =
-                ui.allocate_exact_size(
+            let (rect, response) = ui.allocate_exact_size(
                     vec2(ui.available_width(), metrics.dialog_row_height),
                     egui::Sense::click(),
                 );
             if response.hovered() {
                 ui.painter().rect_filled(rect, 0, colors.hover_bg);
             }
-            let avatar = rect.left_top() + vec2(
+            let avatar = rect.left_top()
+                + vec2(
                 metrics.dialog_avatar_left + metrics.dialog_avatar * 0.5,
                 metrics.dialog_avatar_top + metrics.dialog_avatar * 0.5,
             );
@@ -1973,7 +1974,11 @@ impl CacheChat {
         let mut open = None;
         egui::ScrollArea::vertical()
             .id_salt(("dialogs", self.archived))
-            .show_rows(ui, metrics.dialog_row_height, self.filtered.len(), |ui, visible| {
+            .show_rows(
+                ui,
+                metrics.dialog_row_height,
+                self.filtered.len(),
+                |ui, visible| {
                 for index in visible {
                     let row = &self.dialogs[self.filtered[index]];
                     let (rect, response) = ui.allocate_exact_size(
@@ -1986,10 +1991,15 @@ impl CacheChat {
                         p.rect_filled(
                             rect,
                             0,
-                            if active { colors.bubble_out } else { colors.hover_bg },
+                                if active {
+                                    colors.bubble_out
+                                } else {
+                                    colors.hover_bg
+                                },
                         );
                     }
-                    let avatar = rect.left_top() + vec2(
+                        let avatar = rect.left_top()
+                            + vec2(
                         metrics.dialog_avatar_left + metrics.dialog_avatar * 0.5,
                         metrics.dialog_avatar_top + metrics.dialog_avatar * 0.5,
                     );
@@ -2037,23 +2047,32 @@ impl CacheChat {
                     }
                     let date = dialog_date(row.last_date);
                     let date_width = p
-                        .layout_no_wrap(date.clone(), FontId::proportional(theme.typography.dialog_date), colors.muted)
+                            .layout_no_wrap(
+                                date.clone(),
+                                FontId::proportional(theme.typography.dialog_date),
+                                colors.muted,
+                            )
                         .size()
                         .x;
                     p.text(
-                        rect.right_top() + vec2(-metrics.dialog_right_padding, metrics.dialog_date_top),
+                            rect.right_top()
+                                + vec2(-metrics.dialog_right_padding, metrics.dialog_date_top),
                         Align2::RIGHT_TOP,
                         date,
                         FontId::proportional(theme.typography.dialog_date),
                         if active { colors.text } else { colors.muted },
                     );
-                    let mut status_right = rect.right() - metrics.dialog_right_padding - date_width - 4.0;
+                        let mut status_right =
+                            rect.right() - metrics.dialog_right_padding - date_width - 4.0;
                     let status_icons = usize::from(row.pinned) + usize::from(row.muted);
                     for (shown, icon) in [(row.muted, Icon::Mute), (row.pinned, Icon::Pin)] {
                         if shown {
                             crate::icons::draw(
                                 &p,
-                                pos2(status_right - 6.0, rect.top() + metrics.dialog_date_top + 6.0),
+                                    pos2(
+                                        status_right - 6.0,
+                                        rect.top() + metrics.dialog_date_top + 6.0,
+                                    ),
                                 icon,
                                 13.0,
                                 colors.muted,
@@ -2061,13 +2080,26 @@ impl CacheChat {
                             status_right -= 15.0;
                         }
                     }
-                    let left = rect.left_top() + vec2(metrics.dialog_name_left, metrics.dialog_name_top);
-                    let name_width = rect.right() - left.x - date_width - 18.0 - status_icons as f32 * 15.0;
+                        let left = rect.left_top()
+                            + vec2(metrics.dialog_name_left, metrics.dialog_name_top);
+                        let name_width =
+                            rect.right() - left.x - date_width - 18.0 - status_icons as f32 * 15.0;
                     let title = dialog_title(row);
-                    list_line(ui, left, name_width, title, strong(theme.typography.dialog_name), colors.text);
+                        list_line(
+                            ui,
+                            left,
+                            name_width,
+                            title,
+                            strong(theme.typography.dialog_name),
+                            colors.text,
+                        );
                     if row.details.verified {
                         let measured = p
-                            .layout_no_wrap(title.to_owned(), strong(theme.typography.dialog_name), colors.text)
+                                .layout_no_wrap(
+                                    title.to_owned(),
+                                    strong(theme.typography.dialog_name),
+                                    colors.text,
+                                )
                             .size()
                             .x;
                         let badge_x = left.x + measured.min(name_width) + 9.0;
@@ -2075,7 +2107,11 @@ impl CacheChat {
                             appearance::draw_verified_badge(
                                 &p,
                                 pos2(badge_x, left.y + 8.0),
-                                if active { colors.bubble_out } else { colors.window_bg },
+                                    if active {
+                                        colors.bubble_out
+                                    } else {
+                                        colors.window_bg
+                                    },
                                 colors.window_active,
                             );
                         }
@@ -2089,11 +2125,16 @@ impl CacheChat {
                     };
                     list_line(
                         ui,
-                        rect.left_top() + vec2(metrics.dialog_name_left, metrics.dialog_preview_top),
+                            rect.left_top()
+                                + vec2(metrics.dialog_name_left, metrics.dialog_preview_top),
                         rect.right() - left.x - unread_width,
                         preview,
                         FontId::proportional(theme.typography.dialog_preview),
-                        if active { colors.text_out } else { colors.muted },
+                            if active {
+                                colors.text_out
+                            } else {
+                                colors.muted
+                            },
                     );
                     if row.unread > 0 {
                         crate::widgets::badge(
@@ -2145,18 +2186,119 @@ impl CacheChat {
                         open = Some(row.id);
                     }
                 }
-            });
+                },
+            );
         if let Some(peer) = open {
             self.open(peer);
         }
     }
 
-    fn conversation(&mut self, ui: &mut Ui) {
+    fn show_conversation(&mut self, ui: &mut Ui, show_back: bool, can_open_info: bool) {
+        appearance::wallpaper(ui, &self.wallpaper);
+        ui.spacing_mut().item_spacing.y = 0.0;
+        self.conversation(ui, show_back, can_open_info);
+    }
+
+    fn info_panel(&mut self, ui: &mut Ui) {
+        let theme = crate::dev_style::current(ui.ctx());
+        let colors = theme.colors;
+        let dialog = self
+            .peer
+            .and_then(|peer| self.dialogs.iter().find(|row| row.id == peer))
+            .cloned();
+        let (header, _) = ui.allocate_exact_size(
+            vec2(ui.available_width(), theme.metrics.top_bar_height),
+            egui::Sense::hover(),
+        );
+        ui.painter().rect_filled(header, 0, colors.window_bg);
+        ui.painter().hline(
+            header.x_range(),
+            header.bottom() - 0.5,
+            egui::Stroke::new(1.0, colors.border),
+        );
+        ui.painter().text(
+            header.left_center() + vec2(16.0, 0.0),
+            Align2::LEFT_CENTER,
+            "Informações",
+            strong(theme.typography.title),
+            colors.text,
+        );
+        let close = icon_button(
+            ui,
+            Rect::from_center_size(header.right_center() - vec2(24.0, 0.0), vec2(36.0, 36.0)),
+            "close-chat-info",
+            Icon::Close,
+            colors.menu_icon,
+            true,
+        );
+        if close.clicked() {
+            self.info_open = false;
+        }
+
+        let Some(dialog) = dialog else {
+            ui.label("Selecione uma conversa.");
+            return;
+        };
+        ui.add_space(18.0);
+        ui.vertical_centered(|ui| {
+            ui.label(
+                egui::RichText::new(dialog_title(&dialog))
+                    .font(strong(theme.typography.heading))
+                    .color(colors.text),
+            );
+            ui.label(match dialog.kind.as_str() {
+                "group" => "Grupo",
+                "channel" => "Canal",
+                "saved" => "Mensagens salvas",
+                _ if dialog.bot => "Bot",
+                _ if dialog.contact => "Contato",
+                _ => "Conversa",
+            });
+        });
+        ui.add_space(12.0);
+        ui.separator();
+        ui.label("Estado");
+        ui.label(if self.connected {
+            dialog
+                .presence
+                .as_ref()
+                .map(|presence| crate::rich_text::format_presence(presence).0)
+                .unwrap_or_else(|| "Conectado".to_owned())
+        } else if self.live {
+            "Histórico em cache".to_owned()
+        } else {
+            "Histórico local".to_owned()
+        });
+        ui.add_space(8.0);
+        ui.label("Última mensagem");
+        ui.label(if dialog.last_text.is_empty() {
+            "Sem mensagens".to_owned()
+        } else {
+            dialog.last_text.clone()
+        });
+        if dialog.pinned {
+            ui.add_space(8.0);
+            ui.label("📌 Conversa fixada");
+        }
+        if dialog.muted {
+            ui.label("🔕 Notificações silenciadas");
+        }
+        if dialog.unread > 0 {
+            ui.add_space(8.0);
+            let unread_label = if dialog.unread == 1 {
+                "mensagem não lida"
+            } else {
+                "mensagens não lidas"
+            };
+            ui.label(format!("{} {unread_label}", dialog.unread));
+        }
+    }
+
+    fn conversation(&mut self, ui: &mut Ui, show_back: bool, can_open_info: bool) {
         let theme = crate::dev_style::current(ui.ctx());
         let metrics = theme.metrics;
         let colors = theme.colors;
-        let (header, _) =
-            ui.allocate_exact_size(
+        let (header, _) = ui.allocate_exact_size(
                 vec2(ui.available_width(), metrics.top_bar_height),
                 egui::Sense::hover(),
             );
@@ -2189,18 +2331,40 @@ impl CacheChat {
         } else {
             "Histórico local".to_owned()
         };
+        let title_left = if show_back {
+            let back = icon_button(
+                ui,
+                Rect::from_center_size(header.left_center() + vec2(27.0, 0.0), vec2(36.0, 36.0)),
+                "back-to-dialogs",
+                Icon::Back,
+                colors.menu_icon,
+                true,
+            );
+            if back.clicked() {
+                self.peer = None;
+                self.composing = None;
+                self.search_open = false;
+                return;
+            }
+            56.0
+        } else {
+            16.0
+        };
+        let title_width =
+            (header.width() - title_left - if self.peer.is_some() { 148.0 } else { 108.0 })
+                .max(0.0);
         list_line(
             ui,
-            header.left_top() + vec2(16.0, 8.0),
-            header.width() - 108.0,
+            header.left_top() + vec2(title_left, 8.0),
+            title_width,
             title,
             strong(theme.typography.title),
             colors.text,
         );
         list_line(
             ui,
-            header.left_top() + vec2(16.0, 28.0),
-            header.width() - 108.0,
+            header.left_top() + vec2(title_left, 28.0),
+            title_width,
             &status,
             FontId::proportional(theme.typography.small),
             colors.muted,
@@ -2230,6 +2394,28 @@ impl CacheChat {
                 ui.checkbox(&mut self.autoplay, "Autoplay");
             }
         });
+        if self.peer.is_some() {
+            let info = icon_button(
+                ui,
+                Rect::from_center_size(header.right_center() - vec2(102.0, 0.0), vec2(36.0, 36.0)),
+                "chat-info",
+                Icon::InfoSidebar,
+                colors.menu_icon,
+                true,
+            )
+            .on_hover_text(if can_open_info {
+                "Informações (Ctrl+])"
+            } else {
+                "Amplie a janela para abrir Informações"
+            });
+            if info.clicked() {
+                if can_open_info {
+                    self.info_open = !self.info_open;
+                } else {
+                    self.notify("Amplie a janela para mostrar Informações.");
+                }
+            }
+        }
         if self.connected
             && self.peer.is_some()
             && icon_button(
@@ -2240,7 +2426,7 @@ impl CacheChat {
                 colors.menu_icon,
                 true,
             )
-            .on_hover_text("Buscar na conversa")
+            .on_hover_text("Buscar na conversa (Ctrl+F)")
             .clicked()
         {
             self.search_open = true;
@@ -2434,7 +2620,11 @@ impl CacheChat {
                 if bubble.has_spoiler
                     && !self.revealed_spoilers.contains(&key)
                     && output.body_rect.is_some_and(|body| {
-                        ui.interact(body, ui.scope_id().with((key, "spoiler")), egui::Sense::click())
+                        ui.interact(
+                            body,
+                            ui.scope_id().with((key, "spoiler")),
+                            egui::Sense::click(),
+                        )
                             .clicked()
                     })
                 {
@@ -2454,8 +2644,7 @@ impl CacheChat {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(url));
                     }
                 }
-                for (reaction_index, (reaction_rect, emoji)) in
-                    output.reactions.iter().enumerate()
+                for (reaction_index, (reaction_rect, emoji)) in output.reactions.iter().enumerate()
                 {
                     if ui
                         .interact(
@@ -2473,13 +2662,15 @@ impl CacheChat {
                         let _ = self.request.send(Request::React {
                             peer: key.0,
                             id: key.1,
-                            emoji: if selected { String::new() } else { emoji.clone() },
+                            emoji: if selected {
+                                String::new()
+                            } else {
+                                emoji.clone()
+                            },
                         });
                     }
                 }
-                for (button_index, (button_rect, button)) in
-                    output.buttons.iter().enumerate()
-                {
+                for (button_index, (button_rect, button)) in output.buttons.iter().enumerate() {
                     if !ui
                         .interact(
                             *button_rect,
@@ -2491,7 +2682,8 @@ impl CacheChat {
                         continue;
                     }
                     match button.kind.as_str() {
-                        "url" if button.value.starts_with("https://")
+                        "url"
+                            if button.value.starts_with("https://")
                             || button.value.starts_with("http://") =>
                         {
                             ui.ctx()
@@ -2530,9 +2722,7 @@ impl CacheChat {
                 if self.connected {
                     let options = photo_menu::Options {
                         reply: can_post,
-                        edit: row.outgoing
-                            && row.kind == "text"
-                            && row.entities.is_empty(),
+                        edit: row.outgoing && row.kind == "text" && row.entities.is_empty(),
                         pin: true,
                         export: image_message(row) && row.playable && !self.exporting_photo,
                         copy_image: image_message(row) && row.playable,
@@ -2612,25 +2802,72 @@ impl eframe::App for CacheChat {
             });
             return;
         }
+        let open_search =
+            ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::F));
+        if open_search && self.connected && self.peer.is_some() {
+            self.search_open = true;
+        }
         let theme = crate::dev_style::current(ui.ctx());
-        let sidebar_width = theme.metrics.sidebar_default_width;
-        let cap = (ui.available_width() / 2.0 - 64.0).max(210.0);
+        let width = ui.available_width();
+        let info_panel_id = ui.make_persistent_id("chat-info");
+        let info_width = egui::PanelState::load(ui.ctx(), info_panel_id)
+            .map(|state| state.size().x)
+            .unwrap_or(theme.metrics.info_panel_width)
+            .clamp(crate::layout::MIN_INFO_WIDTH, 392.0);
+        let can_open_info = crate::layout::Columns::for_width(width, true, info_width)
+            == crate::layout::Columns::Big;
+        let toggle_info =
+            ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::CloseBracket));
+        if toggle_info && self.peer.is_some() {
+            if can_open_info {
+                self.info_open = !self.info_open;
+            } else {
+                self.notify("Amplie a janela para mostrar Informações.");
+            }
+        }
+        let columns = crate::layout::Columns::for_width(width, self.info_open, info_width);
+        match columns {
+            crate::layout::Columns::Small => {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(theme.colors.window_bg))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        if self.peer.is_some() {
+                            self.show_conversation(ui, true, false);
+                        } else {
+                            self.chats(ui);
+                        }
+                    });
+            }
+            crate::layout::Columns::Medium | crate::layout::Columns::Big => {
+                let show_info =
+                    columns == crate::layout::Columns::Big && self.info_open && self.peer.is_some();
+                let sidebar_cap = (width
+                    - crate::layout::MIN_HISTORY_WIDTH
+                    - if show_info { info_width } else { 0.0 })
+                .max(crate::layout::MIN_DIALOG_WIDTH);
         egui::Panel::left("chat-list")
-            .default_size(sidebar_width.min(cap))
-            .size_range(210.0..=cap)
+                    .default_size(theme.metrics.sidebar_default_width.min(sidebar_cap))
+                    .size_range(crate::layout::MIN_DIALOG_WIDTH..=sidebar_cap)
             .resizable(true)
             .frame(egui::Frame::new().fill(theme.colors.window_bg))
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 self.chats(ui);
             });
+                if show_info {
+                    egui::Panel::right("chat-info")
+                        .default_size(info_width)
+                        .size_range(crate::layout::MIN_INFO_WIDTH..=392.0)
+                        .resizable(true)
+                        .frame(egui::Frame::new().fill(theme.colors.window_bg))
+                        .show(ui, |ui| self.info_panel(ui));
+                }
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme.colors.history_bg))
-            .show(ui, |ui| {
-                appearance::wallpaper(ui, &self.wallpaper);
-                ui.spacing_mut().item_spacing.y = 0.0;
-                self.conversation(ui);
-            });
+                    .show(ui, |ui| self.show_conversation(ui, false, can_open_info));
+            }
+        }
         self.action_windows(ui.ctx());
         if let Some((message, expires)) = self.notice.as_ref() {
             if let Some(remaining) = expires.checked_duration_since(Instant::now()) {
@@ -2652,6 +2889,16 @@ impl eframe::App for CacheChat {
                 self.notice = None;
             }
         }
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        eframe::set_value(
+            storage,
+            crate::layout::PREFERENCES_KEY,
+            &crate::layout::Preferences {
+                info_open: self.info_open,
+            },
+        );
     }
 }
 

@@ -37,3 +37,5 @@ cargo run --release --locked --manifest-path experimental/egui-chat/Cargo.toml -
 Com a janela aberta, salve as alterações em [theme.json](theme.json) para testar cores, tipografia, medidas da lista e do histórico, escala da interface, menu de fotos e ícones de Arquivados e Mensagens salvas. O mesmo parâmetro funciona com `--cache`. Use `OXIGRAM_EGUI_THEME` para carregar outro arquivo de tema. Um arquivo inválido mantém o último tema válido e registra o erro no terminal. Os valores base e a calibração estão documentados em [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md).
 
 Alterações na lógica Rust continuam exigindo recompilação.
+
+O shell alterna entre lista e conversa em janelas estreitas, duas colunas em janelas médias e Info opcional em janelas largas. Em uma conversa conectada, `Ctrl+F` abre a busca; com espaço suficiente, `Ctrl+]` alterna o painel Informações. Os divisores redimensionáveis, o tamanho e a posição da janela e a preferência do painel Info são persistidos pelo eframe.

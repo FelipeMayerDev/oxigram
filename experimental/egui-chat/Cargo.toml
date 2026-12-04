@@ -15,7 +15,7 @@ dirs = "6"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-eframe = { version = "0.37", default-features = false, features = ["glow", "wayland", "x11", "default_fonts", "clipboard", "links"] }
+eframe = { version = "0.37", default-features = false, features = ["glow", "wayland", "x11", "default_fonts", "clipboard", "links", "persistence"] }
 fastframe-text = { git = "https://github.com/crmne/fastframe", tag = "v0.18.0" }
 fastframe-fonts = { git = "https://github.com/crmne/fastframe", tag = "v0.18.0" }
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }

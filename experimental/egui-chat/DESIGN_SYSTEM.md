@@ -24,6 +24,12 @@ The reference conversion is `style_scale = 0.74`. The default `interface_scale` 
 
 The table is intentionally a calibration record rather than a claim that the point measurements exactly equal Telegram's stylesheet values. The small deltas are preserved for visual comparison and can be adjusted in `theme.json` without recompiling.
 
+## Adaptive shell
+
+The shell uses the stylesheet widths before display scaling: the dialog column needs 260 px, history needs 380 px, and Info needs 292 px minimum. Info opens by default at 322 px when the user selects it. Below 640 px, the app shows either the dialog list or the selected conversation, with a back button in the chat header. At 640 px it can show the list and history. Info appears when the viewport can fit the two columns plus its default width (962 px); resizing narrower hides it while preserving the user's open preference. The left and right dividers can be dragged to change their widths. In an open conversation, `Ctrl+]` toggles Info.
+
+The eframe persistence feature stores native window position and size, divider widths and Info visibility under the app's ID. Cache and live windows keep separate layout state.
+
 ## Typography
 
 The shared style sheet sets `fsize` to 13 px and `boxFontSize` to 14 px. Dialog names, previews and dates use 13, 13 and 13 px; unread counters use 12 px. The token roles also cover message, reply, caption, metadata and compact labels so those sizes can be tuned in one place.

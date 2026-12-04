@@ -2179,6 +2179,9 @@ impl CacheChat {
                     ("Ctrl+Alt+End", "Ir para a última conversa"),
                     ("Ctrl+]", "Alternar painel Informações"),
                     ("Ctrl+F", "Buscar na conversa (conectado)"),
+                    ("Ctrl+M", "Minimizar a janela"),
+                    ("Ctrl+W / Ctrl+F4", "Fechar a janela"),
+                    ("Ctrl+Q", "Sair do Oxigram"),
                 ] {
                     ui.horizontal(|ui| {
                         ui.label(label);
@@ -3279,6 +3282,30 @@ impl eframe::App for CacheChat {
                 ui.heading("Perfil protegido");
                 ui.label("Abra este perfil no cliente Oxigram.");
             });
+            return;
+        }
+        let can_control_window = !ui.ctx().text_edit_focused()
+            && !self.search_open
+            && !self.shortcuts_open
+            && self.media_viewer.is_none()
+            && self.report.is_none()
+            && self.confirm_delete.is_none()
+            && self.forward.is_none()
+            && self.selection.is_empty();
+        let quit_window = can_control_window
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::Q));
+        let minimize_window = can_control_window
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::M));
+        let close_window = can_control_window
+            && (ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::W))
+                || ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::F4)));
+        if quit_window || close_window {
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if minimize_window {
+            ui.ctx()
+                .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             return;
         }
         let number_shortcut = if !ui.ctx().text_edit_focused()

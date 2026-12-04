@@ -38,6 +38,10 @@ The cache and live screens register named egui text styles for these roles (`Oxi
 
 The app bundles Open Sans Regular and SemiBold from `native/fonts`. The prototype uses those two weights for regular and emphasized text; monospace falls back to egui's monospace family. Italic and medium font files are not bundled yet.
 
+## Confirmation modal
+
+Message deletion uses a centered modal with the shared dark surface, border, compact corner radius and backdrop. The destructive action uses the theme's danger color; cancel and delete keep the same request behavior as before. Other confirmation and settings boxes remain to be migrated.
+
 ## Color token mapping
 
 | Theme field | Telegram Desktop palette role |

@@ -1831,32 +1831,54 @@ impl CacheChat {
             }
         }
         if let Some((peer, ids)) = self.confirm_delete.clone() {
-            let mut open = true;
             let prompt = if ids.len() == 1 {
                 "Excluir esta mensagem?".to_owned()
             } else {
                 format!("Excluir {} mensagens?", ids.len())
             };
-            egui::Window::new("Excluir mensagem")
-                .collapsible(false)
-                .resizable(false)
-                .open(&mut open)
+            let theme = crate::dev_style::current(ctx);
+            let frame = egui::Frame::popup(&ctx.global_style())
+                .fill(theme.colors.window_bg)
+                .inner_margin(egui::Margin::same(18))
+                .corner_radius(8)
+                .stroke(egui::Stroke::new(1.0, theme.colors.border));
+            let modal = egui::Modal::new(egui::Id::unique("confirm_delete_messages"))
+                .frame(frame)
+                .backdrop_color(Color32::from_black_alpha(150))
                 .show(ctx, |ui| {
+                    ui.set_width(310.0);
+                    ui.heading("Excluir mensagem");
+                    ui.add_space(6.0);
                     ui.label(prompt);
                     if channel_peer(peer) {
+                        ui.add_space(6.0);
                         ui.label("Em canais e supergrupos a exclusão vale para todos.");
                     }
-                    ui.horizontal(|ui| {
-                        if ui.button("Cancelar").clicked() {
-                            self.confirm_delete = None;
-                        }
-                        if ui.button("Excluir").clicked() {
-                            let _ = self.request.send(Request::Delete { peer, ids });
-                            self.confirm_delete = None;
-                        }
-                    });
+                    ui.add_space(14.0);
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            let delete = egui::Button::new(
+                                egui::RichText::new("Excluir")
+                                    .font(appearance::themed_font(
+                                        ui.ctx(),
+                                        appearance::STYLE_BUTTON,
+                                    ))
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(theme.colors.danger)
+                            .corner_radius(16);
+                            if ui.add(delete).clicked() {
+                                let _ = self.request.send(Request::Delete { peer, ids });
+                                self.confirm_delete = None;
+                            }
+                            if ui.button("Cancelar").clicked() {
+                                self.confirm_delete = None;
+                            }
+                        },
+                    );
                 });
-            if !open {
+            if modal.should_close() {
                 self.confirm_delete = None;
             }
         }

@@ -2177,6 +2177,7 @@ impl CacheChat {
                     ("Ctrl+PgUp / PgDn", "Conversa anterior ou próxima"),
                     ("Ctrl+Alt+Home", "Ir para a primeira conversa"),
                     ("Ctrl+Alt+End", "Ir para a última conversa"),
+                    ("Ctrl+J", "Mostrar pessoas e contatos"),
                     ("Ctrl+]", "Alternar painel Informações"),
                     ("Ctrl+F", "Buscar na conversa (conectado)"),
                     ("Ctrl+M", "Minimizar a janela"),
@@ -3307,6 +3308,21 @@ impl eframe::App for CacheChat {
             ui.ctx()
                 .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             return;
+        }
+        let show_contacts = !ui.ctx().text_edit_focused()
+            && !self.search_open
+            && !self.shortcuts_open
+            && self.media_viewer.is_none()
+            && self.report.is_none()
+            && self.confirm_delete.is_none()
+            && self.forward.is_none()
+            && self.selection.is_empty()
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::J));
+        if show_contacts {
+            self.archived = false;
+            self.chat_filter = ChatListFilter::People;
+            self.search.clear();
+            self.filter();
         }
         let number_shortcut = if !ui.ctx().text_edit_focused()
             && !self.search_open

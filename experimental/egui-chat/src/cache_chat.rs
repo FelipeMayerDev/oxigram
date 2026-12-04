@@ -50,6 +50,38 @@ fn viewable_media(row: &MessageRow) -> bool {
     image_message(row) || matches!(row.kind.as_str(), "gif" | "sticker")
 }
 
+fn album_end(rows: &[MessageRow], start: usize) -> usize {
+    let Some(row) = rows.get(start) else {
+        return start;
+    };
+    let is_media = |row: &MessageRow| matches!(row.kind.as_str(), "photo" | "video");
+    let Some(grouped_id) = row
+        .grouped_id
+        .as_deref()
+        .filter(|grouped_id| !grouped_id.is_empty())
+        .filter(|_| is_media(row))
+    else {
+        return start + 1;
+    };
+    let same_group = |candidate: &MessageRow| {
+        candidate.peer_id == row.peer_id
+            && is_media(candidate)
+            && candidate.grouped_id.as_deref() == Some(grouped_id)
+    };
+    if start > 0 && same_group(&rows[start - 1]) {
+        return start + 1;
+    }
+    let mut end = start + 1;
+    while end < rows.len() && same_group(&rows[end]) {
+        end += 1;
+    }
+    if (2..=10).contains(&(end - start)) {
+        end
+    } else {
+        start + 1
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum ChatListFilter {
     #[default]
@@ -3372,8 +3404,12 @@ impl CacheChat {
                 .partition_point(|offset| *offset <= self.previous_top)
                 .saturating_sub(1)
                 .min(self.layout.len() - 1);
-            let within = (self.previous_top - self.offsets[index])
-                / (self.offsets[index + 1] - self.offsets[index]);
+            let extent = self.offsets[index + 1] - self.offsets[index];
+            let within = if extent > f32::EPSILON {
+                (self.previous_top - self.offsets[index]) / extent
+            } else {
+                0.0
+            };
             Some((index + self.prepend, within.clamp(0.0, 1.0)))
         } else {
             None
@@ -3383,41 +3419,71 @@ impl CacheChat {
             self.layout_scale = scale;
             self.layout_theme = Some(theme);
             let revealed = &self.revealed_spoilers;
-            if resize || self.layout.is_empty() {
-                self.layout = self
-                    .history
-                    .iter()
-                    .enumerate()
-                    .map(|(index, row)| {
-                        Bubble::measure(
-                            ui,
-                            &self.history,
-                            index,
-                            width,
-                            group,
-                            false,
-                            revealed.contains(&(row.peer_id, row.id)),
-                            theme,
-                        )
-                    })
-                    .collect();
+            let full_rebuild = resize || self.layout.is_empty();
+            let mut rebuild_end = if full_rebuild {
+                self.history.len()
             } else {
-                self.layout.splice(
-                    ..1,
-                    (0..=self.prepend).map(|index| {
-                        let row = &self.history[index];
-                        Bubble::measure(
-                            ui,
-                            &self.history,
-                            index,
-                            width,
-                            group,
-                            false,
-                            revealed.contains(&(row.peer_id, row.id)),
-                            theme,
-                        )
-                    }),
-                );
+                self.prepend.saturating_add(1).min(self.history.len())
+            };
+            if !full_rebuild && rebuild_end > 0 && rebuild_end < self.history.len() {
+                let mut album_start = rebuild_end - 1;
+                while album_start > 0 && rebuild_end - album_start <= 10 {
+                    let row = &self.history[album_start];
+                    let previous = &self.history[album_start - 1];
+                    if matches!(row.kind.as_str(), "photo" | "video")
+                        && row.peer_id == previous.peer_id
+                        && row.grouped_id.as_deref().is_some_and(|grouped_id| {
+                            !grouped_id.is_empty()
+                                && previous.grouped_id.as_deref() == Some(grouped_id)
+                        })
+                        && matches!(previous.kind.as_str(), "photo" | "video")
+                    {
+                        album_start -= 1;
+                    } else {
+                        break;
+                    }
+                }
+                rebuild_end = rebuild_end.max(album_end(&self.history, album_start));
+            }
+            let mut measured = Vec::with_capacity(rebuild_end);
+            let mut index = 0;
+            while index < rebuild_end {
+                let row = &self.history[index];
+                let end = album_end(&self.history, index);
+                if end > index + 1 {
+                    let album = Bubble::measure_album(
+                        ui,
+                        &self.history,
+                        index,
+                        end,
+                        width,
+                        group,
+                        false,
+                        revealed,
+                        theme,
+                    );
+                    measured.push(album.clone());
+                    measured
+                        .extend((index + 1..end).map(|_| album.hidden_after_album()));
+                    index = end;
+                } else {
+                    measured.push(Bubble::measure(
+                        ui,
+                        &self.history,
+                        index,
+                        width,
+                        group,
+                        false,
+                        revealed.contains(&(row.peer_id, row.id)),
+                        theme,
+                    ));
+                    index += 1;
+                }
+            }
+            if full_rebuild {
+                self.layout = measured;
+            } else {
+                self.layout.splice(..rebuild_end, measured);
             }
             self.offsets.clear();
             self.offsets.push(0.0);
@@ -3462,31 +3528,107 @@ impl CacheChat {
                 ui.allocate_exact_size(vec2(ui.available_width(), total), egui::Sense::hover());
             let visible = visible(&self.offsets, viewport.min.y, viewport.max.y);
             #[cfg(target_os = "linux")]
-            self.animate(ui.ctx(), visible.clone());
-            for index in visible {
-                let row = &self.history[index];
-                let bubble = &self.layout[index];
-                let image = (bubble.media > 0.0)
-                    .then(|| self.pictures.get(&self.request, row))
-                    .flatten();
+            {
+                let mut animation_end = visible.end;
+                for index in visible.clone() {
+                    animation_end = animation_end.max(album_end(&self.history, index));
+                }
+                self.animate(ui.ctx(), visible.start..animation_end);
+            }
+            let mut interaction_targets = Vec::new();
+            for layout_index in visible {
+                let bubble = &self.layout[layout_index];
+                if bubble.is_hidden() {
+                    continue;
+                }
+                let grouped_end = album_end(&self.history, layout_index);
+                let row = &self.history[layout_index];
+                let mut album_images = if grouped_end > layout_index + 1 {
+                    self.history[layout_index..grouped_end]
+                        .iter()
+                        .map(|row| self.pictures.get(&self.request, row).cloned())
+                        .collect::<Vec<_>>()
+                } else {
+                    Vec::new()
+                };
                 #[cfg(target_os = "linux")]
-                let image = self
-                    .playing
-                    .as_ref()
-                    .filter(|(key, _)| *key == (row.peer_id, row.id))
-                    .and_then(|(_, player)| player.texture.as_ref())
-                    .or(image);
+                if grouped_end > layout_index + 1 {
+                    for (row, image) in self.history[layout_index..grouped_end]
+                        .iter()
+                        .zip(&mut album_images)
+                    {
+                        *image = self
+                            .playing
+                            .as_ref()
+                            .filter(|(key, _)| *key == (row.peer_id, row.id))
+                            .and_then(|(_, player)| player.texture.as_ref().cloned())
+                            .or_else(|| image.take());
+                    }
+                }
+                let image = if grouped_end > layout_index + 1 {
+                    album_images.first().and_then(Option::as_ref)
+                } else {
+                    let image = (bubble.media > 0.0)
+                        .then(|| self.pictures.get(&self.request, row))
+                        .flatten();
+                    #[cfg(target_os = "linux")]
+                    let image = self
+                        .playing
+                        .as_ref()
+                        .filter(|(key, _)| *key == (row.peer_id, row.id))
+                        .and_then(|(_, player)| player.texture.as_ref())
+                        .or(image);
+                    image
+                };
                 let output = bubble.paint(
                     ui,
                     rect,
-                    rect.top() + self.offsets[index],
+                    rect.top() + self.offsets[layout_index],
                     row,
                     image,
                     None,
                     read_outbox,
                     0.0,
                     theme,
+                    (grouped_end > layout_index + 1)
+                        .then_some((&self.history[layout_index..grouped_end], &album_images)),
                 );
+                let targets = if grouped_end > layout_index + 1 {
+                    let caption_index = bubble
+                        .album_caption_index()
+                        .unwrap_or(layout_index);
+                    output
+                        .media_cells
+                        .iter()
+                        .enumerate()
+                        .map(|(offset, (cell, _))| {
+                            let target_index = layout_index + offset;
+                            let mut target = output.clone();
+                            target.bounds = *cell;
+                            target.media_rect = Some(*cell);
+                            target.media_cells.clear();
+                            if target_index != layout_index {
+                                target.reply_rect = None;
+                                target.reactions.clear();
+                                target.buttons.clear();
+                            }
+                            if target_index != caption_index {
+                                target.body_rect = None;
+                                target.links.clear();
+                            }
+                            (target_index, target)
+                        })
+                        .collect::<Vec<_>>()
+                } else {
+                    vec![(layout_index, output)]
+                };
+                let has_spoiler = bubble.has_spoiler;
+                interaction_targets.extend(
+                    targets.into_iter().map(|(index, output)| (index, output, has_spoiler)),
+                );
+            }
+            'targets: for (index, output, has_spoiler) in interaction_targets {
+                let row = &self.history[index];
                 let bounds = output.bounds;
                 let key = (row.peer_id, row.id);
                 if let (Some(reply_rect), Some(reply_id)) = (output.reply_rect, row.reply_to_id)
@@ -3508,7 +3650,7 @@ impl CacheChat {
                         Some(egui::Align::Center),
                     );
                 }
-                if bubble.has_spoiler
+                if has_spoiler
                     && !self.revealed_spoilers.contains(&key)
                     && output.body_rect.is_some_and(|body| {
                         ui.interact(
@@ -3521,7 +3663,7 @@ impl CacheChat {
                 {
                     self.revealed_spoilers.insert(key);
                     self.layout.clear();
-                    continue;
+                    break 'targets;
                 }
                 for (link_index, (link_rect, url)) in output.links.iter().enumerate() {
                     if ui
@@ -3678,6 +3820,7 @@ impl CacheChat {
                     }
                 });
             }
+
         });
     }
 }

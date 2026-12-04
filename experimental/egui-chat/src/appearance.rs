@@ -61,6 +61,7 @@ pub fn apply_theme(ctx: &Context, theme: Theme) {
     ctx.all_styles_mut(|style| {
         let colors = theme.colors;
         let typography = theme.typography;
+        style.interaction.tooltip_delay = theme.tooltip.delay_ms as f32 / 1000.0;
         let mut visuals = egui::Visuals::dark();
         visuals.window_fill = colors.window_bg;
         visuals.panel_fill = colors.window_bg;
@@ -131,6 +132,38 @@ pub fn apply_theme(ctx: &Context, theme: Theme) {
         scroll.foreground_color = false;
         style.spacing.scroll = scroll;
     });
+}
+
+pub fn on_hover_text(response: Response, text: impl Into<egui::WidgetText>) -> Response {
+    let text = text.into();
+    let ctx = &response.ctx;
+    let description = text.text();
+    if ctx.has_accesskit_node(response.id) {
+        ctx.accesskit_node_builder(response.id, |node| {
+            if node.description().is_none() {
+                node.set_description(description);
+            }
+            if node.role() != egui::Role::Label
+                && node.labelled_by().is_empty()
+                && node.label().is_none_or(str::is_empty)
+            {
+                node.set_label(description);
+            }
+        });
+    }
+
+    let style = dev_style::current(ctx).tooltip;
+    let frame = egui::Frame::popup(&ctx.global_style())
+        .fill(style.background)
+        .stroke(Stroke::new(1.0, style.border))
+        .corner_radius(CornerRadius::same(style.corner_radius));
+    let mut tooltip = egui::Tooltip::for_enabled(&response);
+    tooltip.popup = tooltip.popup.frame(frame);
+    tooltip.show(|ui| {
+        ui.set_max_width(ui.spacing().tooltip_width);
+        ui.add(egui::Label::new(text));
+    });
+    response
 }
 
 pub fn strong(size: f32) -> FontId {

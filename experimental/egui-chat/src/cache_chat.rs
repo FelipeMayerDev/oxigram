@@ -1022,6 +1022,7 @@ pub struct CacheChat {
     live: bool,
     info_open: bool,
     shortcuts_open: bool,
+    chat_menu_open: bool,
     connected: bool,
     drafts: HashMap<i64, String>,
     composing: Option<(i32, bool)>,
@@ -1094,6 +1095,7 @@ impl CacheChat {
             live,
             info_open,
             shortcuts_open: false,
+            chat_menu_open: false,
             connected: false,
             drafts: HashMap::new(),
             composing: None,
@@ -2185,6 +2187,7 @@ impl CacheChat {
                     ("Ctrl+Alt+End", "Ir para a última conversa"),
                     ("Ctrl+J", "Mostrar pessoas e contatos"),
                     ("Ctrl+R", "Marcar conversa como lida"),
+                    ("Ctrl+\\", "Abrir menu da conversa"),
                     ("Ctrl+]", "Alternar painel Informações"),
                     ("Ctrl+F", "Buscar na conversa (conectado)"),
                     ("Ctrl+M", "Minimizar a janela"),
@@ -2852,23 +2855,30 @@ impl CacheChat {
             colors.menu_icon,
             true,
         );
-        egui::Popup::menu(&menu).show(|ui| {
-            let label = if self.connected {
-                "Sincronizar"
-            } else if self.live {
-                "Conectar"
-            } else {
-                "Atualizar cache"
-            };
-            if ui.button(label).clicked() {
-                self.refresh();
-                ui.close();
-            }
-            #[cfg(target_os = "linux")]
-            if self.connected {
-                ui.checkbox(&mut self.autoplay, "Autoplay");
-            }
-        });
+        if menu.clicked() {
+            self.chat_menu_open = !self.chat_menu_open;
+        }
+        let mut chat_menu_open = self.chat_menu_open;
+        egui::Popup::menu(&menu)
+            .open_bool(&mut chat_menu_open)
+            .show(|ui| {
+                let label = if self.connected {
+                    "Sincronizar"
+                } else if self.live {
+                    "Conectar"
+                } else {
+                    "Atualizar cache"
+                };
+                if ui.button(label).clicked() {
+                    self.refresh();
+                    ui.close();
+                }
+                #[cfg(target_os = "linux")]
+                if self.connected {
+                    ui.checkbox(&mut self.autoplay, "Autoplay");
+                }
+            });
+        self.chat_menu_open = chat_menu_open;
         if self.peer.is_some() {
             let info = icon_button(
                 ui,
@@ -3321,6 +3331,36 @@ impl eframe::App for CacheChat {
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::R));
         if mark_read && let Some(peer) = self.peer {
             self.mark_read(peer);
+        }
+        let show_chat_menu = can_use_global_shortcut
+            && self.peer.is_some()
+            && ui.input_mut(|input| {
+                let ctrl_backslash = egui::Modifiers::CTRL;
+                if input.consume_key(ctrl_backslash, egui::Key::Backslash)
+                    || input.consume_key(ctrl_backslash, egui::Key::IntlBackslash)
+                {
+                    return true;
+                }
+
+                let is_physical_backslash = |event: &egui::Event| {
+                    matches!(
+                        event,
+                        egui::Event::Key {
+                            physical_key: Some(egui::Key::Backslash),
+                            modifiers,
+                            pressed: true,
+                            ..
+                        } if modifiers.matches_logically(ctrl_backslash)
+                    )
+                };
+                let pressed = input.events.iter().any(is_physical_backslash);
+                if pressed {
+                    input.events.retain(|event| !is_physical_backslash(event));
+                }
+                pressed
+            });
+        if show_chat_menu {
+            self.chat_menu_open = !self.chat_menu_open;
         }
         let show_contacts = can_use_global_shortcut
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::J));

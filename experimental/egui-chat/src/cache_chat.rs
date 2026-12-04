@@ -1190,6 +1190,19 @@ impl CacheChat {
         }
     }
 
+    fn navigate_chat_to_edge(&mut self, last: bool) {
+        let index = if last {
+            self.filtered.last()
+        } else {
+            self.filtered.first()
+        };
+        if let Some(peer) = index.map(|index| self.dialogs[*index].id)
+            && self.peer != Some(peer)
+        {
+            self.open(peer);
+        }
+    }
+
     fn open_shortcut_chat(&mut self, number: u8) {
         let peer = if number == 0 {
             self.dialogs
@@ -2161,6 +2174,9 @@ impl CacheChat {
                     ("Ctrl+1–8", "Abrir conversas fixadas"),
                     ("Ctrl+9", "Abrir conversas arquivadas"),
                     ("Alt+↑ / ↓", "Conversa anterior ou próxima"),
+                    ("Ctrl+PgUp / PgDn", "Conversa anterior ou próxima"),
+                    ("Ctrl+Alt+Home", "Ir para a primeira conversa"),
+                    ("Ctrl+Alt+End", "Ir para a última conversa"),
                     ("Ctrl+]", "Alternar painel Informações"),
                     ("Ctrl+F", "Buscar na conversa (conectado)"),
                 ] {
@@ -3314,12 +3330,37 @@ impl eframe::App for CacheChat {
             && self.media_viewer.is_none()
             && self.report.is_none()
             && self.confirm_delete.is_none()
-            && self.forward.is_none();
+            && self.forward.is_none()
+            && !ui.ctx().text_edit_focused();
         let previous_chat = can_navigate_chat
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowUp));
+            && (ui.input_mut(|input| input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowUp))
+                || ui.input_mut(|input| {
+                    input.consume_key(egui::Modifiers::CTRL, egui::Key::PageUp)
+                }));
         let next_chat = can_navigate_chat
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowDown));
-        if previous_chat {
+            && (ui.input_mut(|input| input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowDown))
+                || ui.input_mut(|input| {
+                    input.consume_key(egui::Modifiers::CTRL, egui::Key::PageDown)
+                }));
+        let first_chat = can_navigate_chat
+            && ui.input_mut(|input| {
+                input.consume_key(
+                    egui::Modifiers::CTRL | egui::Modifiers::ALT,
+                    egui::Key::Home,
+                )
+            });
+        let last_chat = can_navigate_chat
+            && ui.input_mut(|input| {
+                input.consume_key(
+                    egui::Modifiers::CTRL | egui::Modifiers::ALT,
+                    egui::Key::End,
+                )
+            });
+        if first_chat {
+            self.navigate_chat_to_edge(false);
+        } else if last_chat {
+            self.navigate_chat_to_edge(true);
+        } else if previous_chat {
             self.navigate_chat(-1);
         } else if next_chat {
             self.navigate_chat(1);

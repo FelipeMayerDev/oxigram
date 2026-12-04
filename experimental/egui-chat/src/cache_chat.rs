@@ -2914,6 +2914,7 @@ impl CacheChat {
         {
             let _ = self.request.send(Request::GroupMembers(dialog.id));
         }
+        let avatar_photo = self.request_avatar(&dialog);
         let peer_info = self.peer_info.get(&dialog.id);
         let peer_info_error = self.peer_info_errors.get(&dialog.id).cloned();
         let group_members = self.group_members.get(&dialog.id);
@@ -2924,6 +2925,25 @@ impl CacheChat {
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     ui.add_space(18.0);
                     ui.vertical_centered(|ui| {
+                        let avatar_size = ui.available_width().min(88.0);
+                        let (avatar, _) = ui.allocate_exact_size(
+                            vec2(avatar_size, avatar_size),
+                            egui::Sense::hover(),
+                        );
+                        if let Some(photo) = avatar_photo {
+                            egui::Image::new((photo.id(), avatar.size()))
+                                .corner_radius((avatar_size * 0.5).round() as u8)
+                                .paint_at(ui, avatar);
+                        } else {
+                            appearance::draw_initials_avatar(
+                                ui.painter(),
+                                avatar.center(),
+                                avatar_size * 0.5,
+                                dialog.id,
+                                &dialog.title,
+                            );
+                        }
+                        ui.add_space(12.0);
                         ui.label(
                             egui::RichText::new(dialog_title(&dialog))
                                 .font(appearance::themed_font(ui.ctx(), appearance::STYLE_HEADING))

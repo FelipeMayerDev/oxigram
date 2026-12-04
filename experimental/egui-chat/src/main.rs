@@ -10,6 +10,7 @@ use image::AnimationDecoder;
 mod appearance;
 mod bubble;
 mod cache_chat;
+mod composer_format;
 #[cfg(target_os = "linux")]
 mod chat_playback;
 mod dev_style;

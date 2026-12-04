@@ -1,10 +1,10 @@
 //! Telegram-style widgets shared by the list, the history and the composer.
 
 use eframe::egui::{
-    self, Align2, Color32, FontId, Pos2, Sense, Stroke, Ui, vec2,
+    self, Align2, Color32, Pos2, Sense, Stroke, Ui, vec2,
 };
 
-use crate::appearance::strong;
+use crate::appearance;
 use crate::dev_style::{self, Theme};
 use crate::icons::{self, Icon};
 
@@ -36,14 +36,24 @@ pub struct Menu<'a> {
 
 impl Menu<'_> {
     pub fn item(&mut self, icon: Icon, label: &str) -> bool {
-        self.item_colored(icon, label, false)
+        self.item_colored(icon, label, false, None)
+    }
+
+    pub fn item_with_shortcut(&mut self, icon: Icon, label: &str, shortcut: &str) -> bool {
+        self.item_colored(icon, label, false, Some(shortcut))
     }
 
     pub fn danger(&mut self, icon: Icon, label: &str) -> bool {
-        self.item_colored(icon, label, true)
+        self.item_colored(icon, label, true, None)
     }
 
-    fn item_colored(&mut self, icon: Icon, label: &str, danger: bool) -> bool {
+    fn item_colored(
+        &mut self,
+        icon: Icon,
+        label: &str,
+        danger: bool,
+        shortcut: Option<&str>,
+    ) -> bool {
         let style = self.theme.photo_menu;
         let colors = self.theme.colors;
         let (row, response) = self
@@ -73,9 +83,18 @@ impl Menu<'_> {
             Pos2::new(row.left() + 38.0, row.center().y),
             Align2::LEFT_CENTER,
             label,
-            FontId::proportional(self.theme.typography.menu),
+            appearance::themed_font(self.ui.ctx(), appearance::STYLE_MENU),
             if danger { style.danger } else { colors.text },
         );
+        if let Some(shortcut) = shortcut {
+            painter.text(
+                Pos2::new(row.right() - 18.0, row.center().y),
+                Align2::RIGHT_CENTER,
+                shortcut,
+                appearance::themed_font(self.ui.ctx(), appearance::STYLE_SMALL),
+                style.muted,
+            );
+        }
         if response.clicked() {
             self.ui.close();
             true
@@ -101,7 +120,7 @@ pub fn badge(p: &egui::Painter, right: f32, center_y: f32, count: i32, muted: bo
     let Some(label) = badge_label(count) else {
         return;
     };
-    let font = strong(theme.typography.badge);
+    let font = appearance::themed_font(p.ctx(), appearance::STYLE_BADGE);
     let text_w = p
         .layout_no_wrap(label.clone(), font.clone(), Color32::WHITE)
         .size()

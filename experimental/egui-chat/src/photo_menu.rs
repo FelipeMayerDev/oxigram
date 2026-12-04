@@ -163,16 +163,17 @@ fn reactions(
                     }
                 }
                 if has_more
-                    && ui
-                        .add_sized(
+                    && appearance::on_hover_text(
+                        ui.add_sized(
                             [style.reaction_size; 2],
                             egui::Button::new(if expanded { "⌃" } else { "⌄" }),
-                        )
-                        .on_hover_text(if expanded {
+                        ),
+                        if expanded {
                             "Menos reações"
                         } else {
                             "Mais reações"
-                        })
+                        },
+                    )
                         .clicked()
                 {
                     expanded = !expanded;

@@ -34,6 +34,6 @@ Use um perfil já autenticado e feche o cliente Slint antes de clicar em **Conec
 cargo run --release --locked --manifest-path experimental/egui-chat/Cargo.toml -- --live --dev
 ```
 
-Com a janela aberta, salve as alterações em [theme.json](theme.json) para testar cores, raios e dimensões do menu de fotos e dos ícones de Arquivados e Mensagens salvas. O mesmo parâmetro funciona com `--cache`. Use `OXIGRAM_EGUI_THEME` para carregar outro arquivo de tema. Um arquivo inválido mantém o último tema válido e registra o erro no terminal.
+Com a janela aberta, salve as alterações em [theme.json](theme.json) para testar cores, tipografia, medidas da lista e do histórico, escala da interface, menu de fotos e ícones de Arquivados e Mensagens salvas. O mesmo parâmetro funciona com `--cache`. Use `OXIGRAM_EGUI_THEME` para carregar outro arquivo de tema. Um arquivo inválido mantém o último tema válido e registra o erro no terminal. Os valores base e a calibração estão documentados em [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md).
 
 Alterações na lógica Rust continuam exigindo recompilação.

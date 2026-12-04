@@ -5,11 +5,14 @@ use std::time::{Duration, Instant};
 use eframe::egui::{Color32, Context, Id};
 use serde::{Deserialize, Deserializer, de};
 
+pub const INTERFACE_SCALES: [u32; 12] = [75, 85, 93, 100, 112, 125, 150, 175, 200, 225, 250, 300];
+
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Theme {
     pub colors: Palette,
     pub metrics: Metrics,
+    pub typography: Typography,
     pub photo_menu: PhotoMenuStyle,
     pub sidebar_icons: SidebarIconsStyle,
 }
@@ -124,7 +127,14 @@ pub struct Metrics {
     pub composer_height: f32,
     pub dialog_row_height: f32,
     pub dialog_avatar: f32,
+    pub dialog_avatar_left: f32,
+    pub dialog_avatar_top: f32,
     pub dialog_name_left: f32,
+    pub dialog_name_top: f32,
+    pub dialog_preview_top: f32,
+    pub dialog_date_top: f32,
+    pub dialog_right_padding: f32,
+    pub dialog_badge_top: f32,
     pub search_height: f32,
     pub search_radius: f32,
     pub bubble_max_width: f32,
@@ -137,13 +147,45 @@ pub struct Metrics {
     pub chat_avatar: f32,
     pub sidebar_default_width: f32,
     pub info_panel_width: f32,
-    pub interface_scale: f32,
+    /// Maps Telegram Desktop style pixels to the reference logical point size.
+    pub style_scale: f32,
+    /// User-facing Telegram Desktop scale percentage.
+    pub interface_scale: u32,
     pub wallpaper_pattern: bool,
 }
 
 impl Default for Metrics {
     fn default() -> Self {
         DEFAULT_THEME.metrics
+    }
+}
+
+/// Open Sans sizes from Telegram Desktop's shared and dialog style sheets.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Typography {
+    pub small: f32,
+    pub body: f32,
+    pub button: f32,
+    pub menu: f32,
+    pub heading: f32,
+    pub title: f32,
+    pub dialog_name: f32,
+    pub dialog_preview: f32,
+    pub dialog_date: f32,
+    pub message: f32,
+    pub sender_name: f32,
+    pub reply: f32,
+    pub caption: f32,
+    pub metadata: f32,
+    pub badge: f32,
+    pub tiny: f32,
+    pub monospace: f32,
+}
+
+impl Default for Typography {
+    fn default() -> Self {
+        DEFAULT_THEME.typography
     }
 }
 
@@ -250,7 +292,14 @@ pub const DEFAULT_THEME: Theme = Theme {
         composer_height: 46.0,
         dialog_row_height: 62.0,
         dialog_avatar: 46.0,
+        dialog_avatar_left: 10.0,
+        dialog_avatar_top: 8.0,
         dialog_name_left: 68.0,
+        dialog_name_top: 10.0,
+        dialog_preview_top: 34.0,
+        dialog_date_top: 12.0,
+        dialog_right_padding: 10.0,
+        dialog_badge_top: 42.0,
         search_height: 35.0,
         search_radius: 18.0,
         bubble_max_width: 430.0,
@@ -263,8 +312,28 @@ pub const DEFAULT_THEME: Theme = Theme {
         chat_avatar: 33.0,
         sidebar_default_width: 473.0,
         info_panel_width: 322.0,
-        interface_scale: 0.74,
+        style_scale: 0.74,
+        interface_scale: 150,
         wallpaper_pattern: false,
+    },
+    typography: Typography {
+        small: 12.0,
+        body: 13.0,
+        button: 13.0,
+        menu: 13.0,
+        heading: 15.0,
+        title: 14.0,
+        dialog_name: 13.0,
+        dialog_preview: 13.0,
+        dialog_date: 12.0,
+        message: 13.0,
+        sender_name: 13.0,
+        reply: 12.0,
+        caption: 12.5,
+        metadata: 11.5,
+        badge: 11.0,
+        tiny: 10.0,
+        monospace: 12.5,
     },
     photo_menu: PhotoMenuStyle {
         background: Color32::from_rgb(0x17, 0x21, 0x2B),
@@ -380,16 +449,41 @@ impl Theme {
             ("metrics.composer_height", metrics.composer_height),
             ("metrics.dialog_row_height", metrics.dialog_row_height),
             ("metrics.dialog_avatar", metrics.dialog_avatar),
+            ("metrics.dialog_avatar_left", metrics.dialog_avatar_left),
+            ("metrics.dialog_avatar_top", metrics.dialog_avatar_top),
+            ("metrics.dialog_name_left", metrics.dialog_name_left),
+            ("metrics.dialog_name_top", metrics.dialog_name_top),
+            ("metrics.dialog_preview_top", metrics.dialog_preview_top),
+            ("metrics.dialog_date_top", metrics.dialog_date_top),
+            ("metrics.dialog_right_padding", metrics.dialog_right_padding),
+            ("metrics.dialog_badge_top", metrics.dialog_badge_top),
             ("metrics.bubble_max_width", metrics.bubble_max_width),
             ("metrics.chat_avatar", metrics.chat_avatar),
-            ("metrics.interface_scale", metrics.interface_scale),
+            ("metrics.style_scale", metrics.style_scale),
+            ("typography.small", self.typography.small),
+            ("typography.body", self.typography.body),
+            ("typography.button", self.typography.button),
+            ("typography.menu", self.typography.menu),
+            ("typography.heading", self.typography.heading),
+            ("typography.title", self.typography.title),
+            ("typography.dialog_name", self.typography.dialog_name),
+            ("typography.dialog_preview", self.typography.dialog_preview),
+            ("typography.dialog_date", self.typography.dialog_date),
+            ("typography.message", self.typography.message),
+            ("typography.sender_name", self.typography.sender_name),
+            ("typography.reply", self.typography.reply),
+            ("typography.caption", self.typography.caption),
+            ("typography.metadata", self.typography.metadata),
+            ("typography.badge", self.typography.badge),
+            ("typography.tiny", self.typography.tiny),
+            ("typography.monospace", self.typography.monospace),
         ] {
             if !value.is_finite() || value <= 0.0 {
                 return Err(format!("{name} deve ser um número positivo."));
             }
         }
-        if !(0.5..=3.0).contains(&metrics.interface_scale) {
-            return Err("metrics.interface_scale deve estar entre 0.5 e 3.0.".into());
+        if !INTERFACE_SCALES.contains(&metrics.interface_scale) {
+            return Err("metrics.interface_scale deve usar uma escala suportada entre 75 e 300%.".into());
         }
         if photo_menu.padding < 0 || photo_menu.width <= f32::from(photo_menu.padding) * 2.0 {
             return Err("photo_menu.padding deve caber na largura do menu.".into());
@@ -448,8 +542,8 @@ mod tests {
 
     #[test]
     fn partial_theme_json_fills_tdesktop_defaults() {
-        let parsed: Theme = serde_json::from_str(r#"{"metrics":{"interface_scale":0.75}}"#).unwrap();
-        assert_eq!(parsed.metrics.interface_scale, 0.75);
+        let parsed: Theme = serde_json::from_str(r#"{"metrics":{"interface_scale":75}}"#).unwrap();
+        assert_eq!(parsed.metrics.interface_scale, 75);
         assert_eq!(parsed.metrics.top_bar_height, 54.0);
         assert_eq!(parsed.colors.window_bg, Color32::from_rgb(0x17, 0x21, 0x2B));
     }

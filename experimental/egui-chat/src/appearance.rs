@@ -36,9 +36,10 @@ pub fn configure(ctx: &Context, fonts: &mut egui::FontDefinitions) {
 }
 
 pub fn apply_theme(ctx: &Context, theme: Theme) {
-    ctx.set_zoom_factor(theme.metrics.interface_scale);
+    ctx.set_zoom_factor(theme.metrics.style_scale * theme.metrics.interface_scale as f32 / 150.0);
     ctx.all_styles_mut(|style| {
         let colors = theme.colors;
+        let typography = theme.typography;
         let mut visuals = egui::Visuals::dark();
         visuals.window_fill = colors.window_bg;
         visuals.panel_fill = colors.window_bg;
@@ -63,11 +64,11 @@ pub fn apply_theme(ctx: &Context, theme: Theme) {
         style.visuals = visuals;
 
         // Canonical tdesktop 7.3.2 typography sizes (fsize=13, boxFontSize=14).
-        style.text_styles.insert(TextStyle::Small, FontId::proportional(12.0));
-        style.text_styles.insert(TextStyle::Body, FontId::proportional(13.0));
-        style.text_styles.insert(TextStyle::Button, strong(13.0));
-        style.text_styles.insert(TextStyle::Heading, strong(15.0));
-        style.text_styles.insert(TextStyle::Monospace, FontId::monospace(12.5));
+        style.text_styles.insert(TextStyle::Small, FontId::proportional(typography.small));
+        style.text_styles.insert(TextStyle::Body, FontId::proportional(typography.body));
+        style.text_styles.insert(TextStyle::Button, strong(typography.button));
+        style.text_styles.insert(TextStyle::Heading, strong(typography.heading));
+        style.text_styles.insert(TextStyle::Monospace, FontId::monospace(typography.monospace));
 
         // Telegram thin overlay scrollbar (`defaultScrollArea`: width 10, round 2, delta 3).
         let mut scroll = egui::style::ScrollStyle::floating();

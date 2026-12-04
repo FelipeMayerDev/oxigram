@@ -73,7 +73,7 @@ impl Menu<'_> {
             Pos2::new(row.left() + 38.0, row.center().y),
             Align2::LEFT_CENTER,
             label,
-            FontId::proportional(13.0),
+            FontId::proportional(self.theme.typography.menu),
             if danger { style.danger } else { colors.text },
         );
         if response.clicked() {
@@ -101,7 +101,7 @@ pub fn badge(p: &egui::Painter, right: f32, center_y: f32, count: i32, muted: bo
     let Some(label) = badge_label(count) else {
         return;
     };
-    let font = strong(11.0);
+    let font = strong(theme.typography.badge);
     let text_w = p
         .layout_no_wrap(label.clone(), font.clone(), Color32::WHITE)
         .size()

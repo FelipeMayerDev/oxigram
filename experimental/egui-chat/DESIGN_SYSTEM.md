@@ -1,0 +1,50 @@
+# egui design tokens
+
+The prototype uses Telegram Desktop's dark visual baseline. `theme.json` is the development override for the same token set consumed by the cache and live screens. Invalid values keep the last valid theme.
+
+## Layout references
+
+Telegram Desktop defines the default dialog row in `dialogs.style`; the values below are style pixels at its 100% base. The supplied reference inspection measured the app at 150% interface scale on a 1.6× Wayland output. `style_scale` keeps that observed layout while `interface_scale` applies the 75–300% user setting.
+
+| Token | Telegram Desktop base | Oxigram reference point size | Theme field |
+|---|---:|---:|---|
+| Dialog row height | 62 | 45.9 (measured 46.25) | `dialog_row_height` |
+| Dialog photo | 46 | 34.0 (measured 35) | `dialog_avatar` |
+| Dialog name/text left | 68 | 50.3 (measured 52.5) | `dialog_name_left` |
+| Dialog name top | 10 | 7.4 | `dialog_name_top` |
+| Dialog preview top | 34 | 25.2 | `dialog_preview_top` |
+| Left column default | 473 | 350.0 | `sidebar_default_width` |
+| Main top bar | 54 | 40.0 (measured 39.4) | `top_bar_height` |
+| Composer | 46 | 34.0 (measured 33) | `composer_height` |
+| Search field | 35 | 25.9 (measured 24) | `search_height` |
+
+`window.style` sets the left column bounds to 260–540 px, the main column minimum to 380 px, and the Info column bounds to 292–392 px. The current defaults (`sidebar_default_width = 473`, `info_panel_width = 322`) sit inside those ranges; adaptive column behavior belongs to the layout issue.
+
+The reference conversion is `style_scale = 0.74`. The default `interface_scale` is 150, so the effective egui zoom is `style_scale × interface_scale / 150`. Supported scale stops are 75, 85, 93, 100, 112, 125, 150, 175, 200, 225, 250 and 300 percent.
+
+The table is intentionally a calibration record rather than a claim that the point measurements exactly equal Telegram's stylesheet values. The small deltas are preserved for visual comparison and can be adjusted in `theme.json` without recompiling.
+
+## Typography
+
+The shared style sheet sets `fsize` to 13 px and `boxFontSize` to 14 px. Dialog names, previews and dates use 13, 13 and 13 px; unread counters use 12 px. The token roles also cover message, reply, caption, metadata and compact labels so those sizes can be tuned in one place.
+
+The app bundles Open Sans Regular and SemiBold from `native/fonts`. The prototype uses those two weights for regular and emphasized text; monospace falls back to egui's monospace family. Italic and medium font files are not bundled yet.
+
+## Color token mapping
+
+| Theme field | Telegram Desktop palette role |
+|---|---|
+| `window_bg`, `text`, `muted`, `accent`, `border`, `divider` | `windowBg`, `windowFg`, `windowSubTextFg`, `windowActiveTextFg`, `windowShadowFg`, `windowSeparatorFg` |
+| `input_bg`, `hover_bg`, `active_bg` | `dialogsSearchBg`, `windowBgOver`, `dialogsBgActive` |
+| `bubble_in`, `bubble_out`, `bubble_selected` | `msgInBg`, `msgOutBg`, `msgInBgSelected` / `msgOutBgSelected` |
+| `reply_in_bg`, `reply_out_bg`, `reply_in_bar`, `reply_out_bar` | incoming/outgoing reply preview and bar colors |
+| `date_in`, `date_out`, `link_in`, `link_out`, `mono_in`, `mono_out` | message metadata and rich-text colors for each bubble direction |
+
+The full working palette is editable in `theme.json`; fields can be added as new UI components use additional Telegram roles. Icons remain vector-drawn in Rust in this prototype, so the SVG asset migration remains open.
+
+## Source files
+
+- [Telegram Desktop `dialogs.style`](https://github.com/telegramdesktop/tdesktop/blob/dev/Telegram/SourceFiles/dialogs/dialogs.style): default row height, photo size and text positions.
+- [Telegram Desktop `window.style`](https://github.com/telegramdesktop/tdesktop/blob/dev/Telegram/SourceFiles/window/window.style): window and column width bounds.
+- [Desktop App Toolkit `basic.style`](https://github.com/desktop-app/lib_ui/blob/master/ui/basic.style): shared font sizes and common text style.
+- [Desktop App Toolkit font setup](https://github.com/desktop-app/lib_ui/blob/master/ui/style/style_core_font.cpp): bundled font registration and fallback behavior.

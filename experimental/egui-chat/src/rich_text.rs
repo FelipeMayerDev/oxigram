@@ -6,7 +6,7 @@ use oxigram_core::chats::Folder;
 use oxigram_core::store::chats::{DialogRow, Entity, Presence, entity_byte_range};
 
 use crate::appearance::strong;
-use crate::dev_style::Palette;
+use crate::dev_style::{DEFAULT_THEME, Palette, Typography};
 
 #[derive(Clone, Debug)]
 pub struct LinkSpan {
@@ -22,6 +22,18 @@ pub fn build_message_job(
     revealed_spoiler: bool,
     max_width: f32,
     colors: Palette,
+) -> (LayoutJob, Vec<LinkSpan>, bool) {
+    build_message_job_with_typography(text, entities, outgoing, revealed_spoiler, max_width, colors, DEFAULT_THEME.typography)
+}
+
+pub fn build_message_job_with_typography(
+    text: &str,
+    entities: &[Entity],
+    outgoing: bool,
+    revealed_spoiler: bool,
+    max_width: f32,
+    colors: Palette,
+    typography: Typography,
 ) -> (LayoutJob, Vec<LinkSpan>, bool) {
     let fg = if outgoing { colors.text_out } else { colors.text };
     let link_fg = if outgoing { colors.link_out } else { colors.link_in };
@@ -52,7 +64,7 @@ pub fn build_message_job(
             text,
             0.0,
             TextFormat {
-                font_id: FontId::proportional(13.5),
+                font_id: FontId::proportional(typography.message),
                 color: fg,
                 ..Default::default()
             },
@@ -107,11 +119,11 @@ pub fn build_message_job(
         }
 
         let font_id = if mono {
-            FontId::new(12.5, FontFamily::Monospace)
+            FontId::new(typography.monospace, FontFamily::Monospace)
         } else if bold {
-            strong(13.5)
+            strong(typography.message)
         } else {
-            FontId::proportional(13.5)
+            FontId::proportional(typography.message)
         };
         let mut fmt = TextFormat {
             font_id,

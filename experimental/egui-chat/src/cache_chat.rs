@@ -155,6 +155,14 @@ enum Request {
         peer: i64,
         archived: bool,
     },
+    PinDialog {
+        peer: i64,
+        pinned: bool,
+    },
+    Mute {
+        peer: i64,
+        muted: bool,
+    },
     Page {
         peer: i64,
         before: Option<i32>,
@@ -286,7 +294,9 @@ fn worker(ctx: egui::Context, live: bool) -> (mpsc::Sender<Request>, mpsc::Recei
                 | Request::ExportPhoto(..)
                 | Request::MessageLink(_)
                 | Request::Report { .. }
-                | Request::Archive { .. } => continue,
+                | Request::Archive { .. }
+                | Request::PinDialog { .. }
+                | Request::Mute { .. } => continue,
                 Request::Image { key, original } => Update::Image(
                     key,
                     profile
@@ -611,6 +621,20 @@ fn online_worker(
             Request::Archive { peer, archived } => {
                 let result = runtime.block_on(async {
                     actions::archive(&telegram, peer, archived).await?;
+                    online::cached_dialogs(&telegram).await
+                });
+                sink.publish(Update::Dialogs(result.map_err(live_error)));
+            }
+            Request::PinDialog { peer, pinned } => {
+                let result = runtime.block_on(async {
+                    actions::pin_dialog(&telegram, peer, pinned).await?;
+                    online::cached_dialogs(&telegram).await
+                });
+                sink.publish(Update::Dialogs(result.map_err(live_error)));
+            }
+            Request::Mute { peer, muted } => {
+                let result = runtime.block_on(async {
+                    online::set_muted(&telegram, peer, muted).await?;
                     online::cached_dialogs(&telegram).await
                 });
                 sink.publish(Update::Dialogs(result.map_err(live_error)));
@@ -1839,10 +1863,10 @@ impl CacheChat {
                 self.filter();
             }
             ui.painter().text(
-                header.left_center() + vec2(55.0, 0.0),
+                header.left_center() + vec2(metrics.dialog_name_left - 13.0, 0.0),
                 Align2::LEFT_CENTER,
                 "Arquivados",
-                strong(15.0),
+                strong(theme.typography.heading),
                 colors.text,
             );
         } else {
@@ -1899,13 +1923,16 @@ impl CacheChat {
             if response.hovered() {
                 ui.painter().rect_filled(rect, 0, colors.hover_bg);
             }
-            let avatar = rect.left_center() + vec2(10.0 + metrics.dialog_avatar * 0.5, 0.0);
+            let avatar = rect.left_top() + vec2(
+                metrics.dialog_avatar_left + metrics.dialog_avatar * 0.5,
+                metrics.dialog_avatar_top + metrics.dialog_avatar * 0.5,
+            );
             appearance::draw_folder_avatar(ui.painter(), avatar, FolderAvatar::Archived);
             ui.painter().text(
-                rect.left_top() + vec2(68.0, 12.0),
+                rect.left_top() + vec2(metrics.dialog_name_left, metrics.dialog_name_top),
                 Align2::LEFT_TOP,
                 "Arquivados",
-                strong(13.0),
+                strong(theme.typography.dialog_name),
                 colors.text,
             );
             if let Some(last) = self
@@ -1916,10 +1943,10 @@ impl CacheChat {
             {
                 list_line(
                     ui,
-                    rect.left_top() + vec2(metrics.dialog_name_left, 34.0),
+                    rect.left_top() + vec2(metrics.dialog_name_left, metrics.dialog_preview_top),
                     rect.width() - metrics.dialog_name_left - 44.0,
                     dialog_title(last),
-                    FontId::proportional(13.0),
+                    FontId::proportional(theme.typography.dialog_preview),
                     colors.muted,
                 );
             }
@@ -1962,7 +1989,10 @@ impl CacheChat {
                             if active { colors.bubble_out } else { colors.hover_bg },
                         );
                     }
-                    let avatar = rect.left_center() + vec2(10.0 + metrics.dialog_avatar * 0.5, 0.0);
+                    let avatar = rect.left_top() + vec2(
+                        metrics.dialog_avatar_left + metrics.dialog_avatar * 0.5,
+                        metrics.dialog_avatar_top + metrics.dialog_avatar * 0.5,
+                    );
                     let mut photo = None;
                     if let Some(id) = row
                         .photo_id
@@ -2007,23 +2037,37 @@ impl CacheChat {
                     }
                     let date = dialog_date(row.last_date);
                     let date_width = p
-                        .layout_no_wrap(date.clone(), FontId::proportional(12.0), colors.muted)
+                        .layout_no_wrap(date.clone(), FontId::proportional(theme.typography.dialog_date), colors.muted)
                         .size()
                         .x;
                     p.text(
-                        rect.right_top() + vec2(-10.0, 12.0),
+                        rect.right_top() + vec2(-metrics.dialog_right_padding, metrics.dialog_date_top),
                         Align2::RIGHT_TOP,
                         date,
-                        FontId::proportional(12.0),
+                        FontId::proportional(theme.typography.dialog_date),
                         if active { colors.text } else { colors.muted },
                     );
-                    let left = rect.left_top() + vec2(metrics.dialog_name_left, 11.0);
-                    let name_width = rect.right() - left.x - date_width - 18.0;
+                    let mut status_right = rect.right() - metrics.dialog_right_padding - date_width - 4.0;
+                    let status_icons = usize::from(row.pinned) + usize::from(row.muted);
+                    for (shown, icon) in [(row.muted, Icon::Mute), (row.pinned, Icon::Pin)] {
+                        if shown {
+                            crate::icons::draw(
+                                &p,
+                                pos2(status_right - 6.0, rect.top() + metrics.dialog_date_top + 6.0),
+                                icon,
+                                13.0,
+                                colors.muted,
+                            );
+                            status_right -= 15.0;
+                        }
+                    }
+                    let left = rect.left_top() + vec2(metrics.dialog_name_left, metrics.dialog_name_top);
+                    let name_width = rect.right() - left.x - date_width - 18.0 - status_icons as f32 * 15.0;
                     let title = dialog_title(row);
-                    list_line(ui, left, name_width, title, strong(13.0), colors.text);
+                    list_line(ui, left, name_width, title, strong(theme.typography.dialog_name), colors.text);
                     if row.details.verified {
                         let measured = p
-                            .layout_no_wrap(title.to_owned(), strong(13.0), colors.text)
+                            .layout_no_wrap(title.to_owned(), strong(theme.typography.dialog_name), colors.text)
                             .size()
                             .x;
                         let badge_x = left.x + measured.min(name_width) + 9.0;
@@ -2045,17 +2089,17 @@ impl CacheChat {
                     };
                     list_line(
                         ui,
-                        left + vec2(0.0, 22.0),
+                        rect.left_top() + vec2(metrics.dialog_name_left, metrics.dialog_preview_top),
                         rect.right() - left.x - unread_width,
                         preview,
-                        FontId::proportional(13.0),
+                        FontId::proportional(theme.typography.dialog_preview),
                         if active { colors.text_out } else { colors.muted },
                     );
                     if row.unread > 0 {
                         crate::widgets::badge(
                             ui.painter(),
-                            rect.right() - 10.0,
-                            rect.top() + 42.0,
+                            rect.right() - metrics.dialog_right_padding,
+                            rect.top() + metrics.dialog_badge_top,
                             row.unread,
                             row.muted,
                             theme,
@@ -2079,6 +2123,22 @@ impl CacheChat {
                                     archived: !row.archived,
                                 });
                             }
+                                let pin_label = if row.pinned { "Desafixar" } else { "Fixar" };
+                                let pin_icon = if row.pinned { Icon::Unpin } else { Icon::Pin };
+                                if items.item(pin_icon, pin_label) {
+                                    let _ = self.request.send(Request::PinDialog {
+                                        peer: row.id,
+                                        pinned: !row.pinned,
+                                    });
+                                }
+                                let mute_label = if row.muted { "Ativar som" } else { "Silenciar" };
+                                let mute_icon = if row.muted { Icon::Unmute } else { Icon::Mute };
+                                if items.item(mute_icon, mute_label) {
+                                    let _ = self.request.send(Request::Mute {
+                                        peer: row.id,
+                                        muted: !row.muted,
+                                    });
+                                }
                         });
                     }
                     if response.clicked() {
@@ -2134,7 +2194,7 @@ impl CacheChat {
             header.left_top() + vec2(16.0, 8.0),
             header.width() - 108.0,
             title,
-            strong(14.0),
+            strong(theme.typography.title),
             colors.text,
         );
         list_line(
@@ -2142,7 +2202,7 @@ impl CacheChat {
             header.left_top() + vec2(16.0, 28.0),
             header.width() - 108.0,
             &status,
-            FontId::proportional(12.0),
+            FontId::proportional(theme.typography.small),
             colors.muted,
         );
         let menu = icon_button(

@@ -49,7 +49,8 @@ pub fn popup_frame(ctx: &egui::Context) -> Frame {
 }
 
 pub fn show(response: &Response, options: Options<'_>) -> Option<Action> {
-    let style = dev_style::current(&response.ctx).photo_menu;
+    let theme = dev_style::current(&response.ctx);
+    let style = theme.photo_menu;
     let expanded_id = response.id.with("expanded_reactions");
     if response.secondary_clicked() {
         response
@@ -124,7 +125,7 @@ pub fn show(response: &Response, options: Options<'_>) -> Option<Action> {
                 ),
                 (options.delete, Action::Delete, "Excluir…", Icon::Delete, true),
             ] {
-                if available && item(ui, label, icon, danger, style) {
+                if available && item(ui, label, icon, danger, style, theme.typography.menu) {
                     return Some(action);
                 }
             }
@@ -225,7 +226,14 @@ fn reaction_button(
     })
 }
 
-fn item(ui: &mut Ui, label: &str, icon: Icon, danger: bool, style: PhotoMenuStyle) -> bool {
+fn item(
+    ui: &mut Ui,
+    label: &str,
+    icon: Icon,
+    danger: bool,
+    style: PhotoMenuStyle,
+    font_size: f32,
+) -> bool {
     let (row, response) =
         ui.allocate_exact_size(vec2(ui.available_width(), style.row_height), Sense::click());
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
@@ -253,7 +261,7 @@ fn item(ui: &mut Ui, label: &str, icon: Icon, danger: bool, style: PhotoMenuStyl
         pos2(row.left() + 38.0, row.center().y),
         Align2::LEFT_CENTER,
         label,
-        FontId::proportional(13.5),
+        FontId::proportional(font_size),
         color,
     );
     if response.clicked() {

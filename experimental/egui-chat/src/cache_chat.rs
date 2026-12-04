@@ -1100,6 +1100,7 @@ pub struct CacheChat {
     sending: Option<i64>,
     attachments: HashMap<i64, PathBuf>,
     media_viewer: Option<MediaKey>,
+    profile_photo_viewer: Option<(String, TextureHandle)>,
     confirm_delete: Option<(i64, Vec<i32>)>,
     forward: Option<(i64, Vec<i32>)>,
     forward_query: String,
@@ -1184,6 +1185,7 @@ impl CacheChat {
             sending: None,
             attachments: HashMap::new(),
             media_viewer: None,
+            profile_photo_viewer: None,
             confirm_delete: None,
             forward: None,
             forward_query: String::new(),
@@ -2177,6 +2179,7 @@ impl CacheChat {
         }
         self.report_window(ctx);
         self.media_viewer(ctx);
+        self.profile_avatar_viewer(ctx);
         self.shortcuts_window(ctx);
     }
 
@@ -2351,6 +2354,54 @@ impl CacheChat {
             self.media_viewer = None;
         } else if let Some(destination) = destination {
             self.media_viewer = Some(destination);
+        }
+    }
+
+    fn profile_avatar_viewer(&mut self, ctx: &egui::Context) {
+        let Some((title, image)) = self.profile_photo_viewer.clone() else {
+            return;
+        };
+        let screen = ctx.content_rect();
+        let max_width = (screen.width() - 64.0).clamp(320.0, 540.0);
+        let max_height = (screen.height() - 180.0).max(220.0);
+
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.profile_photo_viewer = None;
+            return;
+        }
+
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::unique("profile_avatar_viewer")).show(ctx, |ui| {
+            ui.set_min_width(max_width.min(360.0));
+            ui.set_max_width(max_width);
+            ui.horizontal(|ui| {
+                ui.label(title);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("×").clicked() {
+                        close = true;
+                    }
+                });
+            });
+            ui.separator();
+
+            // The shared avatar loader supplies a cached 96 × 96 image; cap upscaling to keep it tidy.
+            let natural = image.size_vec2().max(vec2(1.0, 1.0));
+            let available = vec2(max_width - 28.0, max_height - 90.0).max(vec2(120.0, 120.0));
+            let scale = (available.x / natural.x)
+                .min(available.y / natural.y)
+                .min(4.0);
+            let size = natural * scale;
+            ui.vertical_centered(|ui| {
+                ui.add(egui::Image::new((image.id(), size)).fit_to_exact_size(size));
+            });
+            ui.horizontal(|ui| {
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.weak("Prévia em cache · 96 × 96 px · Esc fecha");
+                });
+            });
+        });
+        if close || modal.should_close() {
+            self.profile_photo_viewer = None;
         }
     }
 
@@ -2926,14 +2977,26 @@ impl CacheChat {
                     ui.add_space(18.0);
                     ui.vertical_centered(|ui| {
                         let avatar_size = ui.available_width().min(88.0);
-                        let (avatar, _) = ui.allocate_exact_size(
+                        let (avatar, response) = ui.allocate_exact_size(
                             vec2(avatar_size, avatar_size),
-                            egui::Sense::hover(),
+                            if avatar_photo.is_some() {
+                                egui::Sense::click()
+                            } else {
+                                egui::Sense::hover()
+                            },
                         );
-                        if let Some(photo) = avatar_photo {
+                        if let Some(photo) = avatar_photo.as_ref() {
                             egui::Image::new((photo.id(), avatar.size()))
                                 .corner_radius((avatar_size * 0.5).round() as u8)
                                 .paint_at(ui, avatar);
+                            let clicked = response.clicked();
+                            let _ = response
+                                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                .on_hover_text("Ampliar foto do perfil");
+                            if clicked {
+                                self.profile_photo_viewer =
+                                    Some((dialog_title(&dialog).to_owned(), photo.clone()));
+                            }
                         } else {
                             appearance::draw_initials_avatar(
                                 ui.painter(),
@@ -3731,6 +3794,7 @@ impl eframe::App for CacheChat {
         let can_use_chat_shortcut = !self.search_open
             && !self.shortcuts_open
             && self.media_viewer.is_none()
+            && self.profile_photo_viewer.is_none()
             && self.report.is_none()
             && self.confirm_delete.is_none()
             && self.forward.is_none()
@@ -3864,6 +3928,7 @@ impl eframe::App for CacheChat {
         let can_navigate_chat = !self.search_open
             && !self.shortcuts_open
             && self.media_viewer.is_none()
+            && self.profile_photo_viewer.is_none()
             && self.report.is_none()
             && self.confirm_delete.is_none()
             && self.forward.is_none()

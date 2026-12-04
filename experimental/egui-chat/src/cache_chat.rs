@@ -1165,10 +1165,16 @@ impl CacheChat {
         self.error = None;
         self.page(None);
         if self.connected {
+            self.mark_read(peer);
+        }
+    }
+
+    fn mark_read(&mut self, peer: i64) {
+        if self.connected {
             let _ = self.request.send(Request::Read(peer));
-            if let Some(row) = self.dialogs.iter_mut().find(|row| row.id == peer) {
-                row.unread = 0;
-            }
+        }
+        if let Some(row) = self.dialogs.iter_mut().find(|row| row.id == peer) {
+            row.unread = 0;
         }
     }
 
@@ -2178,6 +2184,7 @@ impl CacheChat {
                     ("Ctrl+Alt+Home", "Ir para a primeira conversa"),
                     ("Ctrl+Alt+End", "Ir para a última conversa"),
                     ("Ctrl+J", "Mostrar pessoas e contatos"),
+                    ("Ctrl+R", "Marcar conversa como lida"),
                     ("Ctrl+]", "Alternar painel Informações"),
                     ("Ctrl+F", "Buscar na conversa (conectado)"),
                     ("Ctrl+M", "Minimizar a janela"),
@@ -3285,7 +3292,7 @@ impl eframe::App for CacheChat {
             });
             return;
         }
-        let can_control_window = !ui.ctx().text_edit_focused()
+        let can_use_global_shortcut = !ui.ctx().text_edit_focused()
             && !self.search_open
             && !self.shortcuts_open
             && self.media_viewer.is_none()
@@ -3293,11 +3300,11 @@ impl eframe::App for CacheChat {
             && self.confirm_delete.is_none()
             && self.forward.is_none()
             && self.selection.is_empty();
-        let quit_window = can_control_window
+        let quit_window = can_use_global_shortcut
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::Q));
-        let minimize_window = can_control_window
+        let minimize_window = can_use_global_shortcut
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::M));
-        let close_window = can_control_window
+        let close_window = can_use_global_shortcut
             && (ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::W))
                 || ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::F4)));
         if quit_window || close_window {
@@ -3309,14 +3316,13 @@ impl eframe::App for CacheChat {
                 .send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             return;
         }
-        let show_contacts = !ui.ctx().text_edit_focused()
-            && !self.search_open
-            && !self.shortcuts_open
-            && self.media_viewer.is_none()
-            && self.report.is_none()
-            && self.confirm_delete.is_none()
-            && self.forward.is_none()
-            && self.selection.is_empty()
+        let mark_read = can_use_global_shortcut
+            && self.peer.is_some()
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::R));
+        if mark_read && let Some(peer) = self.peer {
+            self.mark_read(peer);
+        }
+        let show_contacts = can_use_global_shortcut
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::J));
         if show_contacts {
             self.archived = false;
@@ -3324,15 +3330,7 @@ impl eframe::App for CacheChat {
             self.search.clear();
             self.filter();
         }
-        let number_shortcut = if !ui.ctx().text_edit_focused()
-            && !self.search_open
-            && !self.shortcuts_open
-            && self.media_viewer.is_none()
-            && self.report.is_none()
-            && self.confirm_delete.is_none()
-            && self.forward.is_none()
-            && self.selection.is_empty()
-        {
+        let number_shortcut = if can_use_global_shortcut {
             [
                 (egui::Key::Num0, 0),
                 (egui::Key::Num1, 1),

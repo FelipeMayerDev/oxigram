@@ -1021,6 +1021,7 @@ pub struct CacheChat {
     wallpaper: TextureHandle,
     live: bool,
     info_open: bool,
+    shortcuts_open: bool,
     connected: bool,
     drafts: HashMap<i64, String>,
     composing: Option<(i32, bool)>,
@@ -1092,6 +1093,7 @@ impl CacheChat {
             wallpaper: appearance::pattern(ctx),
             live,
             info_open,
+            shortcuts_open: false,
             connected: false,
             drafts: HashMap::new(),
             composing: None,
@@ -1185,6 +1187,32 @@ impl CacheChat {
         let peer = self.dialogs[self.filtered[target]].id;
         if self.peer != Some(peer) {
             self.open(peer);
+        }
+    }
+
+    fn open_shortcut_chat(&mut self, number: u8) {
+        let peer = if number == 0 {
+            self.dialogs
+                .iter()
+                .find(|row| row.kind == "saved")
+                .map(|row| row.id)
+        } else {
+            self.dialogs
+                .iter()
+                .filter(|row| row.pinned && !row.archived)
+                .nth(number.saturating_sub(1) as usize)
+                .map(|row| row.id)
+        };
+        if let Some(peer) = peer {
+            self.archived = false;
+            self.chat_filter = ChatListFilter::All;
+            self.search.clear();
+            self.filter();
+            self.open(peer);
+        } else if number == 0 {
+            self.notify("Mensagens salvas não estão disponíveis neste perfil.");
+        } else {
+            self.notify(format!("Não há conversa fixada para Ctrl+{number}."));
         }
     }
 
@@ -1935,6 +1963,7 @@ impl CacheChat {
         }
         self.report_window(ctx);
         self.media_viewer(ctx);
+        self.shortcuts_window(ctx);
     }
 
     fn report_window(&mut self, ctx: &egui::Context) {
@@ -2111,6 +2140,51 @@ impl CacheChat {
         }
     }
 
+    fn shortcuts_window(&mut self, ctx: &egui::Context) {
+        if !self.shortcuts_open {
+            return;
+        }
+        let theme = crate::dev_style::current(ctx);
+        let frame = egui::Frame::popup(&ctx.global_style())
+            .fill(theme.colors.window_bg)
+            .inner_margin(egui::Margin::same(18))
+            .corner_radius(8)
+            .stroke(egui::Stroke::new(1.0, theme.colors.border));
+        let modal = egui::Modal::new(egui::Id::unique("keyboard_shortcuts"))
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.set_width(360.0);
+                ui.heading("Atalhos do teclado");
+                ui.add_space(8.0);
+                for (keys, label) in [
+                    ("Ctrl+0", "Mensagens salvas"),
+                    ("Ctrl+1–8", "Abrir conversas fixadas"),
+                    ("Ctrl+9", "Abrir conversas arquivadas"),
+                    ("Alt+↑ / ↓", "Conversa anterior ou próxima"),
+                    ("Ctrl+]", "Alternar painel Informações"),
+                    ("Ctrl+F", "Buscar na conversa (conectado)"),
+                ] {
+                    ui.horizontal(|ui| {
+                        ui.label(label);
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                ui.monospace(keys);
+                            },
+                        );
+                    });
+                    ui.separator();
+                }
+                ui.add_space(8.0);
+                if ui.button("Fechar").clicked() {
+                    self.shortcuts_open = false;
+                }
+            });
+        if modal.should_close() {
+            self.shortcuts_open = false;
+        }
+    }
+
     fn selection_bar(&mut self, ui: &mut Ui) {
         let Some(peer) = self.peer.filter(|_| !self.selection.is_empty()) else {
             return;
@@ -2203,6 +2277,9 @@ impl CacheChat {
                 if items.item(Icon::Archive, "Arquivados") {
                     self.archived = true;
                     self.filter();
+                }
+                if items.item(Icon::InfoSidebar, "Atalhos do teclado") {
+                    self.shortcuts_open = true;
                 }
             });
             let search = Rect::from_min_max(
@@ -3188,12 +3265,52 @@ impl eframe::App for CacheChat {
             });
             return;
         }
+        let number_shortcut = if !ui.ctx().text_edit_focused()
+            && !self.search_open
+            && !self.shortcuts_open
+            && self.media_viewer.is_none()
+            && self.report.is_none()
+            && self.confirm_delete.is_none()
+            && self.forward.is_none()
+            && self.selection.is_empty()
+        {
+            [
+                (egui::Key::Num0, 0),
+                (egui::Key::Num1, 1),
+                (egui::Key::Num2, 2),
+                (egui::Key::Num3, 3),
+                (egui::Key::Num4, 4),
+                (egui::Key::Num5, 5),
+                (egui::Key::Num6, 6),
+                (egui::Key::Num7, 7),
+                (egui::Key::Num8, 8),
+                (egui::Key::Num9, 9),
+            ]
+            .into_iter()
+            .find_map(|(key, number)| {
+                ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, key))
+                    .then_some(number)
+            })
+        } else {
+            None
+        };
+        if let Some(number) = number_shortcut {
+            if number == 9 {
+                self.archived = true;
+                self.search.clear();
+                self.chat_filter = ChatListFilter::All;
+                self.filter();
+            } else {
+                self.open_shortcut_chat(number);
+            }
+        }
         let open_search =
             ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::F));
         if open_search && self.connected && self.peer.is_some() {
             self.search_open = true;
         }
         let can_navigate_chat = !self.search_open
+            && !self.shortcuts_open
             && self.media_viewer.is_none()
             && self.report.is_none()
             && self.confirm_delete.is_none()

@@ -25,6 +25,7 @@ pub struct Bubble {
     pub links: Vec<LinkSpan>,
     pub has_spoiler: bool,
     preview: Vec<Arc<Galley>>,
+    voice_message: Option<VoiceMessage>,
     voice_label: Option<Arc<Galley>>,
     reactions: Vec<(String, String, f32, bool)>, // (emoji, display, pill_width, mine)
     meta: Arc<Galley>,
@@ -66,6 +67,128 @@ pub struct PaintOutput {
     pub body_rect: Option<Rect>,
     pub links: Vec<(Rect, String)>,
     pub media_cells: Vec<(Rect, i32)>,
+}
+
+#[derive(Clone)]
+struct VoiceMessage {
+    duration: Arc<Galley>,
+    waveform: Vec<u8>,
+}
+
+impl VoiceMessage {
+    fn height(&self) -> f32 {
+        if self.waveform.is_empty() {
+            36.0
+        } else {
+            44.0
+        }
+    }
+
+    fn width(&self) -> f32 {
+        if self.waveform.is_empty() {
+            42.0 + self.duration.size().x
+        } else {
+            192.0
+        }
+    }
+}
+
+fn unpack_waveform(packed: &[u8]) -> Vec<u8> {
+    let bar_count = (packed.len().saturating_mul(8) / 5).min(100);
+    (0..bar_count)
+        .map(|bar| {
+            let first_bit = bar * 5;
+            let mut value = 0u8;
+            for bit in 0..5 {
+                let index = first_bit + bit;
+                let packed_bit = (packed[index / 8] >> (index % 8)) & 1;
+                value |= packed_bit << bit;
+            }
+            value
+        })
+        .collect()
+}
+
+fn fit_waveform(bars: &[u8], max_count: usize) -> Vec<u8> {
+    if bars.len() <= max_count {
+        return bars.to_vec();
+    }
+    if max_count == 0 {
+        return Vec::new();
+    }
+
+    (0..max_count)
+        .map(|bucket| {
+            let start = bucket * bars.len() / max_count;
+            let end = ((bucket + 1) * bars.len() / max_count).max(start + 1);
+            (bars[start..end].iter().map(|value| u16::from(*value)).sum::<u16>()
+                / (end - start) as u16) as u8
+        })
+        .collect()
+}
+
+fn paint_voice_message(
+    painter: &egui::Painter,
+    origin: egui::Pos2,
+    width: f32,
+    voice: &VoiceMessage,
+    accent: Color32,
+) {
+    const BUTTON_SIZE: f32 = 34.0;
+    const BUTTON_GAP: f32 = 8.0;
+    const BAR_WIDTH: f32 = 2.0;
+    const BAR_GAP: f32 = 1.0;
+
+    let height = voice.height();
+    let button_center = pos2(origin.x + BUTTON_SIZE * 0.5, origin.y + height * 0.5);
+    painter.circle_filled(button_center, BUTTON_SIZE * 0.5, accent);
+    painter.add(Shape::convex_polygon(
+        vec![
+            pos2(button_center.x - 3.0, button_center.y - 7.0),
+            pos2(button_center.x - 3.0, button_center.y + 7.0),
+            pos2(button_center.x + 8.0, button_center.y),
+        ],
+        Color32::WHITE,
+        Stroke::NONE,
+    ));
+
+    let waveform_x = origin.x + BUTTON_SIZE + BUTTON_GAP;
+    if voice.waveform.is_empty() {
+        painter.galley(
+            pos2(
+                waveform_x,
+                origin.y + (height - voice.duration.size().y) * 0.5,
+            ),
+            voice.duration.clone(),
+            accent,
+        );
+        return;
+    }
+
+    let waveform_width = (width - BUTTON_SIZE - BUTTON_GAP).max(0.0);
+    let max_count = ((waveform_width + BAR_GAP) / (BAR_WIDTH + BAR_GAP))
+        .floor()
+        .max(0.0) as usize;
+    let bars = fit_waveform(&voice.waveform, max_count);
+    let center_y = origin.y + 16.0;
+    let bars_color = accent.gamma_multiply(0.72);
+    let peak = f32::from(bars.iter().copied().max().unwrap_or(8).max(8));
+    let pitch = waveform_width / bars.len().max(1) as f32;
+    let bar_width = BAR_WIDTH.min((pitch - BAR_GAP).max(1.0));
+    for (index, value) in bars.iter().enumerate() {
+        let bar_height = 4.0 + (f32::from(*value) / peak) * 20.0;
+        let left = waveform_x + index as f32 * pitch + (pitch - bar_width) * 0.5;
+        let rect = Rect::from_center_size(
+            pos2(left + bar_width * 0.5, center_y),
+            vec2(bar_width, bar_height),
+        );
+        painter.rect_filled(rect, 1, bars_color);
+    }
+    painter.galley(
+        pos2(waveform_x, origin.y + 29.0),
+        voice.duration.clone(),
+        accent,
+    );
 }
 
 pub fn local_date(unix: i64) -> Option<NaiveDate> {
@@ -256,7 +379,7 @@ impl Bubble {
             links = found_links;
             has_spoiler = spoiler;
             Some(ui.painter().layout_job(job))
-        } else if !has_media {
+        } else if !has_media && !(row.kind == "voice" && row.duration > 0) {
             attachment_label(row).map(|label| {
                 layout_plain(
                     &label,
@@ -299,14 +422,24 @@ impl Bubble {
             .collect::<Vec<_>>();
 
         let voice = matches!(row.kind.as_str(), "audio" | "voice");
-        let voice_label = (voice && row.duration > 0 && !row.text.is_empty()).then(|| {
-            layout_plain(
-                &format!("▶ {}:{:02}", row.duration / 60, row.duration % 60),
-                appearance::themed_font(ui.ctx(), appearance::STYLE_BODY_STRONG),
+        let voice_message = (row.kind == "voice" && row.duration > 0).then(|| VoiceMessage {
+            duration: layout_plain(
+                &format!("{}:{:02}", row.duration / 60, row.duration % 60),
+                appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
                 if row.outgoing { colors.link_out } else { colors.accent },
                 inner,
-            )
+            ),
+            waveform: unpack_waveform(&row.waveform),
         });
+        let voice_label =
+            (row.kind == "audio" && row.duration > 0 && !row.text.is_empty()).then(|| {
+                layout_plain(
+                    &format!("▶ {}:{:02}", row.duration / 60, row.duration % 60),
+                    appearance::themed_font(ui.ctx(), appearance::STYLE_BODY_STRONG),
+                    if row.outgoing { colors.link_out } else { colors.accent },
+                    inner,
+                )
+            });
 
         let mut reactions = Vec::new();
         for reaction in &row.reactions {
@@ -398,6 +531,7 @@ impl Bubble {
             sender_line_w,
             reply_w,
             body.as_ref().map_or(0.0, |b| b.size().x),
+            voice_message.as_ref().map_or(0.0, VoiceMessage::width),
             voice_label.as_ref().map_or(0.0, |v| v.size().x),
             reactions_line_w,
         ]
@@ -417,7 +551,10 @@ impl Bubble {
             limit
         } else {
             (content_max_w + pad_x * 2.0)
-                .max(if voice { 220.0 } else { 80.0 })
+                .max(voice_message.as_ref().map_or_else(
+                    || if voice { 220.0 } else { 80.0 },
+                    |voice| voice.width() + pad_x * 2.0,
+                ))
                 .min(limit)
                 .ceil()
         };
@@ -474,6 +611,9 @@ impl Bubble {
             if let Some(b) = &body {
                 h += b.size().y + 2.0;
             }
+            if let Some(voice) = &voice_message {
+                h += voice.height() + 4.0;
+            }
             if let Some(v) = &voice_label {
                 h += v.size().y + 4.0;
             }
@@ -517,6 +657,7 @@ impl Bubble {
             links,
             has_spoiler,
             preview,
+            voice_message,
             voice_label,
             reactions,
             meta,
@@ -916,6 +1057,18 @@ impl Bubble {
                 p.galley(pos2(inner_x, y), body.clone(), colors.text);
                 body_rect = Some(b_rect);
                 y += body.size().y + 2.0;
+            }
+
+            if let Some(voice) = &self.voice_message {
+                let accent = if row.outgoing { colors.link_out } else { colors.accent };
+                paint_voice_message(
+                    p,
+                    pos2(inner_x, y),
+                    voice.width().min(inner_w),
+                    voice,
+                    accent,
+                );
+                y += voice.height() + 4.0;
             }
 
             if let Some(voice) = &self.voice_label {

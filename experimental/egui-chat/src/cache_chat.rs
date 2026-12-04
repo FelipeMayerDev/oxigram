@@ -1958,17 +1958,30 @@ impl CacheChat {
             };
             let enabled = self.sending != Some(peer);
             let text_width = (ui.available_width() - button_size - 8.0).max(100.0);
-            let response = ui.add_enabled(
-                enabled,
-                egui::TextEdit::singleline(draft)
-                    .hint_text("Escreva uma mensagem…")
-                    .frame(egui::Frame::NONE)
-                    .align(Align2::LEFT_CENTER)
-                    .min_size(vec2(0.0, composer_height - 12.0))
-                    .desired_width(text_width),
-            );
-            let enter =
-                response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            let max_draft_height =
+                (ui.text_style_height(&egui::TextStyle::Body) * 6.0).max(button_size);
+            let response = egui::ScrollArea::vertical()
+                .id_salt(("composer-draft", peer))
+                .max_width(text_width)
+                .max_height(max_draft_height)
+                .show(ui, |ui| {
+                    ui.add_enabled(
+                        enabled,
+                        egui::TextEdit::multiline(draft)
+                            .hint_text("Escreva uma mensagem…")
+                            .frame(egui::Frame::NONE)
+                            .align(Align2::LEFT_CENTER)
+                            .desired_rows(1)
+                            .min_size(vec2(0.0, composer_height - 12.0))
+                            .desired_width(text_width),
+                    )
+                })
+                .inner;
+            let send_shortcut = response.has_focus()
+                && ui.input_mut(|input| {
+                    input.modifiers.matches_exact(egui::Modifiers::CTRL)
+                        && input.consume_key(egui::Modifiers::CTRL, egui::Key::Enter)
+                });
             let attachment = if can_attach {
                 self.attachments.get(&peer)
             } else {
@@ -1983,7 +1996,7 @@ impl CacheChat {
                 egui::Sense::hover(),
             );
             let send = crate::widgets::send_button(ui, button, Icon::Send, ready);
-            if ready && (send || enter) {
+            if ready && (send || send_shortcut) {
                 let text = draft.clone();
                 let request = match self.composing {
                     Some((id, true)) => Request::Edit { peer, id, text },

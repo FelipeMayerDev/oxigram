@@ -3343,8 +3343,19 @@ impl CacheChat {
         }
         if self.peer.is_some() {
             let composer_height = crate::dev_style::current(ui.ctx()).metrics.composer_height;
+            let draft = if self.composing.is_some_and(|(_, editing)| editing) {
+                self.editing_text.as_str()
+            } else {
+                self.peer
+                    .and_then(|peer| self.drafts.get(&peer))
+                    .map(String::as_str)
+                    .unwrap_or_default()
+            };
+            let draft_rows = draft.matches('\n').count().saturating_add(1).clamp(1, 6);
+            let line_height = ui.text_style_height(&egui::TextStyle::Body);
+            let panel_height = composer_height.max(line_height * draft_rows as f32 + 12.0);
             egui::Panel::bottom("composer")
-                .default_size(composer_height)
+                .exact_size(panel_height)
                 .frame(egui::Frame::new().fill(colors.window_bg).inner_margin(6))
                 .show(ui, |ui| {
                     if self.selection.is_empty() {

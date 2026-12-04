@@ -7,6 +7,27 @@ use crate::dev_style::{self, Theme};
 pub use crate::icons::Icon;
 
 pub const STRONG: &str = "Oxigram Semibold";
+pub const STYLE_SMALL: &str = "Oxigram Small";
+pub const STYLE_BODY: &str = "Oxigram Body";
+pub const STYLE_BODY_STRONG: &str = "Oxigram Body Semibold";
+pub const STYLE_BUTTON: &str = "Oxigram Button";
+pub const STYLE_MENU: &str = "Oxigram Menu";
+pub const STYLE_HEADING: &str = "Oxigram Heading";
+pub const STYLE_TITLE: &str = "Oxigram Title";
+pub const STYLE_DIALOG_NAME: &str = "Oxigram Dialog Name";
+pub const STYLE_DIALOG_PREVIEW: &str = "Oxigram Dialog Preview";
+pub const STYLE_DIALOG_DATE: &str = "Oxigram Dialog Date";
+pub const STYLE_MESSAGE: &str = "Oxigram Message";
+pub const STYLE_MESSAGE_STRONG: &str = "Oxigram Message Semibold";
+pub const STYLE_SENDER_NAME: &str = "Oxigram Sender Name";
+pub const STYLE_REPLY_NAME: &str = "Oxigram Reply Name";
+pub const STYLE_REPLY_TEXT: &str = "Oxigram Reply Text";
+pub const STYLE_CAPTION: &str = "Oxigram Caption";
+pub const STYLE_CAPTION_STRONG: &str = "Oxigram Caption Semibold";
+pub const STYLE_METADATA: &str = "Oxigram Metadata";
+pub const STYLE_BADGE: &str = "Oxigram Badge";
+pub const STYLE_TINY: &str = "Oxigram Tiny";
+pub const STYLE_MONOSPACE: &str = "Oxigram Monospace";
 
 pub fn configure(ctx: &Context, fonts: &mut egui::FontDefinitions) {
     for (name, bytes) in [
@@ -40,6 +61,7 @@ pub fn apply_theme(ctx: &Context, theme: Theme) {
     ctx.all_styles_mut(|style| {
         let colors = theme.colors;
         let typography = theme.typography;
+        style.interaction.tooltip_delay = theme.tooltip.delay_ms as f32 / 1000.0;
         let mut visuals = egui::Visuals::dark();
         visuals.window_fill = colors.window_bg;
         visuals.panel_fill = colors.window_bg;
@@ -70,6 +92,35 @@ pub fn apply_theme(ctx: &Context, theme: Theme) {
         style.text_styles.insert(TextStyle::Heading, strong(typography.heading));
         style.text_styles.insert(TextStyle::Monospace, FontId::monospace(typography.monospace));
 
+        // Named styles let each chat surface use the matching theme.json token.
+        for (name, font) in [
+            (STYLE_SMALL, FontId::proportional(typography.small)),
+            (STYLE_BODY, FontId::proportional(typography.body)),
+            (STYLE_BODY_STRONG, strong(typography.body)),
+            (STYLE_BUTTON, strong(typography.button)),
+            (STYLE_MENU, FontId::proportional(typography.menu)),
+            (STYLE_HEADING, strong(typography.heading)),
+            (STYLE_TITLE, strong(typography.title)),
+            (STYLE_DIALOG_NAME, strong(typography.dialog_name)),
+            (STYLE_DIALOG_PREVIEW, FontId::proportional(typography.dialog_preview)),
+            (STYLE_DIALOG_DATE, FontId::proportional(typography.dialog_date)),
+            (STYLE_MESSAGE, FontId::proportional(typography.message)),
+            (STYLE_MESSAGE_STRONG, strong(typography.message)),
+            (STYLE_SENDER_NAME, strong(typography.sender_name)),
+            (STYLE_REPLY_NAME, strong(typography.reply)),
+            (STYLE_REPLY_TEXT, FontId::proportional(typography.reply)),
+            (STYLE_CAPTION, FontId::proportional(typography.caption)),
+            (STYLE_CAPTION_STRONG, strong(typography.caption)),
+            (STYLE_METADATA, FontId::proportional(typography.metadata)),
+            (STYLE_BADGE, strong(typography.badge)),
+            (STYLE_TINY, strong(typography.tiny)),
+            (STYLE_MONOSPACE, FontId::monospace(typography.monospace)),
+        ] {
+            style
+                .text_styles
+                .insert(TextStyle::Name(name.into()), font);
+        }
+
         // Telegram thin overlay scrollbar (`defaultScrollArea`: width 10, round 2, delta 3).
         let mut scroll = egui::style::ScrollStyle::floating();
         scroll.bar_width = 5.0;
@@ -83,8 +134,44 @@ pub fn apply_theme(ctx: &Context, theme: Theme) {
     });
 }
 
+pub fn on_hover_text(response: Response, text: impl Into<egui::WidgetText>) -> Response {
+    let text = text.into();
+    let ctx = &response.ctx;
+    let description = text.text();
+    if ctx.has_accesskit_node(response.id) {
+        ctx.accesskit_node_builder(response.id, |node| {
+            if node.description().is_none() {
+                node.set_description(description);
+            }
+            if node.role() != egui::Role::Label
+                && node.labelled_by().is_empty()
+                && node.label().is_none_or(str::is_empty)
+            {
+                node.set_label(description);
+            }
+        });
+    }
+
+    let style = dev_style::current(ctx).tooltip;
+    let frame = egui::Frame::popup(&ctx.global_style())
+        .fill(style.background)
+        .stroke(Stroke::new(1.0, style.border))
+        .corner_radius(CornerRadius::same(style.corner_radius));
+    let mut tooltip = egui::Tooltip::for_enabled(&response);
+    tooltip.popup = tooltip.popup.frame(frame);
+    tooltip.show(|ui| {
+        ui.set_max_width(ui.spacing().tooltip_width);
+        ui.add(egui::Label::new(text));
+    });
+    response
+}
+
 pub fn strong(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name(STRONG.into()))
+}
+
+pub fn themed_font(ctx: &Context, name: &str) -> FontId {
+    TextStyle::Name(name.into()).resolve(&ctx.style_of(ctx.theme()))
 }
 
 pub fn pattern(ctx: &Context) -> TextureHandle {

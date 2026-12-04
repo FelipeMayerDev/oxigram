@@ -20,6 +20,8 @@ Abre a lista de conversas e as mensagens que o Oxigram gravou no perfil local. O
 
 Perfis protegidos por senha local continuam no cliente principal. Sincronização, envio e reprodução de mídia da conta ainda não fazem parte deste modo. Para um perfil com diretório personalizado, use o mesmo `OXIGRAM_HOME` do cliente principal.
 
+Quando uma conversa aceita mensagens, o modo de cache mostra o composer como prévia local: o campo e o seletor de anexo funcionam, mas o envio fica desativado. No modo conectado, o clipe oferece seleção de foto/vídeo ou arquivo e mostra o anexo escolhido antes do envio.
+
 ## Sessão do Telegram
 
 ```sh

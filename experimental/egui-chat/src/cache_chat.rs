@@ -205,6 +205,7 @@ enum Request {
         muted: bool,
     },
     PeerInfo(i64),
+    GroupMembers(i64),
     Page {
         peer: i64,
         before: Option<i32>,
@@ -220,6 +221,7 @@ enum Update {
     Dialogs(Result<Vec<DialogRow>, String>),
     Folders(Result<Vec<Folder>, String>),
     PeerInfo(i64, Result<online::PeerInfo, String>),
+    GroupMembers(i64, Result<Vec<online::GroupMember>, String>),
     Page {
         revision: u64,
         before: Option<i32>,
@@ -363,7 +365,8 @@ fn worker(ctx: egui::Context, live: bool) -> (mpsc::Sender<Request>, mpsc::Recei
                 | Request::Archive { .. }
                 | Request::PinDialog { .. }
                 | Request::Mute { .. }
-                | Request::PeerInfo(_) => continue,
+                | Request::PeerInfo(_)
+                | Request::GroupMembers(_) => continue,
                 Request::Image { key, original } => Update::Image(
                     key,
                     profile
@@ -533,6 +536,16 @@ fn online_worker(
                 runtime.spawn(async move {
                     let info = online::peer_info(&telegram, peer).await.map_err(live_error);
                     sink.publish(Update::PeerInfo(peer, info));
+                });
+            }
+            Request::GroupMembers(peer) => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let members = online::group_members(&telegram, peer)
+                        .await
+                        .map_err(live_error);
+                    sink.publish(Update::GroupMembers(peer, members));
                 });
             }
             Request::Page {
@@ -1050,6 +1063,10 @@ pub struct CacheChat {
     peer_info: HashMap<i64, online::PeerInfo>,
     peer_info_requested: HashSet<i64>,
     peer_info_errors: HashMap<i64, String>,
+    group_members: HashMap<i64, Vec<online::GroupMember>>,
+    group_members_requested: HashSet<i64>,
+    group_members_errors: HashMap<i64, String>,
+    member_search: String,
     revision: u64,
     history: Vec<MessageRow>,
     layout: Vec<Bubble>,
@@ -1130,6 +1147,10 @@ impl CacheChat {
             peer_info: HashMap::new(),
             peer_info_requested: HashSet::new(),
             peer_info_errors: HashMap::new(),
+            group_members: HashMap::new(),
+            group_members_requested: HashSet::new(),
+            group_members_errors: HashMap::new(),
+            member_search: String::new(),
             revision: 0,
             history: Vec::new(),
             layout: Vec::new(),
@@ -1237,6 +1258,7 @@ impl CacheChat {
         self.peer = Some(peer);
         self.media_viewer = None;
         self.composing = None;
+        self.member_search.clear();
         self.selection.clear();
         self.search_open = false;
         self.search_sequence += 1;
@@ -1372,6 +1394,15 @@ impl CacheChat {
                     }
                     Err(error) => {
                         self.peer_info_errors.insert(peer, error);
+                    }
+                },
+                Update::GroupMembers(peer, result) => match result {
+                    Ok(members) => {
+                        self.group_members.insert(peer, members);
+                        self.group_members_errors.remove(&peer);
+                    }
+                    Err(error) => {
+                        self.group_members_errors.insert(peer, error);
                     }
                 },
                 Update::Page {
@@ -2876,8 +2907,16 @@ impl CacheChat {
         if self.connected && self.peer_info_requested.insert(dialog.id) {
             let _ = self.request.send(Request::PeerInfo(dialog.id));
         }
+        if self.connected
+            && dialog.kind == "group"
+            && self.group_members_requested.insert(dialog.id)
+        {
+            let _ = self.request.send(Request::GroupMembers(dialog.id));
+        }
         let peer_info = self.peer_info.get(&dialog.id);
         let peer_info_error = self.peer_info_errors.get(&dialog.id).cloned();
+        let group_members = self.group_members.get(&dialog.id);
+        let group_members_error = self.group_members_errors.get(&dialog.id).cloned();
         egui::Frame::new()
             .inner_margin(12.0)
             .show(ui, |ui| {
@@ -2981,6 +3020,81 @@ impl CacheChat {
                             ui.spinner();
                             ui.label("Carregando detalhes…");
                         });
+                    }
+
+                    if dialog.kind == "group"
+                        && (self.connected
+                            || group_members.is_some()
+                            || group_members_error.is_some())
+                    {
+                        ui.separator();
+                        let heading = if group_members.is_some() {
+                            peer_info
+                                .and_then(|info| info.members)
+                                .map_or_else(
+                                    || "Membros".to_owned(),
+                                    |count| format!("Membros ({count})"),
+                                )
+                        } else {
+                            "Membros".to_owned()
+                        };
+                        ui.label(heading);
+                        if let Some(members) = group_members {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.member_search)
+                                    .hint_text("Buscar membros")
+                                    .desired_width(f32::INFINITY),
+                            );
+                            let query = self.member_search.trim().to_lowercase();
+                            let visible = members
+                                .iter()
+                                .filter(|member| {
+                                    query.is_empty() || member.name.to_lowercase().contains(&query)
+                                });
+                            let mut shown = 0;
+                            for member in visible {
+                                shown += 1;
+                                ui.horizontal(|ui| {
+                                    ui.label(&member.name);
+                                    let detail = if !member.rank.is_empty() {
+                                        member.rank.as_str()
+                                    } else if member.creator {
+                                        "Proprietário"
+                                    } else if member.administrator {
+                                        "Administrador"
+                                    } else {
+                                        ""
+                                    };
+                                    if !detail.is_empty() {
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.label(
+                                                    egui::RichText::new(detail).color(colors.muted),
+                                                );
+                                            },
+                                        );
+                                    }
+                                });
+                            }
+                            if shown == 0 {
+                                ui.label("Nenhum membro encontrado.");
+                            }
+                        } else if let Some(error) = group_members_error {
+                            ui.colored_label(
+                                colors.muted,
+                                format!("Membros indisponíveis: {error}"),
+                            );
+                            if ui.button("Tentar novamente").clicked() {
+                                self.group_members_requested.remove(&dialog.id);
+                                self.group_members_errors.remove(&dialog.id);
+                            }
+                        } else {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label("Carregando membros…");
+                            });
+                        }
                     }
 
                     ui.separator();

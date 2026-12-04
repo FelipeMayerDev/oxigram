@@ -1358,6 +1358,31 @@ impl CacheChat {
         self.notice = Some((message.into(), Instant::now() + Duration::from_secs(3)));
     }
 
+    fn request_avatar(&mut self, dialog: &DialogRow) -> Option<TextureHandle> {
+        let photo = dialog
+            .photo_id
+            .as_deref()
+            .filter(|_| dialog.kind != "saved")
+            .and_then(|id| id.parse::<i64>().ok())?;
+        let key = (dialog.id, photo);
+        if let Some(cached) = self.avatars.get(&key) {
+            return cached.clone();
+        }
+        if self.pending_avatars.len() < 8
+            && !self.pending_avatars.contains(&key)
+            && self
+                .request
+                .send(Request::Avatar {
+                    peer: dialog.id,
+                    photo,
+                })
+                .is_ok()
+        {
+            self.pending_avatars.insert(key);
+        }
+        None
+    }
+
     fn start_forward(&mut self, peer: i64, ids: Vec<i32>) {
         self.forward = Some((peer, ids));
         self.forward_target = None;
@@ -2308,17 +2333,17 @@ impl CacheChat {
             header.bottom() - 0.5,
             egui::Stroke::new(1.0, colors.border),
         );
-        let title = self
+        let selected_dialog = self
             .dialogs
             .iter()
             .find(|row| Some(row.id) == self.peer)
-            .map_or("Oxigram", dialog_title);
-        let selected_dialog = self.dialogs.iter().find(|row| Some(row.id) == self.peer);
+            .cloned();
+        let title = selected_dialog.as_ref().map_or("Oxigram", dialog_title);
         let status = if self.connected {
-            if let Some(presence) = selected_dialog.and_then(|row| row.presence.as_ref()) {
+            if let Some(presence) = selected_dialog.as_ref().and_then(|row| row.presence.as_ref()) {
                 crate::rich_text::format_presence(presence).0
             } else {
-                match selected_dialog.map(|row| row.kind.as_str()) {
+                match selected_dialog.as_ref().map(|row| row.kind.as_str()) {
                     Some("channel") => "Canal".to_owned(),
                     Some("group") => "Grupo".to_owned(),
                     Some("bot") => "Bot".to_owned(),
@@ -2347,9 +2372,49 @@ impl CacheChat {
                 return;
             }
             56.0
+        } else if selected_dialog.is_some() {
+            58.0
         } else {
             16.0
         };
+        if !show_back
+            && let Some(dialog) = selected_dialog.as_ref()
+        {
+            let center = header.left_center() + vec2(34.0, 0.0);
+            let size = vec2(36.0, 36.0);
+            if let Some(photo) = self.request_avatar(dialog) {
+                let area = Rect::from_center_size(center, size);
+                egui::Image::new((photo.id(), size))
+                    .corner_radius(18)
+                    .paint_at(ui, area);
+            } else {
+                appearance::draw_initials_avatar(
+                    ui.painter(),
+                    center,
+                    size.x * 0.5,
+                    dialog.id,
+                    &dialog.title,
+                );
+            }
+            let avatar = ui
+                .interact(
+                    Rect::from_center_size(center, size),
+                    ui.scope_id().with("chat-peer-avatar"),
+                    egui::Sense::click(),
+                )
+                .on_hover_text(if can_open_info {
+                    "Abrir informações"
+                } else {
+                    "Amplie a janela para abrir Informações"
+                });
+            if avatar.clicked() {
+                if can_open_info {
+                    self.info_open = true;
+                } else {
+                    self.notify("Amplie a janela para mostrar Informações.");
+                }
+            }
+        }
         let title_width =
             (header.width() - title_left - if self.peer.is_some() { 148.0 } else { 108.0 })
                 .max(0.0);

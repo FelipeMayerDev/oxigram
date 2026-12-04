@@ -42,6 +42,7 @@ pub struct Bubble {
 
 pub struct PaintOutput {
     pub bounds: Rect,
+    pub media_rect: Option<Rect>,
     pub reply_rect: Option<Rect>,
     pub reactions: Vec<(Rect, String)>,
     pub buttons: Vec<(Rect, InlineButton)>,
@@ -572,11 +573,13 @@ impl Bubble {
 
         let mut reply_rect = None;
         let mut body_rect = None;
+        let mut media_rect = None;
         let mut reaction_rects = Vec::new();
         let mut button_rects = Vec::new();
 
         if self.standalone_media {
             p.rect_filled(rect, corners, colors.bubble_in);
+            media_rect = Some(rect);
             if let Some(tex) = image {
                 let size = tex.size_vec2();
                 let scale = (rect.width() / size.x).max(rect.height() / size.y);
@@ -662,6 +665,7 @@ impl Bubble {
             if self.media > 0.0 && !is_preview {
                 let area = Rect::from_min_size(pos2(inner_x, y), vec2(inner_w, self.media));
                 paint_media_box(ui, area, row, image, theme);
+                media_rect = Some(area);
                 y += self.media + if self.body.is_some() { 6.0 } else { 4.0 };
             }
 
@@ -704,6 +708,7 @@ impl Bubble {
                         vec2((inner_w - 13.0).max(40.0), self.media),
                     );
                     paint_media_box(ui, m_area, row, image, theme);
+                    media_rect = Some(m_area);
                 }
                 y += ph + 3.0;
             }
@@ -821,6 +826,7 @@ impl Bubble {
 
         PaintOutput {
             bounds: rect,
+            media_rect,
             reply_rect,
             reactions: reaction_rects,
             buttons: button_rects,

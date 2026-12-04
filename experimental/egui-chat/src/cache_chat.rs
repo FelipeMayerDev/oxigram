@@ -44,6 +44,10 @@ fn image_message(row: &MessageRow) -> bool {
                 }))
 }
 
+fn viewable_media(row: &MessageRow) -> bool {
+    image_message(row) || matches!(row.kind.as_str(), "gif" | "sticker")
+}
+
 struct Profile {
     config: PathBuf,
     data: PathBuf,
@@ -991,6 +995,7 @@ pub struct CacheChat {
     editing_text: String,
     sending: Option<i64>,
     attachments: HashMap<i64, PathBuf>,
+    media_viewer: Option<MediaKey>,
     confirm_delete: Option<(i64, Vec<i32>)>,
     forward: Option<(i64, Vec<i32>)>,
     forward_query: String,
@@ -1060,6 +1065,7 @@ impl CacheChat {
             editing_text: String::new(),
             sending: None,
             attachments: HashMap::new(),
+            media_viewer: None,
             confirm_delete: None,
             forward: None,
             forward_query: String::new(),
@@ -1105,6 +1111,7 @@ impl CacheChat {
 
     fn open(&mut self, peer: i64) {
         self.peer = Some(peer);
+        self.media_viewer = None;
         self.composing = None;
         self.selection.clear();
         self.search_open = false;
@@ -1853,6 +1860,7 @@ impl CacheChat {
             }
         }
         self.report_window(ctx);
+        self.media_viewer(ctx);
     }
 
     fn report_window(&mut self, ctx: &egui::Context) {
@@ -1924,6 +1932,108 @@ impl CacheChat {
             self.report = None;
         } else if let Some((option, comment)) = modal.inner {
             self.report_step(option, comment);
+        }
+    }
+
+    fn media_viewer(&mut self, ctx: &egui::Context) {
+        let Some(key) = self.media_viewer else {
+            return;
+        };
+        let media: Vec<_> = self
+            .history
+            .iter()
+            .filter(|row| viewable_media(row))
+            .map(|row| (row.peer_id, row.id))
+            .collect();
+        let Some(position) = media.iter().position(|media_key| *media_key == key) else {
+            self.media_viewer = None;
+            return;
+        };
+        let Some(row) = self.history.iter().find(|row| (row.peer_id, row.id) == key).cloned()
+        else {
+            self.media_viewer = None;
+            return;
+        };
+        let image = self.pictures.get(&self.request, &row).cloned();
+        let screen = ctx.content_rect();
+        let max_width = (screen.width() - 64.0).clamp(320.0, 1100.0);
+        let max_height = (screen.height() - 180.0).max(220.0);
+        let previous = position.checked_sub(1).and_then(|index| media.get(index)).copied();
+        let next = media.get(position + 1).copied();
+
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.media_viewer = None;
+            return;
+        }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft))
+            && let Some(previous) = previous
+        {
+            self.media_viewer = Some(previous);
+            return;
+        }
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight))
+            && let Some(next) = next
+        {
+            self.media_viewer = Some(next);
+            return;
+        }
+
+        let mut close = false;
+        let mut destination = None;
+        let modal = egui::Modal::new(egui::Id::unique("history_media_viewer")).show(ctx, |ui| {
+            ui.set_min_width(max_width.min(480.0));
+            ui.set_max_width(max_width);
+            ui.horizontal(|ui| {
+                ui.label(format!("{} de {}", position + 1, media.len()));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.button("×").clicked() {
+                        close = true;
+                    }
+                    if let Some(next) = next
+                        && ui.button("›").clicked()
+                    {
+                        destination = Some(next);
+                    }
+                    if let Some(previous) = previous
+                        && ui.button("‹").clicked()
+                    {
+                        destination = Some(previous);
+                    }
+                });
+            });
+            ui.separator();
+
+            if let Some(image) = &image {
+                let natural = image.size_vec2().max(vec2(1.0, 1.0));
+                let available = vec2(max_width - 28.0, max_height - 90.0).max(vec2(120.0, 120.0));
+                let scale = (available.x / natural.x)
+                    .min(available.y / natural.y)
+                    .min(1.0);
+                let size = natural * scale;
+                ui.vertical_centered(|ui| {
+                    ui.add(egui::Image::new((image.id(), size)).fit_to_exact_size(size));
+                });
+            } else {
+                ui.add_space(96.0);
+                ui.vertical_centered(|ui| ui.label("Carregando mídia do histórico local…"));
+                ui.add_space(96.0);
+            }
+
+            if !row.text.trim().is_empty() {
+                ui.separator();
+                ui.label(&row.text);
+            }
+            ui.horizontal(|ui| {
+                ui.label(local_time(row.date));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.weak("Esc fecha · ← → navegam")
+                });
+            });
+        });
+        if close || modal.should_close() {
+            self.media_viewer = None;
+        } else if let Some(destination) = destination {
+            self.media_viewer = Some(destination);
         }
     }
 
@@ -2866,6 +2976,20 @@ impl CacheChat {
                     continue;
                 }
                 let response = ui.interact(bounds, ui.scope_id().with(key), egui::Sense::click());
+                if self.selection.is_empty()
+                    && viewable_media(row)
+                    && response.clicked()
+                    && output.media_rect.is_some_and(|media_rect| {
+                        ui.input(|input| {
+                            input
+                                .pointer
+                                .interact_pos()
+                                .is_some_and(|pointer| media_rect.contains(pointer))
+                        })
+                    })
+                {
+                    self.media_viewer = Some(key);
+                }
                 if self.connected {
                     let options = photo_menu::Options {
                         reply: can_post,

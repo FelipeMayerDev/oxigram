@@ -26,7 +26,7 @@ The table is intentionally a calibration record rather than a claim that the poi
 
 ## Adaptive shell
 
-The shell uses the stylesheet widths before display scaling: the dialog column needs 260 px, history needs 380 px, and Info needs 292 px minimum. Info opens by default at 322 px when the user selects it. Below 640 px, the app shows either the dialog list or the selected conversation, with a back button in the chat header. At 640 px it can show the list and history. Info appears when the viewport can fit the two columns plus its default width (962 px); resizing narrower hides it while preserving the user's open preference. The left and right dividers can be dragged to change their widths. In an open conversation, `Ctrl+]` toggles Info.
+The shell uses the stylesheet widths before display scaling: the dialog column needs 260 px, history needs 380 px, and Info needs 292 px minimum. Info opens by default at 322 px when the user selects it. Below 640 px, the app shows either the dialog list or the selected conversation, with a back button in the chat header. At 640 px it can show the list and history. Info appears when the viewport can fit the two columns plus its default width (962 px); resizing narrower hides it while preserving the user's open preference. The left and right dividers can be dragged to change their widths. In an open conversation, the header avatar and `Ctrl+]` open Info when the viewport can fit it.
 
 The eframe persistence feature stores native window position and size, divider widths and Info visibility under the app's ID. Cache and live windows keep separate layout state.
 

@@ -1011,6 +1011,77 @@ fn dialog_title(row: &DialogRow) -> &str {
     }
 }
 
+fn dialog_preview(row: &DialogRow) -> String {
+    let is_group = matches!(row.kind.as_str(), "group" | "supergroup" | "channel");
+    let line = row.last_text.lines().next().unwrap_or_default();
+    let marker_kind = line
+        .strip_prefix('[')
+        .and_then(|text| text.strip_suffix(']'))
+        .filter(|kind| {
+            matches!(
+                *kind,
+                "photo"
+                    | "sticker"
+                    | "video"
+                    | "gif"
+                    | "round"
+                    | "voice"
+                    | "audio"
+                    | "document"
+                    | "poll"
+                    | "contact"
+                    | "location"
+                    | "dice"
+            )
+        });
+    let text = if marker_kind.is_some() { "" } else { line };
+    let kind = if !row.details.last_kind.is_empty() {
+        row.details.last_kind.as_str()
+    } else if row.details.last_has_image {
+        "photo"
+    } else {
+        marker_kind.unwrap_or_default()
+    };
+    let kind = if row.details.last_has_image && kind == "document" {
+        "photo"
+    } else {
+        kind
+    };
+    let media = match kind {
+        "text" | "service" | "" => None,
+        "round" => Some("Vídeo curto"),
+        "dice" => Some("Dado"),
+        _ => Some(crate::rich_text::media_kind_label(kind).unwrap_or("Anexo")),
+    };
+    let preview = if !text.is_empty() {
+        if is_group {
+            match media {
+                Some(label) => format!("{label} · {text}"),
+                None => text.to_owned(),
+            }
+        } else {
+            text.to_owned()
+        }
+    } else {
+        media.unwrap_or_default().to_owned()
+    };
+    if is_group && !preview.is_empty() && kind != "service" {
+        let sender = if row.last_outgoing {
+            "Você"
+        } else {
+            row.details
+                .last_sender
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+        };
+        if !sender.is_empty() {
+            return format!("{sender}: {preview}");
+        }
+    }
+    preview
+}
+
 fn dialog_date(unix: i64) -> String {
     let Some(date) = chrono::DateTime::from_timestamp(unix, 0) else {
         return String::new();
@@ -2873,19 +2944,42 @@ impl CacheChat {
                             );
                         }
                     }
-                    let unread_width = if row.unread > 0 { 35.0 } else { 10.0 };
-                    let preview = row.last_text.lines().next().unwrap_or_default();
-                    let preview = if preview.is_empty() && row.details.last_has_image {
-                        "Foto"
+                    let preview = dialog_preview(row);
+                    let mentions = row.details.unread_mentions > 0;
+                    let unread_badge_width = if mentions && row.unread > 0 {
+                        let label = if row.unread > 99 {
+                            "99+".to_owned()
+                        } else {
+                            row.unread.to_string()
+                        };
+                        (p.layout_no_wrap(
+                            label,
+                            appearance::themed_font(ui.ctx(), appearance::STYLE_BADGE),
+                            Color32::WHITE,
+                        )
+                        .size()
+                        .x
+                            + 13.0)
+                            .max(19.0)
                     } else {
-                        preview
+                        0.0
+                    };
+                    let unread_width = if mentions {
+                        10.0
+                            + unread_badge_width
+                            + if row.unread > 0 { 5.0 } else { 0.0 }
+                            + 18.0
+                    } else if row.unread > 0 {
+                        35.0
+                    } else {
+                        10.0
                     };
                     list_line(
                         ui,
                             rect.left_top()
                                 + vec2(metrics.dialog_name_left, metrics.dialog_preview_top),
                         rect.right() - left.x - unread_width,
-                        preview,
+                        &preview,
                         appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_PREVIEW),
                             if active {
                                 colors.text_out
@@ -2893,6 +2987,27 @@ impl CacheChat {
                                 colors.muted
                             },
                     );
+                    if mentions {
+                        let badge_right = rect.right() - metrics.dialog_right_padding;
+                        let mention_right = badge_right
+                            - unread_badge_width
+                            - if row.unread > 0 { 5.0 } else { 0.0 };
+                        let mention = Rect::from_center_size(
+                            pos2(
+                                mention_right - 9.0,
+                                rect.top() + metrics.dialog_badge_top,
+                            ),
+                            vec2(18.0, 19.0),
+                        );
+                        p.rect_filled(mention, 9, colors.badge);
+                        p.text(
+                            mention.center(),
+                            Align2::CENTER_CENTER,
+                            "@",
+                            appearance::themed_font(ui.ctx(), appearance::STYLE_BADGE),
+                            Color32::WHITE,
+                        );
+                    }
                     if row.unread > 0 {
                         crate::widgets::badge(
                             ui.painter(),

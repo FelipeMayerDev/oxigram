@@ -87,6 +87,14 @@ pub struct Palette {
     #[serde(deserialize_with = "color")]
     pub mono_out: Color32,
     #[serde(deserialize_with = "color")]
+    pub code_in_bg: Color32,
+    #[serde(deserialize_with = "color")]
+    pub code_out_bg: Color32,
+    #[serde(deserialize_with = "color")]
+    pub spoiler_in_bg: Color32,
+    #[serde(deserialize_with = "color")]
+    pub spoiler_out_bg: Color32,
+    #[serde(deserialize_with = "color")]
     pub service_bg: Color32,
     #[serde(deserialize_with = "color")]
     pub badge: Color32,
@@ -291,6 +299,10 @@ pub const DEFAULT_THEME: Theme = Theme {
         link_out: Color32::from_rgb(0x83, 0xCA, 0xFF),
         mono_in: Color32::from_rgb(0x5A, 0x8C, 0xB7),
         mono_out: Color32::from_rgb(0xAE, 0xD1, 0xF3),
+        code_in_bg: Color32::from_rgba_unmultiplied_const(0x0E, 0x16, 0x21, 0x90),
+        code_out_bg: Color32::from_rgba_unmultiplied_const(0x14, 0x2B, 0x42, 0x90),
+        spoiler_in_bg: Color32::from_rgb(0x36, 0x4B, 0x61),
+        spoiler_out_bg: Color32::from_rgb(0x49, 0x76, 0xA2),
         service_bg: Color32::from_rgba_premultiplied(0x1B, 0x28, 0x36, 0xD5),
         badge: Color32::from_rgb(0x40, 0x82, 0xBC),
         badge_muted: Color32::from_rgb(0x3E, 0x54, 0x6A),

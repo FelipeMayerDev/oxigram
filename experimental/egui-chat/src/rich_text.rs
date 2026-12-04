@@ -72,16 +72,8 @@ fn build_message_job_with_fonts(
     let fg = if outgoing { colors.text_out } else { colors.text };
     let link_fg = if outgoing { colors.link_out } else { colors.link_in };
     let mono_fg = if outgoing { colors.mono_out } else { colors.mono_in };
-    let code_bg = if outgoing {
-        Color32::from_rgba_unmultiplied(0x14, 0x2B, 0x42, 0x90)
-    } else {
-        Color32::from_rgba_unmultiplied(0x0E, 0x16, 0x21, 0x90)
-    };
-    let spoiler_bg = if outgoing {
-        Color32::from_rgb(0x49, 0x76, 0xA2)
-    } else {
-        Color32::from_rgb(0x36, 0x4B, 0x61)
-    };
+    let code_bg = if outgoing { colors.code_out_bg } else { colors.code_in_bg };
+    let spoiler_bg = if outgoing { colors.spoiler_out_bg } else { colors.spoiler_in_bg };
 
     let mut job = LayoutJob::default();
     job.wrap.max_width = max_width.max(16.0);

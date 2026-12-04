@@ -142,6 +142,7 @@ fn pick(index: usize) {
                     last_outgoing: false,
                     last_id: 0,
                     unread: 0,
+                    details: Default::default(),
                     pinned: false,
                     archived: false,
                     photo_id,

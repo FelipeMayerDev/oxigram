@@ -17,7 +17,7 @@ use crate::{App, format, run, tg, with_app};
 #[derive(Default)]
 pub struct Replies {
     /// Message ID → (who, line); a deleted message gets an empty "who".
-    known: HashMap<i32, (String, String)>,
+    known: HashMap<i32, (String, String, i64)>,
     /// Asked for already (or in flight).
     asked: RefCell<HashSet<i32>>,
     /// Waiting for the next batch.
@@ -46,7 +46,8 @@ fn who(app: &App, row: &MessageRow) -> String {
 
 /// One line of `row`: its text, or what it contains ("Фото", "Файл"…).
 fn line(row: &MessageRow) -> String {
-    let text = row.text.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+    let masked = oxigram_core::store::chats::mask_spoilers(&row.text, &row.entities);
+    let text = masked.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
     if !text.is_empty() {
         return text.to_owned();
     }
@@ -58,13 +59,15 @@ fn line(row: &MessageRow) -> String {
 
 /// The quote of a reply: (who, line), or `None` for a message that answers
 /// nothing. A quote still loading reads "…" and is fetched soon.
-pub fn quote(app: &App, row: &MessageRow) -> Option<(String, String)> {
+/// Who wrote the answered message, a line of it, and the id its colour
+/// comes from (Telegram colours the quote by the answered sender).
+pub fn quote(app: &App, row: &MessageRow) -> Option<(String, String, i64)> {
     let target = row.reply_to_id?;
     if let Some(answered) = app.messages.iter().find(|m| m.id == target) {
-        return Some((who(app, answered), line(answered)));
+        return Some((who(app, answered), line(answered), color_id(app, answered)));
     }
-    if let Some((who, line)) = app.replies.known.get(&target) {
-        return Some((who.clone(), line.clone()));
+    if let Some(known) = app.replies.known.get(&target) {
+        return Some(known.clone());
     }
     if app.replies.asked.borrow_mut().insert(target) {
         let first = {
@@ -77,7 +80,11 @@ pub fn quote(app: &App, row: &MessageRow) -> Option<(String, String)> {
             slint::Timer::single_shot(Duration::ZERO, fetch);
         }
     }
-    Some((String::new(), "…".to_owned()))
+    Some((String::new(), "…".to_owned(), 0))
+}
+
+fn color_id(app: &App, row: &MessageRow) -> i64 {
+    if row.outgoing { app.me_id } else { row.sender_id.or(app.chat).unwrap_or_default() }
 }
 
 /// Fetches the answered messages that are not loaded, then redraws the
@@ -101,8 +108,8 @@ fn fetch() {
             let mut done = HashSet::new();
             for (id, row) in found {
                 let quote = match row {
-                    Some(row) => (who(app, &row), line(&row)),
-                    None => (String::new(), tr!("Message deleted")),
+                    Some(row) => (who(app, &row), line(&row), color_id(app, &row)),
+                    None => (String::new(), tr!("Message deleted"), 0),
                 };
                 app.replies.known.insert(id, quote);
                 done.insert(id);

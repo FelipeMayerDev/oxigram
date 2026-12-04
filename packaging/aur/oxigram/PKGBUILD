@@ -8,7 +8,7 @@ url="https://github.com/Timon2306/oxigram"
 license=('MIT')
 depends=('gtk3' 'libayatana-appindicator' 'alsa-lib' 'libxkbcommon' 'fontconfig' 'dbus'
          'gstreamer' 'gst-plugins-base-libs' 'hicolor-icon-theme')
-makedepends=('cargo' 'pkgconf' 'xdotool' 'wayland')
+makedepends=('cargo' 'cmake' 'pkgconf' 'xdotool' 'wayland')
 optdepends=('gst-plugins-good: more video formats'
             'gst-libav: H.264 and other common codecs for video')
 conflicts=('oxigram-bin')

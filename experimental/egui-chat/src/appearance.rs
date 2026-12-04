@@ -1,0 +1,467 @@
+use eframe::egui::{
+    self, Align2, Color32, ColorImage, Context, CornerRadius, FontFamily, FontId, Painter, Pos2,
+    Rect, Response, Shape, Stroke, TextStyle, TextureHandle, TextureOptions, Ui, pos2, vec2,
+};
+
+use crate::dev_style::{self, Theme};
+pub use crate::icons::Icon;
+
+pub const STRONG: &str = "Oxigram Semibold";
+pub const STYLE_SMALL: &str = "Oxigram Small";
+pub const STYLE_BODY: &str = "Oxigram Body";
+pub const STYLE_BODY_STRONG: &str = "Oxigram Body Semibold";
+pub const STYLE_BUTTON: &str = "Oxigram Button";
+pub const STYLE_MENU: &str = "Oxigram Menu";
+pub const STYLE_HEADING: &str = "Oxigram Heading";
+pub const STYLE_TITLE: &str = "Oxigram Title";
+pub const STYLE_DIALOG_NAME: &str = "Oxigram Dialog Name";
+pub const STYLE_DIALOG_PREVIEW: &str = "Oxigram Dialog Preview";
+pub const STYLE_DIALOG_DATE: &str = "Oxigram Dialog Date";
+pub const STYLE_MESSAGE: &str = "Oxigram Message";
+pub const STYLE_MESSAGE_STRONG: &str = "Oxigram Message Semibold";
+pub const STYLE_SENDER_NAME: &str = "Oxigram Sender Name";
+pub const STYLE_REPLY_NAME: &str = "Oxigram Reply Name";
+pub const STYLE_REPLY_TEXT: &str = "Oxigram Reply Text";
+pub const STYLE_CAPTION: &str = "Oxigram Caption";
+pub const STYLE_CAPTION_STRONG: &str = "Oxigram Caption Semibold";
+pub const STYLE_METADATA: &str = "Oxigram Metadata";
+pub const STYLE_BADGE: &str = "Oxigram Badge";
+pub const STYLE_TINY: &str = "Oxigram Tiny";
+pub const STYLE_MONOSPACE: &str = "Oxigram Monospace";
+
+pub fn configure(ctx: &Context, fonts: &mut egui::FontDefinitions) {
+    for (name, bytes) in [
+        (
+            "Oxigram Regular",
+            include_bytes!("../../../native/fonts/OpenSans-Regular.ttf").as_slice(),
+        ),
+        (
+            STRONG,
+            include_bytes!("../../../native/fonts/OpenSans-SemiBold.ttf").as_slice(),
+        ),
+    ] {
+        fonts
+            .font_data
+            .insert(name.to_owned(), egui::FontData::from_static(bytes).into());
+    }
+    fonts
+        .families
+        .entry(FontFamily::Proportional)
+        .or_default()
+        .insert(0, "Oxigram Regular".into());
+    let mut bold = fonts.families[&FontFamily::Proportional].clone();
+    bold.insert(0, STRONG.into());
+    fonts.families.insert(FontFamily::Name(STRONG.into()), bold);
+
+    apply_theme(ctx, dev_style::current(ctx));
+}
+
+pub fn apply_theme(ctx: &Context, theme: Theme) {
+    ctx.set_zoom_factor(theme.metrics.style_scale * theme.metrics.interface_scale as f32 / 150.0);
+    ctx.all_styles_mut(|style| {
+        let colors = theme.colors;
+        let typography = theme.typography;
+        style.interaction.tooltip_delay = theme.tooltip.delay_ms as f32 / 1000.0;
+        let mut visuals = egui::Visuals::dark();
+        visuals.window_fill = colors.window_bg;
+        visuals.panel_fill = colors.window_bg;
+        visuals.extreme_bg_color = colors.input_bg;
+        visuals.faint_bg_color = colors.hover_bg;
+        visuals.override_text_color = Some(colors.text);
+        visuals.window_corner_radius = CornerRadius::same(10);
+        visuals.menu_corner_radius = CornerRadius::same(10);
+        visuals.window_stroke = Stroke::new(1.0, colors.border);
+        visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, colors.border);
+        visuals.widgets.inactive.bg_fill = colors.input_bg;
+        visuals.widgets.inactive.weak_bg_fill = colors.input_bg;
+        visuals.widgets.inactive.bg_stroke = Stroke::NONE;
+        visuals.widgets.hovered.bg_fill = colors.hover_bg;
+        visuals.widgets.hovered.weak_bg_fill = colors.hover_bg;
+        visuals.widgets.hovered.bg_stroke = Stroke::NONE;
+        visuals.widgets.active.bg_fill = colors.bubble_out;
+        visuals.widgets.active.weak_bg_fill = colors.bubble_out;
+        visuals.widgets.active.bg_stroke = Stroke::NONE;
+        visuals.selection.bg_fill = colors.bubble_selected;
+        visuals.selection.stroke = Stroke::new(1.0, colors.accent);
+        style.visuals = visuals;
+
+        // Canonical tdesktop 7.3.2 typography sizes (fsize=13, boxFontSize=14).
+        style.text_styles.insert(TextStyle::Small, FontId::proportional(typography.small));
+        style.text_styles.insert(TextStyle::Body, FontId::proportional(typography.body));
+        style.text_styles.insert(TextStyle::Button, strong(typography.button));
+        style.text_styles.insert(TextStyle::Heading, strong(typography.heading));
+        style.text_styles.insert(TextStyle::Monospace, FontId::monospace(typography.monospace));
+
+        // Named styles let each chat surface use the matching theme.json token.
+        for (name, font) in [
+            (STYLE_SMALL, FontId::proportional(typography.small)),
+            (STYLE_BODY, FontId::proportional(typography.body)),
+            (STYLE_BODY_STRONG, strong(typography.body)),
+            (STYLE_BUTTON, strong(typography.button)),
+            (STYLE_MENU, FontId::proportional(typography.menu)),
+            (STYLE_HEADING, strong(typography.heading)),
+            (STYLE_TITLE, strong(typography.title)),
+            (STYLE_DIALOG_NAME, strong(typography.dialog_name)),
+            (STYLE_DIALOG_PREVIEW, FontId::proportional(typography.dialog_preview)),
+            (STYLE_DIALOG_DATE, FontId::proportional(typography.dialog_date)),
+            (STYLE_MESSAGE, FontId::proportional(typography.message)),
+            (STYLE_MESSAGE_STRONG, strong(typography.message)),
+            (STYLE_SENDER_NAME, strong(typography.sender_name)),
+            (STYLE_REPLY_NAME, strong(typography.reply)),
+            (STYLE_REPLY_TEXT, FontId::proportional(typography.reply)),
+            (STYLE_CAPTION, FontId::proportional(typography.caption)),
+            (STYLE_CAPTION_STRONG, strong(typography.caption)),
+            (STYLE_METADATA, FontId::proportional(typography.metadata)),
+            (STYLE_BADGE, strong(typography.badge)),
+            (STYLE_TINY, strong(typography.tiny)),
+            (STYLE_MONOSPACE, FontId::monospace(typography.monospace)),
+        ] {
+            style
+                .text_styles
+                .insert(TextStyle::Name(name.into()), font);
+        }
+
+        // Telegram thin overlay scrollbar (`defaultScrollArea`: width 10, round 2, delta 3).
+        let mut scroll = egui::style::ScrollStyle::floating();
+        scroll.bar_width = 5.0;
+        scroll.floating_width = 5.0;
+        scroll.floating_allocated_width = 0.0;
+        scroll.bar_inner_margin = 2.0;
+        scroll.bar_outer_margin = 2.0;
+        scroll.handle_min_length = 28.0;
+        scroll.foreground_color = false;
+        style.spacing.scroll = scroll;
+    });
+}
+
+pub fn on_hover_text(response: Response, text: impl Into<egui::WidgetText>) -> Response {
+    let text = text.into();
+    let ctx = &response.ctx;
+    let description = text.text();
+    if ctx.has_accesskit_node(response.id) {
+        ctx.accesskit_node_builder(response.id, |node| {
+            if node.description().is_none() {
+                node.set_description(description);
+            }
+            if node.role() != egui::Role::Label
+                && node.labelled_by().is_empty()
+                && node.label().is_none_or(str::is_empty)
+            {
+                node.set_label(description);
+            }
+        });
+    }
+
+    let style = dev_style::current(ctx).tooltip;
+    let frame = egui::Frame::popup(&ctx.global_style())
+        .fill(style.background)
+        .stroke(Stroke::new(1.0, style.border))
+        .corner_radius(CornerRadius::same(style.corner_radius));
+    let mut tooltip = egui::Tooltip::for_enabled(&response);
+    tooltip.popup = tooltip.popup.frame(frame);
+    tooltip.show(|ui| {
+        ui.set_max_width(ui.spacing().tooltip_width);
+        ui.add(egui::Label::new(text));
+    });
+    response
+}
+
+pub fn strong(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(STRONG.into()))
+}
+
+pub fn themed_font(ctx: &Context, name: &str) -> FontId {
+    TextStyle::Name(name.into()).resolve(&ctx.style_of(ctx.theme()))
+}
+
+pub fn pattern(ctx: &Context) -> TextureHandle {
+    let image = image::load_from_memory(include_bytes!("../assets/pattern.png"))
+        .expect("bundled Oxigram wallpaper")
+        .into_rgba8();
+    ctx.load_texture(
+        "Oxigram wallpaper",
+        ColorImage::from_rgba_unmultiplied([360, 360], image.as_raw()),
+        TextureOptions::LINEAR_REPEAT,
+    )
+}
+
+pub fn wallpaper(ui: &Ui, texture: &TextureHandle) {
+    let theme = dev_style::current(ui.ctx());
+    let area = ui.max_rect();
+    ui.painter().rect_filled(area, 0, theme.colors.history_bg);
+    if theme.metrics.wallpaper_pattern {
+        ui.painter().image(
+            texture.id(),
+            area,
+            Rect::from_min_max(
+                Pos2::ZERO,
+                pos2(area.width() / 180.0, area.height() / 180.0),
+            ),
+            Color32::from_white_alpha(26),
+        );
+    }
+}
+
+/// Canonical Telegram Desktop 7.3.2 Night theme peer name colors (`historyPeer{1..8}NameFg`).
+pub fn peer_name_color(id: i64) -> Color32 {
+    const COLORS: [u32; 7] = [
+        0xFB6169, // red
+        0xFAA357, // orange
+        0xB48BF2, // purple
+        0x85DE85, // green
+        0x62D4E3, // sea
+        0x65BDF3, // blue
+        0xFF5694, // pink
+    ];
+    let idx = peer_color_index(id);
+    rgb(COLORS[idx])
+}
+
+/// Canonical Telegram Desktop 7.3.2 Night theme 2-stop userpic gradients (`historyPeer*UserpicBg`/`Bg2`).
+pub fn peer_avatar_gradient(id: i64) -> (Color32, Color32) {
+    const PAIRS: [(u32, u32); 7] = [
+        (0xFF845E, 0xD45246), // red
+        (0xFEBB5B, 0xF68136), // orange
+        (0xB694F9, 0x6C61DF), // purple
+        (0x9AD164, 0x46BA43), // green
+        (0x5BCBE3, 0x359AD4), // sea
+        (0x5CAFFA, 0x408ACF), // blue
+        (0xFF8AAC, 0xD95574), // pink
+    ];
+    let (top, bottom) = PAIRS[peer_color_index(id)];
+    (rgb(top), rgb(bottom))
+}
+
+fn peer_color_index(id: i64) -> usize {
+    let raw = if id < -1_000_000_000_000 {
+        id.unsigned_abs() - 1_000_000_000_000
+    } else {
+        id.unsigned_abs()
+    };
+    (raw % 7) as usize
+}
+
+fn rgb(hex: u32) -> Color32 {
+    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
+}
+
+pub fn draw_initials_avatar(p: &Painter, center: Pos2, radius: f32, peer_id: i64, title: &str) {
+    let (top, bottom) = peer_avatar_gradient(peer_id);
+    draw_avatar_gradient(p, center, radius, top, bottom);
+    let initial: String = title
+        .split_whitespace()
+        .take(2)
+        .filter_map(|word| word.chars().next())
+        .flat_map(char::to_uppercase)
+        .collect();
+    if !initial.is_empty() {
+        p.text(
+            center,
+            Align2::CENTER_CENTER,
+            initial,
+            strong((radius * 0.72).clamp(10.0, 28.0)),
+            Color32::WHITE,
+        );
+    }
+}
+
+pub enum FolderAvatar {
+    Archived,
+    Saved,
+}
+
+pub fn draw_folder_avatar(p: &Painter, center: Pos2, folder: FolderAvatar) {
+    let style = dev_style::current(p.ctx()).sidebar_icons;
+    let radius = style.special_avatar_radius;
+    let scale = radius / 23.0;
+    let point = |x, y| center + vec2(x, y) * scale;
+
+    match folder {
+        FolderAvatar::Archived => {
+            p.circle_filled(center, radius, style.archive_avatar);
+            p.rect_filled(
+                Rect::from_center_size(point(0.0, 2.0), vec2(20.0, 16.0) * scale),
+                2.5 * scale,
+                style.glyph,
+            );
+            p.add(Shape::line(
+                vec![
+                    point(-9.3, -5.0),
+                    point(-6.6, -9.5),
+                    point(6.6, -9.5),
+                    point(9.3, -5.0),
+                ],
+                Stroke::new(1.5 * scale, style.glyph),
+            ));
+            p.rect_filled(
+                Rect::from_center_size(point(0.0, -1.0), vec2(3.7, 4.6) * scale),
+                0,
+                style.archive_avatar,
+            );
+            p.add(Shape::convex_polygon(
+                vec![point(-4.6, 0.6), point(4.6, 0.6), point(0.0, 6.0)],
+                style.archive_avatar,
+                Stroke::NONE,
+            ));
+        }
+        FolderAvatar::Saved => {
+            draw_avatar_gradient(
+                p,
+                center,
+                radius,
+                style.saved_avatar_top,
+                style.saved_avatar_bottom,
+            );
+            p.add(Shape::closed_line(
+                vec![
+                    point(-6.7, -8.2),
+                    point(6.7, -8.2),
+                    point(6.7, 8.2),
+                    point(0.0, 4.8),
+                    point(-6.7, 8.2),
+                ],
+                Stroke::new(2.5 * scale, style.glyph),
+            ));
+        }
+    }
+}
+
+pub fn draw_avatar_gradient(
+    p: &Painter,
+    center: Pos2,
+    radius: f32,
+    top: Color32,
+    bottom: Color32,
+) {
+    const SEGMENTS: u32 = 40;
+    let feather = 0.5 / p.pixels_per_point();
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(center, top.lerp_to_gamma(bottom, 0.5));
+    for segment in 0..SEGMENTS {
+        let angle = std::f32::consts::TAU * segment as f32 / SEGMENTS as f32;
+        let direction = vec2(angle.cos(), angle.sin());
+        let color = top.lerp_to_gamma(bottom, (direction.y + 1.0) / 2.0);
+        mesh.colored_vertex(center + direction * (radius - feather), color);
+        mesh.colored_vertex(
+            center + direction * (radius + feather),
+            Color32::TRANSPARENT,
+        );
+    }
+    for segment in 0..SEGMENTS {
+        let inner = 1 + 2 * segment;
+        let next_inner = 1 + 2 * ((segment + 1) % SEGMENTS);
+        mesh.add_triangle(0, inner, next_inner);
+        mesh.add_triangle(inner, inner + 1, next_inner);
+        mesh.add_triangle(next_inner, inner + 1, next_inner + 1);
+    }
+    p.add(Shape::mesh(mesh));
+}
+
+pub fn draw_verified_badge(p: &Painter, center: Pos2, bg: Color32, check: Color32) {
+    p.circle_filled(center, 6.5, bg);
+    p.add(Shape::line(
+        vec![
+            center + vec2(-3.1, 0.2),
+            center + vec2(-0.8, 2.5),
+            center + vec2(3.4, -2.3),
+        ],
+        Stroke::new(1.5, check),
+    ));
+}
+
+pub fn draw_checkmarks(p: &Painter, right_center: Pos2, read: bool, color: Color32) {
+    let stroke = Stroke::new(1.35, color);
+    let draw_one = |dx: f32| {
+        p.add(Shape::line(
+            vec![
+                right_center + vec2(dx - 8.5, 0.4),
+                right_center + vec2(dx - 5.6, 3.2),
+                right_center + vec2(dx - 0.8, -3.2),
+            ],
+            stroke,
+        ));
+    };
+    draw_one(0.0);
+    if read {
+        p.add(Shape::line(
+            vec![
+                right_center + vec2(-4.5, 2.0),
+                right_center + vec2(-3.2, 3.2),
+                right_center + vec2(1.8, -3.2),
+            ],
+            stroke,
+        ));
+    }
+}
+
+/// Smooth curved Telegram-style bubble tail at bottom-left (`right == false`) or bottom-right.
+pub fn draw_bubble_tail(p: &Painter, rect: Rect, right: bool, color: Color32) {
+    let dir = if right { 1.0 } else { -1.0 };
+    let edge = if right { rect.right() } else { rect.left() };
+    let bottom = rect.bottom();
+    p.add(Shape::convex_polygon(
+        vec![
+            pos2(edge - dir * 8.0, bottom),
+            pos2(edge - dir * 1.0, bottom - 11.5),
+            pos2(edge + dir * 1.0, bottom - 6.0),
+            pos2(edge + dir * 3.5, bottom - 2.0),
+            pos2(edge + dir * 6.5, bottom),
+        ],
+        color,
+        Stroke::NONE,
+    ));
+}
+
+pub fn icon_button(
+    ui: &mut Ui,
+    rect: Rect,
+    id: &'static str,
+    icon: Icon,
+    color: Color32,
+    enabled: bool,
+) -> Response {
+    let theme = dev_style::current(ui.ctx());
+    crate::icons::button(
+        ui,
+        rect,
+        id,
+        icon,
+        color,
+        theme.colors.menu_icon_hover,
+        theme.colors.hover_bg,
+        None,
+        enabled,
+    )
+}
+
+pub fn icon_button_active(
+    ui: &mut Ui,
+    rect: Rect,
+    id: &'static str,
+    icon: Icon,
+    active: bool,
+) -> Response {
+    let theme = dev_style::current(ui.ctx());
+    let color = if active {
+        theme.colors.accent
+    } else {
+        theme.colors.menu_icon
+    };
+    let hover = if active {
+        theme.colors.accent
+    } else {
+        theme.colors.menu_icon_hover
+    };
+    let active_bg = active.then_some(theme.colors.input_bg);
+    crate::icons::button(
+        ui,
+        rect,
+        id,
+        icon,
+        color,
+        hover,
+        theme.colors.hover_bg,
+        active_bg,
+        true,
+    )
+}

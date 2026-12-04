@@ -43,6 +43,10 @@ mod update;
 #[cfg(test)]
 mod layout_shot;
 mod video;
+mod voice;
+mod gifs;
+mod picker;
+mod pinned;
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -67,8 +71,9 @@ slint::include_modules!();
 const APP_ID: &str = "app.oxigram.desktop";
 const HISTORY_PAGE: usize = 50;
 const TITLE_EVERY: Duration = Duration::from_secs(3);
-/// Messages closer than this (seconds) from one sender form one run.
-const RUN_GAP: i64 = 300;
+/// Messages closer than this (seconds) from one sender form one run
+/// (kAttachMessageToPreviousSecondsDelta in tdesktop).
+const RUN_GAP: i64 = 900;
 /// Decoded avatars kept in memory; the files stay in the disk cache.
 const AVATAR_CACHE: usize = 160;
 /// The largest avatar drawn (the list's 48 px circle), in logical pixels.
@@ -114,6 +119,7 @@ struct App {
     avatars: HashMap<i64, slint::Image>,
     avatar_order: VecDeque<i64>,
     avatar_pending: HashSet<i64>,
+    dialog_thumbs: pictures::DialogThumbs,
     chat: Option<i64>,
     /// The open chat's messages, oldest first, one per row of `message_model`.
     messages: Vec<MessageRow>,
@@ -129,6 +135,9 @@ struct App {
     /// Waits for the confirm dialog; gets the checkbox state when accepted.
     pending: Option<Box<dyn FnOnce(bool)>>,
     me_id: i64,
+    me_name: String,
+    pinned: pinned::Pinned,
+    gifs: gifs::Gifs,
     me_photo_id: Option<String>,
     settings: settings::Settings,
     /// The top chats are prefetched once per start.
@@ -154,6 +163,7 @@ struct App {
     dialogs_epoch: u64,
     /// Quotes of replies to messages that are not loaded.
     replies: replies::Replies,
+    revealed_spoilers: HashSet<i32>,
 }
 
 thread_local! {
@@ -224,11 +234,11 @@ fn main() {
         eprintln!("no per-user folders on this system");
         return;
     };
+    settings::set_dir(config.join(APP_ID));
     // One copy per profile: a second launch wakes the first and leaves.
     if matches!(single::claim(&config.join(APP_ID)), single::Role::Second) {
         return;
     }
-    settings::set_dir(config.join(APP_ID));
     drafts::load();
     let _ = TELEGRAM.set(Telegram::new(
         config.join(APP_ID),
@@ -268,6 +278,7 @@ fn main() {
             avatars: HashMap::new(),
             avatar_order: VecDeque::new(),
             avatar_pending: HashSet::new(),
+            dialog_thumbs: pictures::DialogThumbs::default(),
             chat: None,
             messages: Vec::new(),
             message_model,
@@ -279,6 +290,9 @@ fn main() {
             forward_ids: Vec::new(),
             pending: None,
             me_id: 0,
+            me_name: String::new(),
+            pinned: pinned::Pinned::default(),
+            gifs: gifs::Gifs::default(),
             me_photo_id: None,
             settings: settings::Settings::load(),
             prefetched: false,
@@ -291,6 +305,7 @@ fn main() {
             selected: Vec::new(),
             search: search::State::new(&ui),
             replies: replies::Replies::default(),
+            revealed_spoilers: HashSet::new(),
             dialogs_epoch: 0,
         })
     });
@@ -324,6 +339,8 @@ fn main() {
     wire_login(&ui);
     wire_main(&ui);
     menus::wire(&ui);
+    pinned::wire(&ui);
+    gifs::wire(&ui);
     settings::wire(&ui);
     update::wire(&ui);
     passcode::wire(&ui);
@@ -332,6 +349,8 @@ fn main() {
     messages::wire(&ui);
     search::wire(&ui);
     sending::wire(&ui);
+    voice::wire(&ui);
+    picker::wire(&ui);
     context_menu::wire(&ui);
     pictures::wire(&ui);
     files::wire(&ui);
@@ -455,11 +474,13 @@ pub(crate) fn relabel() {
 /// Forgets what the window shows of the account (on lock): chats, messages,
 /// pictures, drafts, open panels.
 fn forget_view() {
+    voice::cancel();
+    picker::reset();
     pictures::close_viewer();
     drafts::forget_all();
     with_app(|app| {
         app.chat = None;
-        app.generation += 1;
+        app.reset_history_generation();
         app.dialogs.clear();
         app.shown.clear();
         app.dialog_model.set_vec(Vec::new());
@@ -469,7 +490,9 @@ fn forget_view() {
         app.avatars.clear();
         app.avatar_order.clear();
         app.avatar_pending.clear();
+        app.dialog_thumbs = pictures::DialogThumbs::default();
         app.replies.clear();
+        app.revealed_spoilers.clear();
         app.selected.clear();
         app.compose = messages::Compose::None;
         app.dialogs_done = false;
@@ -619,6 +642,20 @@ fn wire_main(ui: &AppWindow) {
             app.refresh_dialogs();
         });
     });
+    ui.on_jump_mention(jump_mention);
+    ui.on_bottom_reached(|| {
+        let peer = with_app(|app| {
+            let peer = app.chat?;
+            let ui = app.ui.upgrade()?;
+            (!ui.get_detached() && ui.get_chat_unread() > 0).then_some(peer)
+        }).flatten();
+        if let Some(peer) = peer {
+            mark_read(peer);
+        }
+    });
+    ui.on_want_message_avatar(|id| {
+        slint::Timer::single_shot(Duration::ZERO, move || request_message_avatar(id));
+    });
     ui.on_want_avatar(|index| {
         let peer = with_app(|app| app.shown.get(index as usize).copied()).flatten();
         if let Some(peer) = peer {
@@ -629,10 +666,12 @@ fn wire_main(ui: &AppWindow) {
     ui.on_load_older(load_older);
     // Esc with nothing else open: hide the chat, as Telegram Desktop does.
     ui.on_close_chat(|| {
+        voice::cancel();
+        picker::reset();
         pictures::close_viewer();
         with_app(|app| {
             app.chat = None;
-            app.generation += 1;
+            app.reset_history_generation();
             app.compose = messages::Compose::None;
             app.thumbs.clear();
             app.selected.clear();
@@ -684,6 +723,7 @@ fn load_dialogs() {
                         app.dialogs_done = page.done;
                         // Fresh rows replace their cached copies; cached chats
                         // further down stay until their page arrives.
+                        let previous = app.read_outbox();
                         let fresh: HashSet<i64> = page.dialogs.iter().map(|d| d.id).collect();
                         app.dialogs.retain(|d| !fresh.contains(&d.id));
                         let mut rows = page.dialogs;
@@ -691,6 +731,9 @@ fn load_dialogs() {
                         app.dialogs = rows;
                         app.sort_dialogs();
                         app.refresh_dialogs();
+                        if app.read_outbox() != previous {
+                            app.refresh_outbox_ticks();
+                        }
                     }
                     Err(err) => app.chat_error(&err),
                 }
@@ -747,6 +790,7 @@ fn more_dialogs() {
             app.dialogs_loading = false;
             let Ok(page) = page else { return };
             app.dialogs_done = page.done;
+            let previous = app.read_outbox();
             for row in page.dialogs {
                 match app.dialogs.iter_mut().find(|d| d.id == row.id) {
                     Some(existing) => *existing = row,
@@ -755,6 +799,9 @@ fn more_dialogs() {
             }
             app.sort_dialogs();
             app.refresh_dialogs();
+            if app.read_outbox() != previous {
+                app.refresh_outbox_ticks();
+            }
         });
         // The whole list (archive included) is small: keep paging in the
         // background so counts and search see every chat, not only the first page.
@@ -768,19 +815,35 @@ fn more_dialogs() {
 /// Fetches a chat photo (from the disk cache when it is there) and shrinks it
 /// to the size it is drawn at.
 fn request_avatar(peer: i64) {
-    let Some(Some((photo_id, px))) = with_app(|app| {
-        // "Фото на аватарках" off: nothing is fetched at all.
+    let wanted = with_app(|app| {
+        app.dialog(peer).filter(|d| d.kind != "saved")?.photo_id.clone()
+    });
+    if let Some(Some(photo_id)) = wanted {
+        fetch_avatar(peer, photo_id);
+    }
+}
+
+/// The photo beside a message.
+fn request_message_avatar(id: i32) {
+    let wanted = with_app(|app| {
+        let message = app.messages.iter().find(|m| m.id == id)?;
+        let peer = app.avatar_peer(message);
+        Some((peer, app.avatar_photo(message, peer)?.to_owned()))
+    });
+    if let Some(Some((peer, photo_id))) = wanted {
+        fetch_avatar(peer, photo_id);
+    }
+}
+
+/// Downloads and caches the round picture of `peer`'s photo `photo_id`.
+fn fetch_avatar(peer: i64, photo_id: String) {
+    let Some(Some((px, epoch))) = with_app(|app| {
         if !app.settings.avatars || app.avatars.contains_key(&peer) || app.avatar_pending.contains(&peer) {
             return None;
         }
-        let dialog = app.dialog(peer)?;
-        if dialog.kind == "saved" {
-            return None;
-        }
-        let photo_id = dialog.photo_id.clone()?;
         app.avatar_pending.insert(peer);
         let scale = app.ui.upgrade().map_or(1.0, |ui| ui.window().scale_factor());
-        Some((photo_id, (AVATAR_PX * scale).ceil() as u32))
+        Some(((AVATAR_PX * scale).ceil() as u32, app.dialogs_epoch))
     }) else {
         return;
     };
@@ -798,13 +861,12 @@ fn request_avatar(peer: i64) {
         },
         move |pixels| {
             with_app(|app| {
-                // A failure stays "pending", so the photo is not retried in a loop.
-                let Some(pixels) = pixels else { return };
-                app.avatar_pending.remove(&peer);
-                // Switched off while it was downloading.
-                if !app.settings.avatars {
+                if app.dialogs_epoch != epoch || !app.settings.avatars {
                     return;
                 }
+                // Failed photos stay pending until the avatar cache is reset.
+                let Some(pixels) = pixels else { return };
+                app.avatar_pending.remove(&peer);
                 let buffer = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
                     pixels.as_raw(),
                     pixels.width(),
@@ -858,14 +920,18 @@ fn comments_text(comments: i32) -> String {
     oxigram_core::trn!("{n} comment", "{n} comments", comments)
 }
 
-fn open_chat_at(peer: i64, target: Option<i32>) {    pictures::close_viewer();
+fn open_chat_at(peer: i64, target: Option<i32>) {
+    voice::cancel();
+    picker::reset();
+    pictures::close_viewer();
     let Some(generation) = with_app(|app| {
         app.chat = Some(peer);
-        app.generation += 1;
+        app.reset_history_generation();
         app.messages.clear();
         app.message_model.clear();
         app.thumbs.clear();
         app.replies.clear();
+        app.revealed_spoilers.clear();
         app.selected.clear();
         if let Some(ui) = app.ui.upgrade() {
             ui.set_select_mode(false);
@@ -890,6 +956,7 @@ fn open_chat_at(peer: i64, target: Option<i32>) {    pictures::close_viewer();
             ui.set_chat_error(SharedString::new());
             app.show_chat_rights(&ui);
             ui.set_chat_open(true);
+            ui.set_mention_loading(false);
             ui.set_history_loading(true);
             // Its draft, if the chat has one.
             ui.invoke_set_composer(drafts::get(peer).into());
@@ -910,6 +977,7 @@ fn open_chat_at(peer: i64, target: Option<i32>) {    pictures::close_viewer();
         return;
     };
     reactions::load_allowed(peer, generation);
+    pinned::load(peer);
     profile::chat_changed();
     tg().ui.set_active_chat(Some(peer));
     request_avatar(peer);
@@ -976,6 +1044,43 @@ fn open_chat_at(peer: i64, target: Option<i32>) {    pictures::close_viewer();
     if unread {
         mark_read(peer);
     }
+}
+
+fn jump_mention() {
+    let Some(Some((peer, generation))) = with_app(|app| {
+        let peer = app.chat?;
+        let ui = app.ui.upgrade()?;
+        if ui.get_mention_loading() || ui.get_chat_mentions() <= 0 {
+            return None;
+        }
+        ui.set_mention_loading(true);
+        Some((peer, app.generation))
+    }) else {
+        return;
+    };
+    run(async move { chats::next_mention(tg(), peer).await }, move |result| {
+        let current = with_app(|app| {
+            let current = app.generation == generation;
+            if current && let Some(ui) = app.ui.upgrade() {
+                ui.set_mention_loading(false);
+            }
+            if let Ok(target) = &result
+                && let Some(dialog) = app.dialogs.iter_mut().find(|dialog| dialog.id == peer)
+            {
+                let count = &mut dialog.details.unread_mentions;
+                *count = if target.is_some() { count.saturating_sub(1).max(0) } else { 0 };
+                app.refresh_dialogs();
+            }
+            current
+        }).unwrap_or(false);
+        if current {
+            match result {
+                Ok(Some(id)) => search::goto_message(peer, id, generation),
+                Ok(None) => {}
+                Err(err) => menus::toast(format::error(&err)),
+            }
+        }
+    });
 }
 
 fn mark_read(peer: i64) {
@@ -1050,8 +1155,10 @@ impl App {
         if let Some(line) = self.typing_line(dialog) {
             ui.set_chat_subtitle(line.into());
             ui.set_chat_subtitle_accent(true);
+            ui.set_chat_typing(true);
             return;
         }
+        ui.set_chat_typing(false);
         let (text, accent) = match dialog.kind.as_str() {
             "user" if dialog.bot => (tr!("bot"), false),
             "user" => (
@@ -1134,6 +1241,16 @@ impl App {
             }
         }
         self.search.avatar(peer, &photo);
+        for (index, message) in self.messages.iter().enumerate() {
+            if self.avatar_peer(message) == peer && self.album(index).start == index
+                && let Some(mut item) = self.message_model.row_data(index)
+            {
+                item.avatar = photo.clone();
+                item.has_avatar = true;
+                item.wants_avatar = false;
+                self.message_model.set_row_data(index, item);
+            }
+        }
         if self.chat == Some(peer)
             && let Some(ui) = self.ui.upgrade()
         {
@@ -1179,6 +1296,31 @@ impl App {
         let typing = self.typing_line(d);
         // An unsent draft shows in every chat but the open one.
         let draft = if self.chat == Some(d.id) || typing.is_some() { None } else { drafts::preview(d.id) };
+        let show_preview = typing.is_none() && draft.is_none();
+        let preview_prefix = if show_preview && d.kind == "group" {
+            if d.last_outgoing {
+                tr!("You: ")
+            } else if !d.details.last_sender.is_empty() && d.details.last_kind != "service" {
+                format!("{}: ", d.details.last_sender.split_whitespace().next().unwrap_or_default())
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+        let preview = format::preview_text(&d.last_text);
+        let media_only = preview != d.last_text.lines().next().unwrap_or_default();
+        let preview_type = if show_preview && !media_only {
+            match d.details.last_kind.as_str() {
+                "photo" | "sticker" | "video" | "gif" => format::kind_label(&d.details.last_kind)
+                    .map(|label| format!("{label} · ")).unwrap_or_default(),
+                _ => String::new(),
+            }
+        } else {
+            String::new()
+        };
+        let wants_thumb = show_preview && self.settings.autoload_images && d.details.last_has_image && d.last_id > 0;
+        let (thumb, has_thumb) = self.dialog_thumbs.image(d.id, d.last_id);
         DialogItem {
             initial: format::initial(&title).into(),
             title: title.into(),
@@ -1188,11 +1330,18 @@ impl App {
             preview: typing
                 .clone()
                 .or_else(|| draft.clone())
-                .unwrap_or_else(|| format::preview_text(&d.last_text))
+                .unwrap_or_else(|| preview.clone())
                 .into(),
             typing: typing.is_some(),
             draft: draft.is_some(),
-            you: typing.is_none() && draft.is_none() && d.last_outgoing && d.kind != "saved" && d.kind != "user",
+            preview_prefix: preview_prefix.into(),
+            preview_type: preview_type.into(),
+            verified: d.details.verified,
+            mention: d.details.unread_mentions > 0,
+            thumbnail: thumb,
+            has_thumbnail: wants_thumb && has_thumb,
+            wants_thumbnail: wants_thumb && !has_thumb,
+            last_id: d.last_id,
             time: format::list_date(d.last_date).into(),
             unread: d.unread,
             muted: d.muted,
@@ -1203,6 +1352,9 @@ impl App {
             active: self.chat == Some(d.id),
             kind: d.kind.clone().into(),
             archived: d.archived,
+            // "Photo", "Sticker"…: Telegram draws them in the accent colour.
+            media: show_preview && media_only,
+            bot: d.bot,
         }
     }
 
@@ -1219,6 +1371,9 @@ impl App {
         ui.set_chat_join(join.as_str().into());
         ui.set_chat_can_post(join.is_empty() && dialog.is_none_or(|d| d.can_post));
         ui.set_chat_muted(dialog.is_some_and(|d| d.muted));
+        ui.set_chat_bot(dialog.is_some_and(|d| d.bot));
+        ui.set_chat_unread(dialog.map_or(0, |d| d.unread));
+        ui.set_chat_mentions(dialog.map_or(0, |d| d.details.unread_mentions));
     }
 
     fn refresh_dialogs(&mut self) {
@@ -1247,8 +1402,11 @@ impl App {
             ui.set_show_archive(self.show_archive);
             folders::refresh_tabs(&ui, &self.dialogs);
             ui.set_archived_count(archived as i32);
-            let n = archived as i64;
-            ui.set_archived_label(trn!("{n} chat", "{n} chats", n).into());
+            let unread = self.dialogs.iter().filter(|d| d.archived && d.unread > 0).count();
+            let label = self.dialogs.iter().filter(|d| d.archived).max_by_key(|d| d.last_date)
+                .map(|dialog| format::dialog_title(dialog));
+            ui.set_archived_label(label.unwrap_or_default().into());
+            ui.set_archived_unread(unread as i32);
         }
     }
 
@@ -1259,6 +1417,27 @@ impl App {
             .unwrap_or(0)
     }
 
+    fn refresh_outbox_ticks(&self) {
+        let read = self.read_outbox();
+        if self.chat_kind() == "saved" || self.chat_kind() == "channel" {
+            return;
+        }
+        for (index, message) in self.messages.iter().enumerate() {
+            if !message.outgoing || message.kind == "service" {
+                continue;
+            }
+            if let Some(mut item) = self.message_model.row_data(index)
+                && !item.hidden
+            {
+                let ticks = if message.id <= read { 2 } else { 1 };
+                if item.ticks != ticks {
+                    item.ticks = ticks;
+                    self.message_model.set_row_data(index, item);
+                }
+            }
+        }
+    }
+
     fn chat_kind(&self) -> &str {
         self.chat
             .and_then(|peer| self.dialog(peer))
@@ -1266,17 +1445,39 @@ impl App {
             .unwrap_or("")
     }
 
-    /// Whether `b` continues the bubble run of `a` (same side, same day, and
-    /// in groups the same sender within a few minutes).
+    /// Whose avatar goes beside a message, including anonymous group posts.
+    fn avatar_peer(&self, message: &MessageRow) -> i64 {
+        if message.outgoing {
+            self.me_id
+        } else {
+            message.sender_id.unwrap_or(message.peer_id)
+        }
+    }
+
+    fn avatar_photo<'a>(&'a self, message: &'a MessageRow, peer: i64) -> Option<&'a str> {
+        if peer == self.me_id {
+            self.me_photo_id.as_deref().or(message.sender_photo.as_deref())
+        } else {
+            message.sender_photo.as_deref().or_else(|| self.dialog(peer)?.photo_id.as_deref())
+        }
+    }
+
+    /// Drawn as own: Telegram shows everything in Saved Messages as outgoing.
+    fn is_out(&self, m: &MessageRow) -> bool {
+        m.outgoing || (m.kind != "service" && self.chat_kind() == "saved")
+    }
+
+    /// Element::isBubbleAttachedToPrevious: same side, same day, same sender
+    /// in groups, and at most RUN_GAP apart.
     fn continues(&self, a: &MessageRow, b: &MessageRow) -> bool {
-        if a.kind == "service" || b.kind == "service" || a.outgoing != b.outgoing {
+        if a.kind == "service" || b.kind == "service" || self.is_out(a) != self.is_out(b) {
             return false;
         }
-        if !format::same_day(a.date, b.date) {
+        if !format::same_day(a.date, b.date) || b.date - a.date > RUN_GAP {
             return false;
         }
         if self.chat_kind() == "group" && !b.outgoing {
-            return a.sender_id == b.sender_id && b.date - a.date <= RUN_GAP;
+            return a.sender_id == b.sender_id;
         }
         true
     }
@@ -1302,18 +1503,31 @@ impl App {
         let service = m.kind == "service";
         let saved = self.chat_kind() == "saved";
         let group = self.chat_kind() == "group";
-        let ticks = if m.outgoing && !saved && !service && self.chat_kind() != "channel" {
+        let ticks = if saved && !service {
+            // Saved Messages are always read.
+            2
+        } else if m.outgoing && !service && self.chat_kind() != "channel" {
             if m.id <= self.read_outbox() { 2 } else { 1 }
         } else {
             0
         };
-        // The caption of an album may sit on any of its messages.
-        let text = parts
-            .iter()
-            .map(|p| p.text.as_str())
-            .filter(|t| !t.is_empty())
-            .collect::<Vec<_>>()
-            .join("\n");
+        // Each album caption keeps its formatting at its new UTF-16 offset.
+        let mut text = String::new();
+        let mut entities = Vec::new();
+        let mut offset = 0i32;
+        for part in parts.iter().filter(|part| !part.text.is_empty()) {
+            if !text.is_empty() {
+                text.push('\n');
+                offset += 1;
+            }
+            entities.extend(part.entities.iter().filter_map(|entity| {
+                let mut entity = entity.clone();
+                entity.offset = entity.offset.checked_add(offset)?;
+                Some(entity)
+            }));
+            text.push_str(&part.text);
+            offset += part.text.encode_utf16().count() as i32;
+        }
         // A label only for what is not drawn as a picture (files, voice…).
         let label = parts
             .iter()
@@ -1332,16 +1546,42 @@ impl App {
             oxigram_core::tr!("{} — open in Telegram", label)
         };
         let reaction_rows = self.reaction_rows(&parts);
-        // Links only for a single message's text (an album caption keeps plain text).
-        let rich = if parts.len() == 1 {
-            links::markdown(&m.text, &m.entities).and_then(|md| slint::StyledText::from_markdown(&md).ok())
-        } else {
-            None
-        };
+        let revealed = self.revealed_spoilers.contains(&m.id);
+        let markdown = links::message_markdown(&text, &entities, revealed);
+        let rich = markdown.as_deref().and_then(|markdown| slint::StyledText::from_markdown(markdown).ok());
+        if !revealed && entities.iter().any(|entity| entity.kind == "spoiler") {
+            text = oxigram_core::store::chats::mask_spoilers(&text, &entities).into_owned();
+        }
         let file_items: Vec<FileItem> = parts.iter().filter(|p| files::is_file(p)).map(|p| files::item(p)).collect();
         let track = audio::item(m);
         let has_reactions = parts.iter().any(|p| !p.reactions.is_empty());
         let quote = replies::quote(self, m);
+        let (web_image, web_image_state) = if pictures::has_web_picture(m) {
+            self.picture_state(m.id)
+        } else {
+            (slint::Image::default(), -1)
+        };
+        let avatar_peer = self.avatar_peer(m);
+        let avatar = self.avatars.get(&avatar_peer);
+        let avatar_name = if !m.sender_name.is_empty() {
+            m.sender_name.as_str()
+        } else if m.outgoing {
+            self.me_name.as_str()
+        } else {
+            self.dialog(avatar_peer).map(|dialog| dialog.title.as_str()).unwrap_or_default()
+        };
+        let replies = if group { m.comments } else { 0 };
+        let comments = if self.chat_kind() == "channel" { comments_text(m.comments) } else { String::new() };
+        let time = format::time(m.date);
+        let meta_pad = if track.kind > 0 || text.is_empty() || has_reactions || m.web.is_some() || !comments.is_empty() {
+            String::new()
+        } else {
+            meta_pad(&time, m.edited, ticks > 0, replies)
+        };
+        let rich_pad = markdown
+            .filter(|_| !meta_pad.is_empty())
+            .and_then(|markdown| slint::StyledText::from_markdown(&(markdown + &meta_pad)).ok())
+            .or_else(|| rich.clone());
         // Reactions go under the picture, with the time below them.
         let media_only = media.is_some() && text.is_empty() && label.is_empty() && file_items.is_empty() && !has_reactions;
         MessageItem {
@@ -1351,7 +1591,9 @@ impl App {
             media: label.into(),
             media_link: media_link.into(),
             buttons: buttons::rows(m),
-            comments_text: comments_text(m.comments).into(),
+            comments_text: comments.into(),
+            replies,
+            meta_pad: meta_pad.into(),
             track: track.kind,
             track_title: track.title.into(),
             track_total: track.total.into(),
@@ -1360,8 +1602,24 @@ impl App {
             // Links: drawn through StyledText; plain Text otherwise.
             rich: rich.clone().unwrap_or_default(),
             linked: rich.is_some(),
+            rich_pad: rich_pad.unwrap_or_default(),
             reply: quote.is_some(),
             reply_who: quote.as_ref().map(|q| q.0.clone()).unwrap_or_default().into(),
+            reply_color: format::name_color(quote.as_ref().map_or(0, |q| q.2)),
+            chat_kind: self.chat_kind().into(),
+            avatar: avatar.cloned().unwrap_or_default(),
+            has_avatar: avatar.is_some(),
+            avatar_initial: format::initial(avatar_name).into(),
+            avatar_color: format::avatar_color(avatar_peer),
+            wants_avatar: self.chat_kind() != "channel" && tail && self.settings.avatars && avatar.is_none()
+                && self.avatar_photo(m, avatar_peer).is_some(),
+            web_image,
+            web_image_state,
+            web_video: pictures::is_video_preview(m),
+            web_url: m.web.as_ref().map(|w| w.url.clone()).unwrap_or_default().into(),
+            web_site: m.web.as_ref().map(|w| w.site.clone()).unwrap_or_default().into(),
+            web_title: m.web.as_ref().map(|w| w.title.clone()).unwrap_or_default().into(),
+            web_text: m.web.as_ref().map(|w| w.description.clone()).unwrap_or_default().into(),
             reply_text: quote.map(|q| q.1).unwrap_or_default().into(),
             cells: media.as_ref().map(|l| self.media_cells(l)).unwrap_or_default(),
             media_w: media.as_ref().map_or(0.0, |l| l.w),
@@ -1373,21 +1631,30 @@ impl App {
             wide,
             reactions: reaction_rows,
             selected: self.selected.contains(&m.id),
-            time: format::time(m.date).into(),
-            outgoing: m.outgoing,
+            time: time.into(),
+            outgoing: self.is_out(m),
             ticks,
-            sender: if group && !m.outgoing && !joined && !service {
-                m.sender_name.clone().into()
+            sender: if group && !joined && !service {
+                avatar_name.into()
             } else {
                 SharedString::new()
             },
-            sender_color: format::name_color(m.sender_id.unwrap_or_default()),
+            sender_rank: if group && !joined && !service { m.sender_rank.as_str().into() } else { SharedString::new() },
+            sender_color: format::name_color(avatar_peer),
             service,
             day: if new_day { format::day(m.date).into() } else { SharedString::new() },
             edited: m.edited,
             joined,
             tail,
             can_edit: m.outgoing && m.kind == "text",
+        }
+    }
+
+    fn reset_history_generation(&mut self) {
+        self.generation += 1;
+        self.gifs = gifs::Gifs::default();
+        if let Some(ui) = self.ui.upgrade() {
+            ui.set_history_generation(self.generation as i32);
         }
     }
 
@@ -1507,17 +1774,30 @@ impl App {
                         self.show_subtitle(&ui, None);
                     }
                     let open = self.chat == Some(message.peer_id);
+                    let at_bottom = open && !self.search.detached
+                        && self.ui.upgrade().is_some_and(|ui| ui.get_stick_bottom());
                     match self.dialogs.iter_mut().find(|d| d.id == message.peer_id) {
                         Some(dialog) => {
                             dialog.last_text = format::message_preview(&message);
                             dialog.last_date = message.date;
                             dialog.last_outgoing = message.outgoing;
                             dialog.last_id = message.id;
-                            if !message.outgoing && !open {
+                            dialog.details.last_sender.clone_from(&message.sender_name);
+                            dialog.details.last_kind.clone_from(&message.kind);
+                            dialog.details.last_has_image = message.image_w > 0 && message.image_h > 0;
+                            dialog.details.unread_mentions += i32::from(message.unread_mention && !message.outgoing);
+                            if !message.outgoing && !at_bottom {
                                 dialog.unread += 1;
                             }
                         }
                         None => self.dialogs.push(DialogRow {
+                            details: oxigram_core::store::chats::DialogDetails {
+                                verified: peer.verified,
+                                unread_mentions: i32::from(message.unread_mention && !message.outgoing),
+                                last_sender: message.sender_name.clone(),
+                                last_kind: message.kind.clone(),
+                                last_has_image: message.image_w > 0 && message.image_h > 0,
+                            },
                             id: message.peer_id,
                             can_post: peer.kind != "channel",
                             kind: peer.kind,
@@ -1526,7 +1806,7 @@ impl App {
                             last_date: message.date,
                             last_outgoing: message.outgoing,
                             last_id: message.id,
-                            unread: i32::from(!message.outgoing && !open),
+                            unread: i32::from(!message.outgoing && !at_bottom),
                             pinned: false,
                             archived: false,
                             photo_id: peer.photo_id,
@@ -1538,7 +1818,7 @@ impl App {
                             presence: None,
                         }),
                     }
-                    if open && !message.outgoing {
+                    if at_bottom && !message.outgoing {
                         read_now = Some(message.peer_id);
                     }
                     self.add_message(message);
@@ -1566,12 +1846,7 @@ impl App {
                         dialog.read_outbox = dialog.read_outbox.max(max_id);
                     }
                     if self.chat == Some(peer_id) {
-                        for index in 0..self.messages.len() {
-                            let m = &self.messages[index];
-                            if m.outgoing && m.id <= max_id {
-                                self.refresh_row(index);
-                            }
-                        }
+                        self.refresh_outbox_ticks();
                     }
                 }
                 UiEvent::ReadInbox { peer_id, unread } => {
@@ -1603,6 +1878,7 @@ impl App {
                         self.show_subtitle(&ui, None);
                     }
                 }
+                UiEvent::Pinned { peer_id } if self.chat == Some(peer_id) => pinned::load(peer_id),
                 UiEvent::Upload { token, bytes } => sending::progress(&token, bytes),
                 UiEvent::Connection { online } => {
                     if let Some(ui) = self.ui.upgrade() {
@@ -1648,4 +1924,24 @@ mod latin_shortcut_tests {
         assert_eq!(latin_shortcut("v"), None);
         assert_eq!(latin_shortcut("б"), None);
     }
+}
+
+/// Room for the time at the end of wrapped text: a space (where the room may
+/// wrap to a line of its own) and no-break spaces closed by a word joiner, so
+/// they are not trailing blanks the line breaker would hang.
+// ponytail: widths are estimated per character (13px UI font, no-break space
+// ~3.4px); measure the Meta row if a font change makes the gap visibly off.
+fn meta_pad(time: &str, edited: bool, ticks: bool, replies: i32) -> String {
+    let mut chars = time.chars().count();
+    if edited {
+        chars += tr!("edited ").chars().count();
+    }
+    let mut px = 6.5 * chars as f32 + 12.0;
+    if ticks {
+        px += 20.0;
+    }
+    if replies > 0 {
+        px += 20.0 + 7.0 * replies.to_string().len() as f32;
+    }
+    format!(" {}\u{2060}", "\u{a0}".repeat((px / 3.4).ceil() as usize))
 }

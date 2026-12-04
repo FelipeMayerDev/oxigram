@@ -12,7 +12,7 @@ use oxigram_core::store::chats::{MessageRow, Reaction};
 use oxigram_core::{actions, chats, tr};
 use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
 
-use crate::{App, AppWindow, ReactionChip, ReactionRow, format, run, tg, with_app};
+use crate::{App, AppWindow, PickerItem, PickerRow, ReactionChip, ReactionRow, format, run, tg, with_app};
 
 const CUSTOM: &str = "custom:";
 const PAID: &str = "paid";
@@ -172,6 +172,7 @@ pub fn wire(window: &AppWindow) {
         let key = key.to_string();
         slint::Timer::single_shot(Duration::ZERO, move || react(message, &key));
     });
+    window.on_menu_expand_reactions(expand);
     window.on_menu_react(|emoji| {
         let target = with_app(|app| match app.menu_target.take() {
             Some(crate::context_menu::MenuTarget::Message(id)) => Some(id),
@@ -187,6 +188,44 @@ pub fn wire(window: &AppWindow) {
         let id = id.to_string();
         slint::Timer::single_shot(Duration::ZERO, move || request_emoji(id));
     });
+}
+
+fn expand() {
+    let Some((target, generation, allowed)) = with_app(|app| {
+        let target = app.menu_target;
+        let allowed = match &app.allowed { Allowed::Only(list) => Some(list.clone()), _ => None };
+        (target, app.generation, allowed)
+    }) else { return };
+    let Some(crate::context_menu::MenuTarget::Message(id)) = target else { return };
+    let Some(ui) = crate::ui() else { return };
+    if !ui.get_menu_reactions_expanded() { return; }
+    ui.set_menu_reaction_choices(Default::default());
+    if let Some(allowed) = allowed {
+        show_expanded(&ui, allowed);
+        return;
+    }
+    run(async { actions::standard_reactions(tg()).await }, move |result| {
+        with_app(|app| {
+            if app.generation != generation
+                || !matches!(app.menu_target, Some(crate::context_menu::MenuTarget::Message(target)) if target == id)
+            {
+                return;
+            }
+            let Some(ui) = app.ui.upgrade().filter(|ui| ui.get_menu_open() && ui.get_menu_reactions_expanded()) else { return };
+            show_expanded(&ui, result.unwrap_or_else(|_| app.quick()));
+        });
+    });
+}
+
+fn show_expanded(ui: &AppWindow, reactions: Vec<String>) {
+    let rows = reactions.chunks(7).map(|row| {
+        let items = row.iter().map(|emoji| PickerItem {
+            label: emoji.as_str().into(),
+            ..Default::default()
+        }).collect::<Vec<_>>();
+        PickerRow { items: ModelRc::new(VecModel::from(items)) }
+    }).collect::<Vec<_>>();
+    ui.set_menu_reaction_choices(ModelRc::new(VecModel::from(rows)));
 }
 
 /// Asks which reactions the open chat allows (for the menu's quick row).

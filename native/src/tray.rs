@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use oxigram_core::tr;
 use slint::ComponentHandle;
-use slint::winit_030::{WinitWindowAccessor, winit};
+use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
@@ -192,8 +192,16 @@ pub fn init(ui: &AppWindow) -> slint::Timer {
         // Hidden, not destroyed: the event loop keeps running for the tray.
         slint::CloseRequestResponse::HideWindow
     });
-    ui.window().on_winit_window_event(|_, event| {
+    ui.window().on_winit_window_event(|window, event| {
         match event {
+            winit::event::WindowEvent::RedrawRequested => {
+                settings::apply_saved_interface_scale(window);
+            }
+            winit::event::WindowEvent::ScaleFactorChanged { .. }
+                if settings::apply_saved_interface_scale(window) =>
+            {
+                return EventResult::PreventDefault;
+            }
             winit::event::WindowEvent::Focused(on) => {
                 notify::set_focused(*on);
                 if *on {
@@ -213,7 +221,7 @@ pub fn init(ui: &AppWindow) -> slint::Timer {
             | winit::event::WindowEvent::CursorMoved { .. } => crate::passcode::touch(),
             _ => {}
         }
-        slint::winit_030::EventResult::Propagate
+        EventResult::Propagate
     });
 
     let weak = ui.as_weak();

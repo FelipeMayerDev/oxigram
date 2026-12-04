@@ -121,7 +121,18 @@ pub fn describe(message: &Message) -> MediaInfo {
     }
     match media {
         // A link preview is still an ordinary text message.
-        None | Some(Media::WebPage(_)) => MediaInfo::plain("text"),
+        None => MediaInfo::plain("text"),
+        Some(Media::WebPage(page)) => {
+            let image = match &page.raw.webpage {
+                tl::enums::WebPage::Page(page) => page.photo.as_ref().and_then(photo_thumbnail)
+                    .or_else(|| match page.document.as_ref()? {
+                        tl::enums::Document::Document(document) => document_thumbnail(document),
+                        _ => None,
+                    }),
+                _ => None,
+            };
+            MediaInfo { image, ..MediaInfo::plain("text") }
+        }
         Some(Media::Photo(photo)) => MediaInfo {
             file_ext: photo.raw.ttl_seconds.is_none().then_some("jpg"),
             image: photo_image(&photo.raw),
@@ -210,10 +221,17 @@ pub async fn fetch(client: &Client, source: &ImageSource, path: &Path) -> Result
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    let partial = path.with_extension("part");
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT_PART: AtomicU64 = AtomicU64::new(0);
+    let part = NEXT_PART.fetch_add(1, Ordering::Relaxed);
+    let partial = path.with_extension(format!("{}.{part}.part", std::process::id()));
     // Sealed while a passcode is set (see vault::read_media).
-    std::fs::write(&partial, crate::vault::seal_media(bytes))?;
-    std::fs::rename(&partial, path)?;
+    let result = std::fs::write(&partial, crate::vault::seal_media(bytes))
+        .and_then(|()| std::fs::rename(&partial, path));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&partial);
+    }
+    result?;
     Ok(())
 }
 
@@ -222,7 +240,11 @@ fn photo_image(media: &tl::types::MessageMediaPhoto) -> Option<ImageSource> {
     if media.ttl_seconds.is_some() {
         return None;
     }
-    let Some(tl::enums::Photo::Photo(photo)) = &media.photo else {
+    media.photo.as_ref().and_then(photo_thumbnail)
+}
+
+fn photo_thumbnail(photo: &tl::enums::Photo) -> Option<ImageSource> {
+    let tl::enums::Photo::Photo(photo) = photo else {
         return None;
     };
     let (thumb_size, width, height) = pick_thumb(&photo.sizes)?;
@@ -286,8 +308,10 @@ fn document_info(media: &tl::types::MessageMediaDocument) -> MediaInfo {
         "sticker"
     } else if is_round {
         "round"
+    } else if mime == "image/gif" || is_animation && mime.starts_with("video/") {
+        "gif"
     } else if mime.starts_with("video/") {
-        if is_animation { "gif" } else { "video" }
+        "video"
     } else if is_voice {
         "voice"
     } else if mime.starts_with("audio/") {
@@ -319,23 +343,14 @@ fn document_info(media: &tl::types::MessageMediaDocument) -> MediaInfo {
         })
     } else {
         // Videos, animated stickers and files show their preview frame.
-        document
-            .thumbs
-            .as_deref()
-            .and_then(pick_thumb)
-            .map(|(thumb_size, width, height)| ImageSource {
-                location: location(thumb_size),
-                dc_id: Some(document.dc_id),
-                width,
-                height,
-                ext: "jpg",
-            })
+        document_thumbnail(document)
     };
 
     // Formats the WebView can play. Anything else stays a plain file row.
     let file_ext = match (kind, mime) {
         _ if media.ttl_seconds.is_some() => None,
         ("video" | "gif" | "round", "video/mp4") => Some("mp4"),
+        ("gif", "image/gif") => Some("gif"),
         ("video" | "gif", "video/webm") => Some("webm"),
         // Video stickers loop like GIFs; animated (Lottie) ones stay a frame.
         ("sticker", "video/webm") => Some("webm"),
@@ -360,6 +375,23 @@ fn document_info(media: &tl::types::MessageMediaDocument) -> MediaInfo {
         waveform,
         track,
     }
+}
+
+fn document_thumbnail(document: &tl::types::Document) -> Option<ImageSource> {
+    let (thumb_size, width, height) = pick_thumb(document.thumbs.as_deref()?)?;
+    Some(ImageSource {
+        location: tl::types::InputDocumentFileLocation {
+            id: document.id,
+            access_hash: document.access_hash,
+            file_reference: document.file_reference.clone(),
+            thumb_size,
+        }
+        .into(),
+        dc_id: Some(document.dc_id),
+        width,
+        height,
+        ext: "jpg",
+    })
 }
 
 /// Picks the largest thumbnail that still fits `MAX_THUMB_SIDE`, or the

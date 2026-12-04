@@ -1,0 +1,43 @@
+# Protótipo de conversa em egui + FastFrame
+
+Executável independente do cliente Slint. Usa 12.000 mensagens fictícias de alturas variadas e mídia local gerada com FFmpeg. GIF e vídeo são decodificados de verdade. No Linux, o vídeo reutiliza o player GStreamer do Oxigram.
+
+```sh
+cargo run --release --locked --manifest-path experimental/egui-chat/Cargo.toml
+```
+
+Use **Medir rolagem** ou acrescente `-- --benchmark` para percorrer 40.000 pontos do histórico em oito segundos. O relatório mostra o p95 do intervalo entre chamadas da UI e o p95 do tempo gasto no código da tela, excluindo os primeiros 500 ms. A medição da miniatura cobre decodificação local e conversão em pixels para o egui.
+
+É possível alternar o autoplay e acompanhar a escala ao mover a janela entre monitores. As mensagens reutilizam o mesmo conjunto de mídia. O protótipo mede a interface com esse conjunto controlado, sem carregar histórico de uma conta ou baixar arquivos.
+
+## Histórico local
+
+```sh
+cargo run --release --locked --manifest-path experimental/egui-chat/Cargo.toml -- --cache
+```
+
+Abre a lista de conversas e as mensagens que o Oxigram gravou no perfil local. O SQLite é aberto em modo de leitura, e a sessão do Telegram fica com o cliente principal. A tela inclui busca de chats, Arquivados e páginas de 80 mensagens. Miniaturas são lidas do cache de mídia em segundo plano. Use **Atualizar cache** para reler os dados gravados pelo cliente principal.
+
+Perfis protegidos por senha local continuam no cliente principal. Sincronização, envio e reprodução de mídia da conta ainda não fazem parte deste modo. Para um perfil com diretório personalizado, use o mesmo `OXIGRAM_HOME` do cliente principal.
+
+Quando uma conversa aceita mensagens, o modo de cache mostra o composer como prévia local: o campo e o seletor de anexo funcionam, mas o envio fica desativado. No modo conectado, o clipe oferece seleção de foto/vídeo ou arquivo e mostra o anexo escolhido antes do envio.
+
+## Sessão do Telegram
+
+```sh
+cargo run --release --locked --manifest-path experimental/egui-chat/Cargo.toml -- --live
+```
+
+Use um perfil já autenticado e feche o cliente Slint antes de clicar em **Conectar**. O núcleo aplica o mesmo bloqueio de sessão usado pelo cliente principal. Este modo usa histórico e atualizações do Telegram, envia texto ou um arquivo arrastado à janela (até 64 MB), e oferece respostas, edição de texto simples, reações, encaminhamento, exclusão com confirmação e arquivamento. No Linux, um vídeo ou GIF visível de até 20 MB pode tocar sem som.
+
+## Hot reload do tema
+
+```sh
+cargo run --release --locked --manifest-path experimental/egui-chat/Cargo.toml -- --live --dev
+```
+
+Com a janela aberta, salve as alterações em [theme.json](theme.json) para testar cores, tipografia, medidas da lista e do histórico, escala da interface, menu de fotos e ícones de Arquivados e Mensagens salvas. O mesmo parâmetro funciona com `--cache`. Use `OXIGRAM_EGUI_THEME` para carregar outro arquivo de tema. Um arquivo inválido mantém o último tema válido e registra o erro no terminal. Os valores base e a calibração estão documentados em [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md).
+
+Alterações na lógica Rust continuam exigindo recompilação.
+
+O shell alterna entre lista e conversa em janelas estreitas, duas colunas em janelas médias e Info opcional em janelas largas. Com espaço suficiente, o avatar do cabeçalho ou `Ctrl+]` abre/fecha Informações; em uma conversa conectada, `Ctrl+F` abre a busca. Os divisores redimensionáveis, o tamanho e a posição da janela e a preferência do painel Info são persistidos pelo eframe.

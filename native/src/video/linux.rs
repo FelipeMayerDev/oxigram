@@ -71,7 +71,9 @@ pub fn open(path: &Path, options: Options) -> Result<Box<dyn Player>, String> {
     gst::init().map_err(|e| format!("GStreamer init failed: {e}"))?;
 
     let missing = |name: &str| {
-        format!("GStreamer element \"{name}\" is missing (install gst-plugins-base / gst-plugins-good)")
+        format!(
+            "GStreamer element \"{name}\" is missing (install gst-plugins-base / gst-plugins-good)"
+        )
     };
     let make = |factory: &str| {
         gst::ElementFactory::make(factory)
@@ -125,7 +127,9 @@ pub fn open(path: &Path, options: Options) -> Result<Box<dyn Player>, String> {
     playbin.set_property("video-sink", &bin);
     playbin.set_property("mute", options.muted);
 
-    let bus = playbin.bus().ok_or_else(|| "pipeline has no bus".to_owned())?;
+    let bus = playbin
+        .bus()
+        .ok_or_else(|| "pipeline has no bus".to_owned())?;
     let want = if options.autoplay {
         gst::State::Playing
     } else {
@@ -284,7 +288,10 @@ impl Player for GstPlayer {
 
 impl Drop for GstPlayer {
     fn drop(&mut self) {
-        let _ = self.pipeline.set_state(gst::State::Null);
+        // Stopping a decoder can wait for its streaming threads.
+        self.pipeline.call_async(|pipeline| {
+            let _ = pipeline.set_state(gst::State::Null);
+        });
     }
 }
 

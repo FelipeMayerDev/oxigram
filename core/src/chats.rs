@@ -38,6 +38,7 @@ pub struct PeerSummary {
     pub kind: String,
     pub title: String,
     pub photo_id: Option<String>,
+    pub verified: bool,
 }
 
 /// The dialog list as it was last seen, for an instant first paint.
@@ -149,6 +150,9 @@ pub async fn shared_media(
     use tl::enums::MessagesFilter as F;
     let filter = match kind {
         "media" => F::InputMessagesFilterPhotoVideo,
+        "photo" => F::InputMessagesFilterPhotos,
+        "video" => F::InputMessagesFilterVideo,
+        "gif" => F::InputMessagesFilterGif,
         "file" => F::InputMessagesFilterDocument,
         "link" => F::InputMessagesFilterUrl,
         "voice" => F::InputMessagesFilterRoundVoice,
@@ -172,6 +176,41 @@ pub async fn shared_media(
         rows.push(message_row(&message, peer_id));
     }
     Ok(rows)
+}
+
+/// A visible member of a group and their title, when they have one.
+pub struct GroupMember {
+    pub id: i64,
+    pub name: String,
+    pub rank: String,
+    pub administrator: bool,
+    pub creator: bool,
+}
+
+pub async fn group_members(tg: &Telegram, peer_id: i64) -> Result<Vec<GroupMember>, UiError> {
+    use grammers_client::peer::Role;
+    let handles = tg.handles().await?;
+    let peer = resolve_peer(&handles, peer_id).await?;
+    let mut participants = handles.client.iter_participants(peer);
+    let mut members = Vec::new();
+    for _ in 0..100 {
+        let Some(participant) = participants.next().await? else { break };
+        let (rank, administrator, creator) = match &participant.role {
+            Role::Creator(role) => (role.rank(), true, true),
+            Role::Admin(role) => (role.rank(), true, false),
+            Role::User(_) => (None, false, false),
+            _ => continue,
+        };
+        members.push(GroupMember {
+            id: dialog_id(participant.user.id()),
+            name: participant.user.full_name(),
+            rank: rank.unwrap_or_default().to_owned(),
+            administrator,
+            creator,
+        });
+    }
+    members.sort_by_key(|member| (!member.creator, !member.administrator));
+    Ok(members)
 }
 
 /// Turns notifications for a chat off for good, or back on.
@@ -262,6 +301,44 @@ pub async fn mark_read(tg: &Telegram, peer_id: i64) -> Result<(), UiError> {
     with_db(&handles.db, |conn| cache::clear_unread(conn, peer_id))
 }
 
+/// Finds a pending mention and acknowledges only that message.
+pub async fn next_mention(tg: &Telegram, peer_id: i64) -> Result<Option<i32>, UiError> {
+    let handles = tg.handles().await?;
+    let peer = resolve_peer(&handles, peer_id).await?;
+    let result = handles.client.invoke(&tl::functions::messages::GetUnreadMentions {
+        peer: (&peer).into(),
+        top_msg_id: None,
+        offset_id: 0,
+        add_offset: 0,
+        limit: 1,
+        max_id: 0,
+        min_id: 0,
+    }).await?;
+    let messages = match result {
+        tl::enums::messages::Messages::Messages(page) => page.messages,
+        tl::enums::messages::Messages::Slice(page) => page.messages,
+        tl::enums::messages::Messages::ChannelMessages(page) => page.messages,
+        tl::enums::messages::Messages::NotModified(_) => Vec::new(),
+    };
+    let Some(id) = messages.into_iter().find_map(|message| match message {
+        tl::enums::Message::Message(message) => Some(message.id),
+        tl::enums::Message::Service(message) => Some(message.id),
+        _ => None,
+    }) else {
+        return Ok(None);
+    };
+    let ids = vec![id];
+    if peer.id.kind() == PeerKind::Channel {
+        handles.client.invoke(&tl::functions::channels::ReadMessageContents {
+            channel: (&peer).into(),
+            id: ids,
+        }).await?;
+    } else {
+        handles.client.invoke(&tl::functions::messages::ReadMessageContents { id: ids }).await?;
+    }
+    Ok(Some(id))
+}
+
 /// Path of the picture for a message (photo thumbnail, sticker or preview
 /// frame), downloading it on first use.
 pub async fn message_image(tg: &Telegram, peer_id: i64, message_id: i32) -> Result<String, UiError> {
@@ -349,7 +426,12 @@ pub async fn message_file(
     progress: impl Fn(u64),
 ) -> Result<String, UiError> {
     let dir = tg.cache_dir.join("files");
-    for ext in ["mp4", "webm", "ogg", "mp3", "m4a", "jpg", "png", "webp"] {
+    // Inline playback and the viewer can request the same original.
+    static FILE_LOCKS: [tokio::sync::Mutex<()>; 64] =
+        [const { tokio::sync::Mutex::const_new(()) }; 64];
+    let key = (peer_id.rotate_left(17) ^ i64::from(message_id)) as usize;
+    let _lock = FILE_LOCKS[key % FILE_LOCKS.len()].lock().await;
+    for ext in ["mp4", "webm", "ogg", "mp3", "m4a", "jpg", "png", "webp", "gif"] {
         let path = dir.join(format!("{peer_id}_{message_id}.{ext}"));
         if path.is_file() {
             return Ok(path_string(path));
@@ -373,12 +455,10 @@ pub async fn message_file(
     let path = dir.join(format!("{peer_id}_{message_id}.{ext}"));
     // Download under another name so an interrupted file is never played.
     let partial = path.with_extension("part");
-    let result = download_to(&handles, &media, &partial, progress).await;
-    if result.is_err() {
-        let _ = std::fs::remove_file(&partial);
-    }
-    result?;
+    let mut guard = RemoveOnDrop(Some(partial.clone()));
+    download_to(&handles, &media, &partial, progress).await?;
     std::fs::rename(&partial, &path)?;
+    guard.0 = None;
     trim_cache(&dir, FILE_CACHE_LIMIT, &path);
     Ok(path_string(path))
 }
@@ -412,10 +492,11 @@ fn trim_cache(dir: &std::path::Path, limit: u64, keep: &std::path::Path) {
         .filter_map(Result::ok)
         .filter_map(|entry| {
             let meta = entry.metadata().ok()?;
-            if !meta.is_file() {
+            let path = entry.path();
+            if !meta.is_file() || path.extension().is_some_and(|ext| ext == "part") {
                 return None;
             }
-            Some((meta.modified().ok()?, meta.len(), entry.path()))
+            Some((meta.modified().ok()?, meta.len(), path))
         })
         .collect();
     let mut total: u64 = files.iter().map(|(_, len, _)| len).sum();
@@ -628,6 +709,8 @@ pub struct PeerInfo {
     /// The chat's invite link, when the user may see it.
     pub invite_link: Option<String>,
     pub muted: bool,
+    pub can_manage: bool,
+    pub verified: bool,
     /// Shared media, files and links in the chat, non-zero counts only.
     pub media: Vec<MediaCount>,
 }
@@ -663,6 +746,23 @@ fn invite_link(invite: Option<tl::enums::ExportedChatInvite>) -> Option<String> 
         tl::enums::ExportedChatInvite::ChatInviteExported(invite) => Some(invite.link),
         _ => None,
     }
+}
+
+/// Commands advertised by a bot in a private conversation.
+pub async fn bot_commands(tg: &Telegram, peer_id: i64) -> Result<Vec<(String, String)>, UiError> {
+    let handles = tg.handles().await?;
+    let peer = resolve_peer(&handles, peer_id).await?;
+    let tl::enums::users::UserFull::Full(full) = handles.client.invoke(
+        &tl::functions::users::GetFullUser { id: (&peer).into() },
+    ).await?;
+    let tl::enums::UserFull::Full(user) = full.full_user;
+    let Some(tl::enums::BotInfo::Info(info)) = user.bot_info else {
+        return Ok(Vec::new());
+    };
+    Ok(info.commands.unwrap_or_default().into_iter().map(|command| {
+        let tl::enums::BotCommand::Command(command) = command;
+        (format!("/{}", command.command), command.description)
+    }).collect())
 }
 
 pub async fn peer_info(tg: &Telegram, peer_id: i64) -> Result<PeerInfo, UiError> {
@@ -774,6 +874,16 @@ pub async fn peer_info(tg: &Telegram, peer_id: i64) -> Result<PeerInfo, UiError>
         common_chats: extra.common_chats,
         invite_link: extra.invite_link,
         muted: extra.muted,
+        can_manage: match &peer {
+            Peer::Group(group) => match &group.raw {
+                tl::enums::Chat::Chat(raw) => raw.creator || raw.admin_rights.is_some(),
+                tl::enums::Chat::Channel(raw) => raw.creator || raw.admin_rights.is_some(),
+                _ => false,
+            },
+            Peer::Channel(channel) => channel.raw.creator || channel.raw.admin_rights.is_some(),
+            _ => false,
+        },
+        verified: summary.verified,
         media,
     })
 }
@@ -860,20 +970,27 @@ pub fn peer_summary(peer: Option<&Peer>) -> PeerSummary {
             (_, Some(peer)) => display_name(peer),
         },
         photo_id: photo_id.map(|id| id.to_string()),
+        verified: match peer {
+            Some(Peer::User(user)) => matches!(&user.raw, tl::enums::User::User(raw) if raw.verified),
+            Some(Peer::Group(group)) => matches!(&group.raw, tl::enums::Chat::Channel(raw) if raw.verified),
+            Some(Peer::Channel(channel)) => channel.raw.verified,
+            _ => false,
+        },
     }
 }
 
 fn dialog_row(dialog: &Dialog) -> DialogRow {
-    let (unread, pinned, archived, read_outbox, unread_reactions, muted) = match &dialog.raw {
+    let (unread, pinned, archived, read_outbox, unread_reactions, unread_mentions, muted) = match &dialog.raw {
         tl::enums::Dialog::Dialog(raw) => (
             raw.unread_count,
             raw.pinned,
             raw.folder_id == Some(ARCHIVE_FOLDER),
             raw.read_outbox_max_id,
             raw.unread_reactions_count,
+            raw.unread_mentions_count,
             is_muted(&raw.notify_settings),
         ),
-        _ => (0, false, false, 0, 0, false),
+        _ => (0, false, false, 0, 0, 0, false),
     };
     let (contact, bot) = match dialog.peer() {
         Peer::User(user) => match &user.raw {
@@ -894,6 +1011,14 @@ fn dialog_row(dialog: &Dialog) -> DialogRow {
     };
     let summary = peer_summary(Some(dialog.peer()));
     let last = dialog.last_message.as_ref();
+    let last_media = last.map(media::describe);
+    let details = cache::DialogDetails {
+        verified: summary.verified,
+        unread_mentions,
+        last_sender: last.and_then(Message::sender).map(display_name).unwrap_or_default(),
+        last_kind: last_media.as_ref().map(|media| media.kind.to_owned()).unwrap_or_default(),
+        last_has_image: last_media.is_some_and(|media| media.image.is_some()),
+    };
     DialogRow {
         id: dialog_id(dialog.peer_id()),
         kind: summary.kind,
@@ -903,6 +1028,7 @@ fn dialog_row(dialog: &Dialog) -> DialogRow {
         last_outgoing: last.is_some_and(Message::outgoing),
         last_id: last.map(Message::id).unwrap_or_default(),
         unread,
+        details,
         pinned,
         archived,
         photo_id: summary.photo_id,
@@ -1053,6 +1179,8 @@ fn web_preview(page: &tl::enums::WebPage) -> Option<cache::WebPreview> {
     };
     let preview = cache::WebPreview {
         url: page.url.clone(),
+        video: page.video_cover_photo || page.r#type.as_deref() == Some("video")
+            || page.embed_type.as_deref() == Some("iframe") && page.duration.is_some(),
         site: page.site_name.clone().unwrap_or_default(),
         title: page.title.clone().unwrap_or_default(),
         description: page
@@ -1064,8 +1192,8 @@ fn web_preview(page: &tl::enums::WebPage) -> Option<cache::WebPreview> {
             .collect(),
     };
     // A preview with nothing to say is not worth a box.
-    (!preview.site.is_empty() || !preview.title.is_empty() || !preview.description.is_empty())
-        .then_some(preview)
+    (!preview.site.is_empty() || !preview.title.is_empty() || !preview.description.is_empty()
+        || page.photo.is_some() || preview.video && page.document.is_some()).then_some(preview)
 }
 
 /// The reactions under a message, most popular first (Telegram's order).
@@ -1146,6 +1274,17 @@ pub fn message_row(message: &Message, peer_id: i64) -> MessageRow {
         // Short updates carry no sender; an ID of 0 means "unknown".
         sender_id: message.sender_id().map(dialog_id).filter(|id| *id != 0),
         sender_name: message.sender().map(display_name).unwrap_or_default(),
+        sender_photo: match message.sender() {
+            Some(Peer::User(user)) => user.photo().map(|photo| photo.photo_id.to_string()),
+            Some(Peer::Group(group)) => group.photo().map(|photo| photo.photo_id.to_string()),
+            Some(Peer::Channel(channel)) => channel.photo().map(|photo| photo.photo_id.to_string()),
+            _ => None,
+        },
+        unread_mention: message.mentioned() && message.media_unread(),
+        sender_rank: match &message.raw {
+            tl::enums::Message::Message(raw) => raw.from_rank.clone().unwrap_or_default(),
+            _ => String::new(),
+        },
         date: message.date().as_second(),
         text: service::text(message).unwrap_or_else(|| message.text().to_owned()),
         kind: info.kind.to_owned(),
@@ -1178,10 +1317,11 @@ pub fn message_row(message: &Message, peer_id: i64) -> MessageRow {
             _ => Vec::new(),
         },
         // A channel post with a discussion group: the comments under it, which
-        // the client opens with `messages.getDiscussionMessage`.
+        // the client opens with `messages.getDiscussionMessage`. In a group:
+        // how many messages answer this one (Telegram's "↩ 3").
         comments: match &message.raw {
             tl::enums::Message::Message(raw) => match &raw.replies {
-                Some(tl::enums::MessageReplies::Replies(replies)) if replies.comments => replies.replies,
+                Some(tl::enums::MessageReplies::Replies(replies)) if replies.comments || !raw.post => replies.replies,
                 _ => 0,
             },
             _ => 0,
@@ -1230,6 +1370,8 @@ fn buttons(message: &Message) -> Vec<Vec<cache::InlineButton>> {
 pub fn preview(message: &Message) -> String {
     const MAX_CHARS: usize = 120;
     let text = service::text(message).unwrap_or_else(|| message.text().to_owned());
+    let marks = message.fmt_entities().map(|list| entities(list)).unwrap_or_default();
+    let text = cache::mask_spoilers(&text, &marks);
     let mut line: String = text
         .chars()
         .map(|c| if c.is_control() { ' ' } else { c })

@@ -7,9 +7,9 @@
 use std::path::Path;
 use std::ptr;
 
-use objc2::{AnyThread, MainThreadMarker};
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
+use objc2::{AnyThread, MainThreadMarker};
 use objc2_av_foundation::{
     AVPlayer, AVPlayerActionAtItemEnd, AVPlayerItem, AVPlayerItemStatus, AVPlayerItemVideoOutput,
 };
@@ -144,7 +144,8 @@ impl Player for MacPlayer {
                 None
             } else {
                 let src = std::slice::from_raw_parts(base, stride * height);
-                let (dw, dh) = fit_size(width as u32, height as u32, self.max_width, self.max_height);
+                let (dw, dh) =
+                    fit_size(width as u32, height as u32, self.max_width, self.max_height);
                 Some(Frame {
                     width: dw,
                     height: dh,
@@ -177,7 +178,11 @@ impl Player for MacPlayer {
     fn seek(&mut self, seconds: f64) {
         let target = seconds.max(0.0);
         let duration = self.duration();
-        let target = if duration > 0.0 { target.min(duration) } else { target };
+        let target = if duration > 0.0 {
+            target.min(duration)
+        } else {
+            target
+        };
         unsafe {
             let time = CMTime::with_seconds(target, 600);
             let zero = CMTime::new(0, 1);

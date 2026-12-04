@@ -8,15 +8,18 @@ use std::sync::OnceLock;
 
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Imaging::{
-    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICBitmap, IWICImagingFactory, WICBitmapCacheOnLoad,
-    WICBitmapLockRead, WICRect,
+    CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, IWICBitmap, IWICImagingFactory,
+    WICBitmapCacheOnLoad, WICBitmapLockRead, WICRect,
 };
 use windows::Win32::Media::MediaFoundation::{
-    CLSID_MFMediaEngineClassFactory, IMFAttributes, IMFMediaEngine, IMFMediaEngineClassFactory, IMFMediaEngineNotify,
-    IMFMediaEngineNotify_Impl, MF_MEDIA_ENGINE_CALLBACK, MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, MF_VERSION,
-    MFARGB, MFCreateAttributes, MFSTARTUP_FULL, MFStartup, MFVideoNormalizedRect,
+    CLSID_MFMediaEngineClassFactory, IMFAttributes, IMFMediaEngine, IMFMediaEngineClassFactory,
+    IMFMediaEngineNotify, IMFMediaEngineNotify_Impl, MF_MEDIA_ENGINE_CALLBACK,
+    MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, MF_VERSION, MFARGB, MFCreateAttributes, MFSTARTUP_FULL,
+    MFStartup, MFVideoNormalizedRect,
 };
-use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx};
+use windows::Win32::System::Com::{
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+};
 use windows::core::{BSTR, implement};
 
 use super::{Frame, Options, Player};
@@ -63,15 +66,24 @@ pub fn open(path: &Path, options: Options) -> Result<Box<dyn Player>, String> {
         MFCreateAttributes(&mut attributes, 2).map_err(|e| e.message())?;
         let attributes = attributes.ok_or("no attributes")?;
         let notify: IMFMediaEngineNotify = Notify.into();
-        attributes.SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &notify).map_err(|e| e.message())?;
-        attributes.SetUINT32(&MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, BGRA).map_err(|e| e.message())?;
-        let engine = factory.CreateInstance(0, &attributes).map_err(|e| e.message())?;
+        attributes
+            .SetUnknown(&MF_MEDIA_ENGINE_CALLBACK, &notify)
+            .map_err(|e| e.message())?;
+        attributes
+            .SetUINT32(&MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, BGRA)
+            .map_err(|e| e.message())?;
+        let engine = factory
+            .CreateInstance(0, &attributes)
+            .map_err(|e| e.message())?;
         let wic: IWICImagingFactory =
-            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER).map_err(|e| e.message())?;
+            CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)
+                .map_err(|e| e.message())?;
 
         engine.SetLoop(options.looped).map_err(|e| e.message())?;
         engine.SetMuted(options.muted).map_err(|e| e.message())?;
-        engine.SetAutoPlay(options.autoplay).map_err(|e| e.message())?;
+        engine
+            .SetAutoPlay(options.autoplay)
+            .map_err(|e| e.message())?;
         let url = BSTR::from(path.to_string_lossy().as_ref());
         engine.SetSource(&url).map_err(|e| e.message())?;
         Ok(Box::new(MfPlayer {
@@ -89,30 +101,66 @@ pub(super) fn fit(width: u32, height: u32, max: (u32, u32)) -> (u32, u32) {
     if width == 0 || height == 0 {
         return (0, 0);
     }
-    let k = (max.0 as f64 / width as f64).min(max.1 as f64 / height as f64).min(1.0);
-    (((width as f64 * k).round() as u32).max(1), ((height as f64 * k).round() as u32).max(1))
+    let k = (max.0 as f64 / width as f64)
+        .min(max.1 as f64 / height as f64)
+        .min(1.0);
+    (
+        ((width as f64 * k).round() as u32).max(1),
+        ((height as f64 * k).round() as u32).max(1),
+    )
 }
 
 impl MfPlayer {
     fn grab(&mut self) -> Option<Frame> {
         unsafe {
             let (mut w, mut h) = (0u32, 0u32);
-            self.engine.GetNativeVideoSize(Some(&mut w), Some(&mut h)).ok()?;
+            self.engine
+                .GetNativeVideoSize(Some(&mut w), Some(&mut h))
+                .ok()?;
             let (w, h) = fit(w, h, self.max);
             if w == 0 {
                 return None;
             }
-            if self.bitmap.as_ref().is_none_or(|(_, bw, bh)| (*bw, *bh) != (w, h)) {
-                let bitmap = self.wic.CreateBitmap(w, h, &GUID_WICPixelFormat32bppBGRA, WICBitmapCacheOnLoad).ok()?;
+            if self
+                .bitmap
+                .as_ref()
+                .is_none_or(|(_, bw, bh)| (*bw, *bh) != (w, h))
+            {
+                let bitmap = self
+                    .wic
+                    .CreateBitmap(w, h, &GUID_WICPixelFormat32bppBGRA, WICBitmapCacheOnLoad)
+                    .ok()?;
                 self.bitmap = Some((bitmap, w, h));
             }
             let (bitmap, _, _) = self.bitmap.as_ref()?;
-            let source = MFVideoNormalizedRect { left: 0.0, top: 0.0, right: 1.0, bottom: 1.0 };
-            let target = RECT { left: 0, top: 0, right: w as i32, bottom: h as i32 };
-            let border = MFARGB { rgbBlue: 0, rgbGreen: 0, rgbRed: 0, rgbAlpha: 255 };
-            self.engine.TransferVideoFrame(bitmap, Some(&source), &target, Some(&border)).ok()?;
+            let source = MFVideoNormalizedRect {
+                left: 0.0,
+                top: 0.0,
+                right: 1.0,
+                bottom: 1.0,
+            };
+            let target = RECT {
+                left: 0,
+                top: 0,
+                right: w as i32,
+                bottom: h as i32,
+            };
+            let border = MFARGB {
+                rgbBlue: 0,
+                rgbGreen: 0,
+                rgbRed: 0,
+                rgbAlpha: 255,
+            };
+            self.engine
+                .TransferVideoFrame(bitmap, Some(&source), &target, Some(&border))
+                .ok()?;
 
-            let rect = WICRect { X: 0, Y: 0, Width: w as i32, Height: h as i32 };
+            let rect = WICRect {
+                X: 0,
+                Y: 0,
+                Width: w as i32,
+                Height: h as i32,
+            };
             let lock = bitmap.Lock(&rect, WICBitmapLockRead.0 as u32).ok()?;
             let stride = lock.GetStride().ok()? as usize;
             let mut size = 0u32;
@@ -122,7 +170,11 @@ impl MfPlayer {
                 return None;
             }
             let bytes = std::slice::from_raw_parts(data, size as usize);
-            Some(Frame { width: w, height: h, rgba: bgra_to_rgba(bytes, w as usize, h as usize, stride) })
+            Some(Frame {
+                width: w,
+                height: h,
+                rgba: bgra_to_rgba(bytes, w as usize, h as usize, stride),
+            })
         }
     }
 }
@@ -132,7 +184,9 @@ pub(super) fn bgra_to_rgba(bytes: &[u8], width: usize, height: usize, stride: us
     let mut out = Vec::with_capacity(width * height * 4);
     for row in 0..height {
         let start = row * stride;
-        let Some(line) = bytes.get(start..start + width * 4) else { break };
+        let Some(line) = bytes.get(start..start + width * 4) else {
+            break;
+        };
         for px in line.chunks_exact(4) {
             out.extend_from_slice(&[px[2], px[1], px[0], 255]);
         }
@@ -231,6 +285,9 @@ mod tests {
     fn packs_padded_bgra_rows() {
         // 1×2 picture, 8-byte stride (4 bytes of padding per row).
         let bytes = [1, 2, 3, 0, 9, 9, 9, 9, 4, 5, 6, 0, 9, 9, 9, 9];
-        assert_eq!(bgra_to_rgba(&bytes, 1, 2, 8), vec![3, 2, 1, 255, 6, 5, 4, 255]);
+        assert_eq!(
+            bgra_to_rgba(&bytes, 1, 2, 8),
+            vec![3, 2, 1, 255, 6, 5, 4, 255]
+        );
     }
 }

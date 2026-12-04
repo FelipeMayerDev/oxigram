@@ -1,0 +1,36 @@
+[workspace]
+
+[package]
+name = "oxigram-egui-chat"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.98"
+publish = false
+
+[dependencies]
+oxigram-core = { path = "../../core" }
+rusqlite = "0.42"
+tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+dirs = "6"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+eframe = { version = "0.37", default-features = false, features = ["glow", "wayland", "x11", "default_fonts", "clipboard", "links", "persistence"] }
+fastframe-text = { git = "https://github.com/crmne/fastframe", tag = "v0.18.0" }
+fastframe-fonts = { git = "https://github.com/crmne/fastframe", tag = "v0.18.0" }
+image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+rfd = { version = "0.16", default-features = false, features = ["xdg-portal", "tokio"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gstreamer = "0.25"
+gstreamer-app = "0.25"
+gstreamer-video = "0.25"
+tempfile = "3"
+
+[dev-dependencies]
+tempfile = "3"
+
+[features]
+# Enables the existing Linux video backend from native/.
+default = ["gstreamer"]
+gstreamer = []

@@ -157,7 +157,7 @@ fn remap_channels(input: &[f32], from: usize, to: usize, out: &mut Vec<f32>) {
 }
 
 /// Streaming linear resampler for interleaved frames.
-struct Resampler {
+pub(crate) struct Resampler {
     /// Source frames per output frame.
     step: f64,
     channels: usize,
@@ -167,7 +167,7 @@ struct Resampler {
 }
 
 impl Resampler {
-    fn new(from: u32, to: u32, channels: usize) -> Self {
+    pub(crate) fn new(from: u32, to: u32, channels: usize) -> Self {
         Self { step: f64::from(from) / f64::from(to.max(1)), channels, pos: 0.0, buf: Vec::new() }
     }
 
@@ -176,7 +176,7 @@ impl Resampler {
         self.buf.clear();
     }
 
-    fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
+    pub(crate) fn process(&mut self, input: &[f32], out: &mut Vec<f32>) {
         if (self.step - 1.0).abs() < 1e-9 {
             out.extend_from_slice(input);
             return;
@@ -942,6 +942,9 @@ mod tests {
             peer_id: 1,
             sender_id: None,
             sender_name: String::new(),
+            sender_photo: None,
+            unread_mention: false,
+            sender_rank: String::new(),
             date: 0,
             text: String::new(),
             kind: "voice".into(),

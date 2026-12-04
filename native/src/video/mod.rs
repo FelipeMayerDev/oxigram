@@ -9,12 +9,12 @@
 
 use std::path::Path;
 
-#[cfg(windows)]
-mod windows;
-#[cfg(target_os = "macos")]
-mod macos;
 #[cfg(all(target_os = "linux", feature = "gstreamer"))]
 mod linux;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(windows)]
+mod windows;
 
 /// One decoded picture, RGBA, 8 bits per channel, rows tightly packed.
 pub struct Frame {

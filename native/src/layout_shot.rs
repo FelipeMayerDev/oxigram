@@ -52,6 +52,8 @@ fn layout_shot() {
             time: "12:34".into(),
             unread: if i % 3 == 0 { 5 } else { 0 },
             kind: "channel".into(),
+            color: crate::format::avatar_color(i64::from(i + 1)),
+            verified: i == 2,
             active: i == 2,
             ..Default::default()
         })
@@ -130,6 +132,9 @@ fn layout_shot() {
         .collect();
     ui.set_messages(ModelRc::new(VecModel::from(messages)));
     ui.set_info_title("Канал".into());
+    ui.set_info_color(crate::format::avatar_color(221));
+    ui.set_info_initial("К".into());
+    ui.set_info_can_mute(true);
     for (width, height) in [(1690u32, 900u32), (1352, 800), (1170, 800), (1100, 800), (900, 700)] {
         window.set_size(slint::PhysicalSize::new(width, height));
         ui.show().unwrap();
@@ -138,6 +143,84 @@ fn layout_shot() {
             save(&window, width, height, &dir.join(format!("shot-{width}-{}.png", if open { "info" } else { "plain" })));
         }
     }
+    window.set_size(slint::PhysicalSize::new(1440, 850));
+    ui.set_info_open(false);
+    ui.set_chat_title("Group with avatars".into());
+    ui.set_chat_mentions(2);
+    ui.set_chat_unread(4);
+    ui.set_detached(true);
+    let preview = slint::SharedPixelBuffer::<slint::Rgb8Pixel>::clone_from_slice(
+        &vec![0x4e; 416 * 234 * 3], 416, 234,
+    );
+    let rows = ["An incoming message", "", "https://www.youtube.com/shorts/example"].into_iter()
+        .enumerate().map(|(index, text)| crate::MessageItem {
+            id: index as i32 + 1,
+            text: text.into(),
+            sender: if index == 1 { "Alex" } else { "Riley" }.into(),
+            sender_rank: if index == 1 { "Administrator" } else { "" }.into(),
+            sender_color: crate::format::name_color(index as i64 + 1),
+            chat_kind: "group".into(),
+            avatar_initial: if index == 1 { "A" } else { "R" }.into(),
+            avatar_color: crate::format::avatar_color(index as i64 + 1),
+            tail: true,
+            outgoing: index == 1,
+            ticks: if index == 1 { 2 } else { 0 },
+            time: "9:49 PM".into(),
+            track: if index == 1 { 1 } else { 0 },
+            track_total: if index == 1 { "0:12" } else { "" }.into(),
+            web_url: if index == 2 { text } else { "" }.into(),
+            web_site: if index == 2 { "YouTube" } else { "" }.into(),
+            web_title: if index == 2 { "A video".into() } else { "".into() },
+            web_text: if index == 2 { "A brief description for the preview.".into() } else { "".into() },
+            web_image_state: if index == 2 { 2 } else { -1 },
+            web_image: slint::Image::from_rgb8(preview.clone()),
+            web_video: index == 2,
+            ..Default::default()
+        }).collect::<Vec<_>>();
+    ui.set_messages(ModelRc::new(VecModel::from(rows)));
+    save(&window, 1440, 850, &dir.join("shot-group-wide.png"));
+    ui.set_picker_open(true);
+    let picker_items = ["😀", "😂", "😊", "😍", "👍", "🎉"].into_iter().map(|emoji| {
+        crate::PickerItem { label: emoji.into(), ..Default::default() }
+    }).collect::<Vec<_>>();
+    ui.set_picker_rows(ModelRc::new(VecModel::from(vec![crate::PickerRow {
+        items: ModelRc::new(VecModel::from(picker_items)),
+    }])));
+    save(&window, 1440, 850, &dir.join("shot-picker.png"));
+    ui.set_picker_open(false);
+    ui.set_detached(false);
+    ui.set_folder_all(true);
+    ui.set_archived_count(24);
+    ui.set_archived_unread(23);
+    ui.set_archived_label("Archived conversation".into());
+    window.set_size(slint::PhysicalSize::new(760, 700));
+    save(&window, 760, 700, &dir.join("shot-media-narrow.png"));
+    window.set_size(slint::PhysicalSize::new(1440, 850));
+    ui.set_info_group(true);
+    ui.set_info_verified(true);
+    ui.set_info_manage(true);
+    ui.set_info_members(ModelRc::new(VecModel::from(vec![crate::ProfileEntry {
+        title: "Riley".into(), detail: "Owner".into(), ..Default::default()
+    }])));
+    ui.set_info_media(ModelRc::new(VecModel::from(vec![crate::ProfileEntry {
+        title: "Photos".into(), detail: "42".into(), kind: "photo".into(), ..Default::default()
+    }])));
+    ui.set_info_open(true);
+    save(&window, 1440, 850, &dir.join("shot-profile.png"));
+    ui.set_info_open(false);
+    ui.set_viewer_open(true);
+    ui.set_viewer_previous(true);
+    ui.set_viewer_next(true);
+    ui.set_viewer_position("2 of 4".into());
+    ui.set_viewer_caption("The caption of the current item".into());
+    save(&window, 1440, 850, &dir.join("shot-viewer.png"));
+    ui.set_viewer_open(false);
+    ui.set_me_name("Alex Rivera".into());
+    ui.set_me_username("@alex".into());
+    ui.set_me_initial("AR".into());
+    ui.set_me_color(crate::format::avatar_color(10));
+    ui.set_interface_scale("93%".into());
+
     // The proxy window, with a server and with the WebSocket bypass.
     window.set_size(slint::PhysicalSize::new(1100, 800));
     ui.set_info_open(false);

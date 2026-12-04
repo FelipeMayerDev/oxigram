@@ -24,6 +24,10 @@ impl App {
     /// messages always, a channel when the user can post, elsewhere own
     /// messages only.
     fn can_delete_selected(&self) -> bool {
+        self.selected.iter().all(|id| self.can_delete(*id))
+    }
+
+    pub(crate) fn can_delete(&self, id: i32) -> bool {
         let kind = self.chat_kind();
         if kind == "user" || kind == "saved" {
             return true;
@@ -32,9 +36,7 @@ impl App {
         if kind == "channel" {
             return can_post;
         }
-        self.selected
-            .iter()
-            .all(|id| self.messages.iter().find(|m| m.id == *id).is_some_and(|m| m.outgoing))
+        self.messages.iter().find(|m| m.id == id).is_some_and(|m| m.outgoing)
     }
 
     fn show_selection(&self) {

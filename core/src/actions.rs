@@ -177,6 +177,92 @@ pub async fn allowed_reactions(tg: &Telegram, peer_id: i64) -> Result<Option<Vec
     })
 }
 
+/// The server's active standard reactions for the expanded menu.
+pub async fn standard_reactions(tg: &Telegram) -> Result<Vec<String>, UiError> {
+    let handles = tg.handles().await?;
+    let result = handles.client.invoke(&tl::functions::messages::GetAvailableReactions { hash: 0 }).await?;
+    let tl::enums::messages::AvailableReactions::Reactions(result) = result else {
+        return Ok(Vec::new());
+    };
+    Ok(result.reactions.into_iter().filter_map(|reaction| {
+        let tl::enums::AvailableReaction::Reaction(reaction) = reaction;
+        (!reaction.inactive && !reaction.premium).then_some(reaction.reaction)
+    }).collect())
+}
+
+/// Telegram chooses the public or members-only link for the conversation.
+pub async fn message_link(tg: &Telegram, peer_id: i64, message_id: i32) -> Result<String, UiError> {
+    let handles = tg.handles().await?;
+    let peer = resolve_peer(&handles, peer_id).await?;
+    if peer.id.kind() != PeerKind::Channel {
+        return Err(UiError::new(
+            "NO_MESSAGE_LINK",
+            "this conversation has no message links",
+        ));
+    }
+    let tl::enums::ExportedMessageLink::Link(link) = handles
+        .client
+        .invoke(&tl::functions::channels::ExportMessageLink {
+            channel: (&peer).into(),
+            grouped: false,
+            thread: false,
+            id: message_id,
+        })
+        .await?;
+    Ok(link.link)
+}
+
+pub enum ReportStep {
+    Choose {
+        title: String,
+        options: Vec<(String, Vec<u8>)>,
+    },
+    Comment {
+        option: Vec<u8>,
+        optional: bool,
+    },
+    Reported,
+}
+
+/// An empty option starts the flow. Later calls pass the selected option back unchanged.
+pub async fn report_message(
+    tg: &Telegram,
+    peer_id: i64,
+    message_id: i32,
+    option: Vec<u8>,
+    comment: String,
+) -> Result<ReportStep, UiError> {
+    let handles = tg.handles().await?;
+    let peer = resolve_peer(&handles, peer_id).await?;
+    let step = handles
+        .client
+        .invoke(&tl::functions::messages::Report {
+            peer: peer.into(),
+            id: vec![message_id],
+            option,
+            message: comment,
+        })
+        .await?;
+    Ok(match step {
+        tl::enums::ReportResult::ChooseOption(step) => ReportStep::Choose {
+            title: step.title,
+            options: step
+                .options
+                .into_iter()
+                .map(|option| {
+                    let tl::enums::MessageReportOption::Option(option) = option;
+                    (option.text, option.option)
+                })
+                .collect(),
+        },
+        tl::enums::ReportResult::AddComment(step) => ReportStep::Comment {
+            option: step.option,
+            optional: step.optional,
+        },
+        tl::enums::ReportResult::Reported => ReportStep::Reported,
+    })
+}
+
 pub async fn edit_message(
     tg: &Telegram,
     peer_id: i64,
@@ -436,10 +522,128 @@ pub async fn send_file_with_thumb(
     } else {
         message.document(uploaded)
     };
+    send_and_cache(&handles, file.peer_id, peer, message).await
+}
+
+/// Uploads an Ogg Opus recording as an inline voice message.
+pub async fn send_voice(
+    tg: &Telegram,
+    peer_id: i64,
+    reply_to: Option<i32>,
+    bytes: Vec<u8>,
+    duration: std::time::Duration,
+    waveform: Vec<u8>,
+) -> Result<MessageRow, UiError> {
+    let handles = tg.handles().await?;
+    let peer = resolve_peer(&handles, peer_id).await?;
+    let uploaded = upload(tg, &handles, "voice.ogg", "", bytes).await?;
+    let message = grammers_client::message::InputMessage::new()
+        .reply_to(reply_to)
+        .document(uploaded)
+        .mime_type("audio/ogg")
+        .attribute(grammers_client::media::Attribute::Voice { duration, waveform: Some(waveform) });
+    send_and_cache(&handles, peer_id, peer, message).await
+}
+
+async fn send_and_cache(
+    handles: &crate::tg::Handles,
+    peer_id: i64,
+    peer: PeerRef,
+    message: grammers_client::message::InputMessage,
+) -> Result<MessageRow, UiError> {
     let sent = handles.client.send_message(peer, message).await?;
-    let row = chats::message_row(&sent, file.peer_id);
+    let row = chats::message_row(&sent, peer_id);
     with_db(&handles.db, |conn| cache::save_messages(conn, std::slice::from_ref(&row)))?;
     Ok(row)
+}
+
+/// A saved animation or an installed sticker available to the composer.
+pub struct ComposerMedia {
+    pub id: i64,
+    pub label: String,
+    raw: tl::types::Document,
+}
+
+pub async fn composer_media(tg: &Telegram, stickers: bool) -> Result<Vec<ComposerMedia>, UiError> {
+    let handles = tg.handles().await?;
+    let client = &handles.client;
+    let documents = if stickers {
+        let mut documents = match client.invoke(&tl::functions::messages::GetRecentStickers {
+            attached: false,
+            hash: 0,
+        }).await? {
+            tl::enums::messages::RecentStickers::Stickers(recent) => recent.stickers,
+            _ => Vec::new(),
+        };
+        if documents.len() < 24
+            && let tl::enums::messages::AllStickers::Stickers(installed) =
+                client.invoke(&tl::functions::messages::GetAllStickers { hash: 0 }).await?
+        {
+            for tl::enums::StickerSet::Set(pack) in installed.sets.into_iter().take(3) {
+                let request = tl::functions::messages::GetStickerSet {
+                    stickerset: tl::types::InputStickerSetId { id: pack.id, access_hash: pack.access_hash }.into(),
+                    hash: 0,
+                };
+                if let Ok(tl::enums::messages::StickerSet::Set(result)) = client.invoke(&request).await {
+                    documents.extend(result.documents);
+                }
+            }
+        }
+        documents
+    } else {
+        match client.invoke(&tl::functions::messages::GetSavedGifs { hash: 0 }).await? {
+            tl::enums::messages::SavedGifs::Gifs(saved) => saved.gifs,
+            _ => Vec::new(),
+        }
+    };
+    let mut seen = std::collections::HashSet::new();
+    Ok(documents.into_iter().filter_map(|document| {
+        let tl::enums::Document::Document(raw) = document else { return None };
+        if !seen.insert(raw.id) { return None; }
+        let label = raw.attributes.iter().find_map(|attribute| match attribute {
+            tl::enums::DocumentAttribute::Sticker(sticker) => Some(sticker.alt.clone()),
+            _ => None,
+        }).unwrap_or_default();
+        Some(ComposerMedia { id: raw.id, label, raw })
+    }).take(72).collect())
+}
+
+pub async fn composer_thumbnail(tg: &Telegram, media: &ComposerMedia) -> Result<String, UiError> {
+    let handles = tg.handles().await?;
+    let source = crate::media::custom_emoji(&media.raw)
+        .ok_or_else(|| UiError::new("MEDIA_EMPTY", "the picture is not available"))?;
+    let path = tg.cache_dir.join("picker").join(format!("{}.{}", media.id, source.ext));
+    if !path.is_file() {
+        let _permit = tg.downloads.acquire().await.map_err(UiError::internal)?;
+        if !path.is_file() {
+            crate::media::fetch(&handles.client, &source, &path).await?;
+        }
+    }
+    Ok(path.to_string_lossy().into_owned())
+}
+
+pub async fn send_picker_media(
+    tg: &Telegram,
+    peer_id: i64,
+    reply_to: Option<i32>,
+    media: &ComposerMedia,
+) -> Result<MessageRow, UiError> {
+    let handles = tg.handles().await?;
+    let peer = resolve_peer(&handles, peer_id).await?;
+    let document = tl::types::InputMediaDocument {
+        spoiler: false,
+        id: tl::types::InputDocument {
+            id: media.id,
+            access_hash: media.raw.access_hash,
+            file_reference: media.raw.file_reference.clone(),
+        }.into(),
+        video_cover: None,
+        video_timestamp: None,
+        ttl_seconds: None,
+        query: None,
+    };
+    let message = grammers_client::message::InputMessage::new().reply_to(reply_to).media(document);
+    send_and_cache(&handles, peer_id, peer, message).await
 }
 
 /// Uploads `bytes` to Telegram, reporting progress under `token`.
@@ -837,10 +1041,10 @@ pub async fn search_global(
     tg: &Telegram,
     query: &str,
     limit: usize,
-) -> Result<Vec<FoundMessage>, UiError> {
+) -> Result<(Vec<FoundMessage>, usize), UiError> {
     let query = query.trim();
     if query.chars().count() < 2 {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), 0));
     }
     let handles = tg.handles().await?;
     let mut iter = handles
@@ -856,5 +1060,6 @@ pub async fn search_global(
             peer: chats::peer_summary(message.peer()),
         });
     }
-    Ok(found)
+    let total = iter.total().await.unwrap_or(found.len()).max(found.len());
+    Ok((found, total))
 }

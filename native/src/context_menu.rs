@@ -58,11 +58,43 @@ pub(crate) fn show(items: Vec<MenuEntry>, target: MenuTarget, x: f32, y: f32) {
             ui.set_menu_items(ModelRc::new(VecModel::from(items)));
             // The quick reactions row belongs to message menus only.
             ui.set_menu_reactions(ModelRc::default());
+            ui.set_menu_reaction_choices(ModelRc::default());
+            ui.set_menu_reactions_expanded(false);
             ui.set_menu_x(x);
             ui.set_menu_y(y);
             ui.set_menu_open(true);
         }
     });
+}
+
+pub(crate) fn show_dialog(d: &oxigram_core::store::chats::DialogRow, x: f32, y: f32) {
+    let mut items = vec![
+        entry("open", &tr!("Open"), OPEN),
+        if d.pinned { entry("pin", &tr!("Unpin"), UNPIN) } else { entry("pin", &tr!("Pin"), PIN) },
+        if d.unread > 0 {
+            entry("read", &tr!("Mark as Read"), READ)
+        } else {
+            entry("unread", &tr!("Mark as Unread"), UNREAD)
+        },
+        if d.archived { entry("archive", &tr!("Unarchive"), UNARCHIVE) } else { entry("archive", &tr!("Archive"), ARCHIVE) },
+    ];
+    if d.kind != "saved" {
+        items.push(if d.muted {
+            entry("mute", &tr!("Unmute"), UNMUTE)
+        } else {
+            entry("mute", &tr!("Mute"), MUTE)
+        });
+    }
+    items.push(separator());
+    if d.kind != "channel" {
+        items.push(danger("clear", &tr!("Clear History"), CLEAR));
+    }
+    items.push(match d.kind.as_str() {
+        "group" => danger("delete", &tr!("Leave Group"), LEAVE),
+        "channel" => danger("delete", &tr!("Leave Channel"), LEAVE),
+        _ => danger("delete", &tr!("Delete Chat"), DELETE),
+    });
+    show(items, MenuTarget::Dialog(d.id), x, y);
 }
 
 pub fn wire(ui: &AppWindow) {
@@ -73,43 +105,17 @@ pub fn wire(ui: &AppWindow) {
         })
         .flatten();
         let Some(d) = found else { return };
-        let mut items = vec![
-            entry("open", &tr!("Open"), OPEN),
-            if d.pinned { entry("pin", &tr!("Unpin"), UNPIN) } else { entry("pin", &tr!("Pin"), PIN) },
-            if d.unread > 0 {
-                entry("read", &tr!("Mark as Read"), READ)
-            } else {
-                entry("unread", &tr!("Mark as Unread"), UNREAD)
-            },
-            if d.archived { entry("archive", &tr!("Unarchive"), UNARCHIVE) } else { entry("archive", &tr!("Archive"), ARCHIVE) },
-        ];
-        if d.kind != "saved" {
-            items.push(if d.muted {
-                entry("mute", &tr!("Unmute"), UNMUTE)
-            } else {
-                entry("mute", &tr!("Mute"), MUTE)
-            });
-        }
-        items.push(separator());
-        if d.kind != "channel" {
-            items.push(danger("clear", &tr!("Clear History"), CLEAR));
-        }
-        items.push(match d.kind.as_str() {
-            "group" => danger("delete", &tr!("Leave Group"), LEAVE),
-            "channel" => danger("delete", &tr!("Leave Channel"), LEAVE),
-            _ => danger("delete", &tr!("Delete Chat"), DELETE),
-        });
-        show(items, MenuTarget::Dialog(d.id), x, y);
+        show_dialog(&d, x, y);
     });
 
     ui.on_message_menu(|id, x, y| {
         let found = with_app(|app| {
             let m = app.messages.iter().find(|m| m.id == id).cloned()?;
             let can_post = app.chat.and_then(|peer| app.dialog(peer)).is_none_or(|d| d.can_post);
-            Some((m, can_post))
+            Some((m, can_post, app.can_delete(id)))
         })
         .flatten();
-        let Some((m, can_post)) = found else { return };
+        let Some((m, can_post, can_delete)) = found else { return };
         // A channel read by a subscriber: only reading actions make sense.
         let mut items = Vec::new();
         if can_post {
@@ -143,7 +149,7 @@ pub fn wire(ui: &AppWindow) {
         }
         items.push(entry("forward", &tr!("Forward"), FORWARD));
         items.push(entry("choose", &tr!("Select"), CHOOSE));
-        if can_post {
+        if can_delete {
             items.push(separator());
             items.push(danger("delete", &tr!("Delete"), DELETE));
         }

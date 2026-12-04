@@ -221,7 +221,8 @@ impl LayoutWithoutLineBreaksBuilder {
                         builder.push(parley::StyleProperty::Underline(true), span.range);
                     }
                     Style::Link => {
-                        builder.push(parley::StyleProperty::Underline(true), span.range.clone());
+                        // OXIGRAM patch: links are coloured, not underlined, as
+                        // in Telegram Desktop.
                         builder.push(
                             parley::StyleProperty::Brush(Brush {
                                 override_fill_color: None,

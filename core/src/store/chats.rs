@@ -20,6 +20,7 @@ pub struct DialogRow {
     /// ID of the last message, to tell whether an own one was read.
     pub last_id: i32,
     pub unread: i32,
+    pub details: DialogDetails,
     pub pinned: bool,
     /// Lives in the Archive folder rather than the main list.
     pub archived: bool,
@@ -45,6 +46,17 @@ pub struct DialogRow {
     pub can_post: bool,
 }
 
+/// Fresh dialog metadata. Cached rows are usable before it arrives.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DialogDetails {
+    pub verified: bool,
+    pub unread_mentions: i32,
+    pub last_sender: String,
+    pub last_kind: String,
+    pub last_has_image: bool,
+}
+
 /// What Telegram reveals about when a user was last online.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -62,6 +74,13 @@ pub struct MessageRow {
     pub peer_id: i64,
     pub sender_id: Option<i64>,
     pub sender_name: String,
+    /// The sender's profile photo, for the avatar beside the message. Not
+    /// cached (see `waveform`): rows from disk draw initials until fresh
+    /// history brings it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sender_photo: Option<String>,
+    pub unread_mention: bool,
+    pub sender_rank: String,
     pub date: i64,
     pub text: String,
     /// "text", or what stands in for content the client does not render yet.
@@ -92,8 +111,8 @@ pub struct MessageRow {
     pub reactions: Vec<Reaction>,
     /// The message this one answers, in the same chat.
     pub reply_to_id: Option<i32>,
-    /// A channel post's comments: how many there are, 0 when it has no
-    /// discussion group.
+    /// A channel post's comments (0 when it has no discussion group), or in
+    /// a group the replies to the message.
     pub comments: i32,
     /// Formatting and links inside `text` (offsets in UTF-16 units, as in
     /// JavaScript strings).
@@ -133,6 +152,56 @@ pub struct Entity {
     pub target: Option<String>,
 }
 
+/// A UTF-16 entity's byte range, excluding invalid or partial code points.
+pub fn entity_byte_range(text: &str, offset: i32, length: i32) -> Option<(usize, usize)> {
+    let start = usize::try_from(offset).ok()?;
+    let end = usize::try_from(offset.checked_add(length)?).ok()?;
+    if end <= start { return None; }
+    let mut bytes = None;
+    let mut utf16 = 0;
+    for (byte, character) in text.char_indices().chain(std::iter::once((text.len(), '\0'))) {
+        if utf16 == start { bytes = Some(byte); }
+        if utf16 == end { return Some((bytes?, byte)); }
+        if utf16 > end { break; }
+        utf16 += character.len_utf16();
+    }
+    None
+}
+
+/// Ordered, non-overlapping ranges of spoiler text.
+pub fn spoiler_ranges(text: &str, entities: &[Entity]) -> Vec<(usize, usize)> {
+    let mut ranges: Vec<_> = entities.iter().filter(|entity| entity.kind == "spoiler")
+        .filter_map(|entity| entity_byte_range(text, entity.offset, entity.length)).collect();
+    ranges.sort_unstable();
+    let mut joined: Vec<(usize, usize)> = Vec::new();
+    for (start, end) in ranges {
+        if let Some((_, last_end)) = joined.last_mut() && start < *last_end {
+            *last_end = (*last_end).max(end);
+        } else {
+            joined.push((start, end));
+        }
+    }
+    joined
+}
+
+pub fn mask_spoilers<'a>(text: &'a str, entities: &[Entity]) -> std::borrow::Cow<'a, str> {
+    let ranges = spoiler_ranges(text, entities);
+    if ranges.is_empty() { return std::borrow::Cow::Borrowed(text); }
+    let mut masked = String::with_capacity(text.len());
+    let mut at = 0;
+    for (start, end) in ranges {
+        masked.push_str(&text[at..start]);
+        mask_spoiler(&mut masked, &text[start..end]);
+        at = end;
+    }
+    masked.push_str(&text[at..]);
+    std::borrow::Cow::Owned(masked)
+}
+
+pub fn mask_spoiler(out: &mut String, text: &str) {
+    out.extend(text.chars().map(|c| if c.is_whitespace() { c } else { '▰' }));
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct WebPreview {
@@ -140,6 +209,8 @@ pub struct WebPreview {
     pub site: String,
     pub title: String,
     pub description: String,
+    #[serde(default)]
+    pub video: bool,
 }
 
 /// One reaction under a message, as Telegram counts it.
@@ -333,6 +404,7 @@ pub fn load_dialogs(conn: &Connection) -> rusqlite::Result<Vec<DialogRow>> {
             last_date: row.get(4)?,
             last_outgoing: row.get(5)?,
             unread: row.get(6)?,
+            details: DialogDetails::default(),
             pinned: row.get(7)?,
             archived: row.get(8)?,
             photo_id: row.get(9)?,
@@ -508,6 +580,9 @@ pub fn load_messages(
                 duration: row.get(19)?,
                 comments: row.get(20)?,
                 waveform: Vec::new(),
+                sender_photo: None,
+                unread_mention: false,
+                sender_rank: String::new(),
                 track: String::new(),
                 buttons: Vec::new(),
             })
@@ -531,6 +606,7 @@ mod tests {
             last_outgoing: false,
             last_id: 0,
             unread: 3,
+            details: Default::default(),
             pinned: false,
             archived: false,
             photo_id: None,
@@ -568,6 +644,9 @@ mod tests {
             web: None,
             duration: 0,
             waveform: Vec::new(),
+            sender_photo: None,
+            unread_mention: false,
+            sender_rank: String::new(),
             track: String::new(),
             buttons: Vec::new(),
         }

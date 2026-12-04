@@ -7,11 +7,14 @@ use std::sync::OnceLock;
 
 use oxigram_core::tr;
 use serde::{Deserialize, Serialize};
-use slint::{ModelRc, VecModel};
+use slint::platform::WindowEvent;
+use slint::winit_030::WinitWindowAccessor;
+use slint::{ComponentHandle, ModelRc, VecModel, Window};
 
 use crate::{AppWindow, SaverOption, menus, ui, with_app};
 
 const FILE: &str = "native-settings.json";
+const INTERFACE_SCALES: [u32; 12] = [75, 85, 93, 100, 112, 125, 150, 175, 200, 225, 250, 300];
 /// How many chats from the top get their history fetched ahead of time.
 pub const PREFETCH_CHATS: usize = 10;
 /// Matches the first page a chat loads when opened.
@@ -56,6 +59,9 @@ pub struct Settings {
     /// "small", "normal" or "large" message text.
     #[serde(rename = "textSize")]
     pub text_size: String,
+    /// Absolute UI scale as a percentage; zero follows the system.
+    #[serde(rename = "interfaceScale")]
+    pub interface_scale: u32,
     /// "Проверять обновления автоматически": one request a day to GitHub.
     #[serde(rename = "autoUpdate")]
     pub auto_update: bool,
@@ -82,6 +88,7 @@ impl Default for Settings {
             autostart: false,
             light_theme: false,
             text_size: "normal".to_owned(),
+            interface_scale: 0,
             auto_update: true,
             update_checked: 0,
             auto_lock: 60,
@@ -198,6 +205,26 @@ fn cycle_language() {
 
 pub fn wire(window: &AppWindow) {
     window.on_cycle_text_size(cycle_text_size);
+    window.on_cycle_interface_scale(|| {
+        let Some(scale) = with_app(|app| app.settings.interface_scale) else { return };
+        let next = match scale {
+            85 => 93,
+            93 => 100,
+            100 => 112,
+            112 => 125,
+            125.. => 0,
+            _ => 85,
+        };
+        if let Some(ui) = ui() {
+            set_interface_scale(&ui, next);
+        }
+    });
+    window.on_adjust_interface_scale(|increase| {
+        let Some(ui) = ui() else { return };
+        if let Some(scale) = next_interface_scale(ui.window().scale_factor(), increase) {
+            set_interface_scale(&ui, scale);
+        }
+    });
     window.on_cycle_language(cycle_language);
     window.set_language_label(language_label(&Settings::load().language).into());
     apply_look(window);
@@ -242,9 +269,15 @@ pub fn wire(window: &AppWindow) {
                     app.refresh_all_rows();
                 });
             }
+            "autoplayGifs" => {
+                with_app(|app| app.refresh_all_rows());
+            }
             // Cells waiting for a click start loading, or the other way round.
             "autoloadImages" => {
-                with_app(|app| app.refresh_all_rows());
+                with_app(|app| {
+                    app.refresh_dialogs();
+                    app.refresh_all_rows();
+                });
             }
             _ => {}
         }
@@ -270,7 +303,6 @@ fn size_label(size: &str) -> String {
 
 /// Puts the theme and the text size from the settings on screen.
 pub fn apply_look(ui: &AppWindow) {
-    use slint::ComponentHandle;
     let Some((light, size)) = with_app(|app| (app.settings.light_theme, app.settings.text_size.clone())) else {
         return;
     };
@@ -297,8 +329,66 @@ fn cycle_text_size() {
 }
 
 pub(crate) fn fill(ui: &AppWindow) {
-    let options = with_app(|app| app.settings.options()).unwrap_or_default();
+    let (options, scale) = with_app(|app| (app.settings.options(), app.settings.interface_scale))
+        .unwrap_or_default();
     ui.set_saver_options(ModelRc::new(VecModel::from(options)));
+    set_interface_scale_label(ui, scale);
+}
+
+fn set_interface_scale_label(ui: &AppWindow, scale: u32) {
+    ui.set_interface_scale(if scale == 0 { tr!("System") } else { format!("{scale}%") }.into());
+}
+
+fn next_interface_scale(current: f32, increase: bool) -> Option<u32> {
+    if increase {
+        INTERFACE_SCALES.into_iter().find(|&scale| scale as f32 / 100.0 > current)
+    } else {
+        INTERFACE_SCALES.into_iter().rev().find(|&scale| scale as f32 / 100.0 < current)
+    }
+}
+
+fn set_interface_scale(ui: &AppWindow, scale: u32) {
+    with_app(|app| {
+        app.settings.interface_scale = scale;
+        app.settings.save();
+    });
+    let window = ui.window();
+    if scale == 0 {
+        let system_scale = std::env::var("SLINT_SCALE_FACTOR")
+            .ok()
+            .and_then(|value| value.parse::<f32>().ok())
+            .filter(|factor| factor.is_finite() && *factor > 0.0)
+            .or_else(|| window.with_winit_window(|native| native.scale_factor() as f32));
+        if let Some(factor) = system_scale {
+            apply_window_scale(window, factor);
+        }
+    } else {
+        apply_window_scale(window, scale as f32 / 100.0);
+    }
+    set_interface_scale_label(ui, scale);
+}
+
+/// Reapply a fixed preference when the native window is created or changes monitors.
+pub(crate) fn apply_saved_interface_scale(window: &Window) -> bool {
+    let scale = with_app(|app| app.settings.interface_scale).unwrap_or(0);
+    if (INTERFACE_SCALES[0]..=*INTERFACE_SCALES.last().unwrap()).contains(&scale) {
+        apply_window_scale(window, scale as f32 / 100.0);
+        return true;
+    }
+    false
+}
+
+fn apply_window_scale(window: &Window, scale_factor: f32) {
+    if window.scale_factor() == scale_factor {
+        return;
+    }
+    let size = window.size();
+    window.dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor });
+    // Lay out the interface again within the same physical window.
+    if size.width > 0 && size.height > 0 {
+        window.dispatch_event(WindowEvent::Resized { size: size.to_logical(scale_factor) });
+    }
+    window.request_redraw();
 }
 
 /// Off drops every decoded photo; on lets the rows ask for theirs again.
@@ -312,6 +402,7 @@ fn apply_avatars(on: bool) {
         // Rebuilding the model re-creates the visible rows, which ask for
         // their photos again through `want-avatar`.
         app.refresh_dialogs();
+        app.refresh_all_rows();
         if let Some(ui) = app.ui.upgrade() {
             app.show_chat_photo(&ui);
             if !on {

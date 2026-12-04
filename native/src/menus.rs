@@ -112,6 +112,7 @@ pub fn show_me(me: &Me) {
     let fetch = with_app(|app| {
         let changed = app.me_id != me.id || app.me_photo_id != me.photo_id;
         app.me_id = me.id;
+        app.me_name.clone_from(&me.name);
         app.me_photo_id = me.photo_id.clone();
         changed
     });
@@ -261,7 +262,7 @@ pub(crate) fn dialog_action(peer: i64, name: &str) {
                             if open {
                                 app.chat = None;
                                 // Late replies for this chat are dropped.
-                                app.generation += 1;
+                                app.reset_history_generation();
                                 app.set_messages(Vec::new());
                                 if let Some(ui) = app.ui.upgrade() {
                                     ui.set_chat_open(false);

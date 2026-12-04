@@ -445,6 +445,9 @@ msgstr "Звичайний"
 msgid "Disabled"
 msgstr "Вимкнено"
 
+msgid "Archived chats"
+msgstr "Архів"
+
 msgid "Search in archive"
 msgstr "Пошук в архіві"
 
@@ -1525,9 +1528,6 @@ msgstr[0] "{n} коментар"
 msgstr[1] "{n} коментарі"
 msgstr[2] "{n} коментарів"
 
-msgid "Incoming call"
-msgstr "Вхідний виклик"
-
 msgid "Answer it in the Telegram app: calls are not supported yet"
 msgstr "Відповісти можна в застосунку Telegram: виклики поки не підтримуються"
 
@@ -2148,3 +2148,129 @@ msgstr "Увійти за номером телефону"
 
 msgid "On your phone, open Telegram → Settings → Devices → Link Desktop Device, and point the camera at this code."
 msgstr "На телефоні відкрийте Telegram → Налаштування → Пристрої → Під’єднати пристрій і наведіть камеру на цей код."
+
+msgid "Night Mode"
+msgstr "Нічний режим"
+
+msgid "Version "
+msgstr "Версія "
+
+msgid "Mon"
+msgstr "пн"
+
+msgid "Tue"
+msgstr "вт"
+
+msgid "Wed"
+msgstr "ср"
+
+msgid "Thu"
+msgstr "чт"
+
+msgid "Fri"
+msgstr "пт"
+
+msgid "Sat"
+msgstr "сб"
+
+msgid "Sun"
+msgstr "нд"
+
+msgid "Administrator"
+msgstr "Адміністратор"
+
+msgid "Files"
+msgstr "Файли"
+
+msgid "Links"
+msgstr "Посилання"
+
+msgid "Owner"
+msgstr "Власник"
+
+msgid "Photos"
+msgstr "Фотографії"
+
+msgid "Videos"
+msgstr "Відео"
+
+msgid "Voice messages"
+msgstr "Голосові повідомлення"
+
+msgid "Restart Oxigram to apply interface scale"
+msgstr "Перезапустіть Oxigram, щоб застосувати масштаб інтерфейсу"
+
+msgid "System"
+msgstr "Як у системі"
+
+msgid "Could not open microphone: {}"
+msgstr "Не вдалося відкрити мікрофон: {}"
+
+msgid "Microphone disconnected"
+msgstr "Мікрофон від’єднано"
+
+msgid "No microphone found"
+msgstr "Мікрофон не знайдено"
+
+msgid "Recording is too short"
+msgstr "Запис надто короткий"
+
+msgid "Unsupported microphone format"
+msgstr "Непідтримуваний формат мікрофона"
+
+msgid "No saved GIFs"
+msgstr "Немає збережених GIF"
+
+msgid "No stickers found"
+msgstr "Стікери не знайдено"
+
+msgid "Close"
+msgstr "Закрити"
+
+msgid "Copy invite link"
+msgstr "Копіювати посилання-запрошення"
+
+msgid "Emoji"
+msgstr "Емодзі"
+
+msgid "Global results"
+msgstr "Глобальні результати"
+
+msgid "Interface scale"
+msgstr "Масштаб інтерфейсу"
+
+msgid "Manage"
+msgstr "Керування"
+
+msgid "Members"
+msgstr "Учасники"
+
+msgid "More"
+msgstr "Більше"
+
+msgid "Recording {}"
+msgstr "Запис {}"
+
+msgid "Shared media"
+msgstr "Спільні медіафайли"
+
+msgid "Stickers"
+msgstr "Стікери"
+
+msgid "{n} message found"
+msgid_plural "{n} messages found"
+msgstr[0] "Знайдено {n} повідомлення"
+msgstr[1] "Знайдено {n} повідомлення"
+msgstr[2] "Знайдено {n} повідомлень"
+
+msgid "No commands found"
+msgstr "Команди не знайдено"
+
+msgid "Load more"
+msgstr "Завантажити ще"
+
+msgid "Pinned Message"
+msgstr "Закріплене повідомлення"
+
+msgid "Pinned Message #{}"
+msgstr "Закріплене повідомлення #{}"

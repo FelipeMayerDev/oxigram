@@ -1,0 +1,900 @@
+use std::sync::Arc;
+
+use chrono::{Local, NaiveDate};
+use eframe::egui::{
+    self, Align2, Color32, CornerRadius, FontId, Galley, Rect, Shape, Stroke, TextureHandle,
+    Ui, pos2, vec2,
+};
+use oxigram_core::store::chats::{self, InlineButton, MessageRow};
+
+use crate::appearance::{self, strong};
+use crate::dev_style::Theme;
+use crate::rich_text::{self, LinkSpan};
+
+pub struct Bubble {
+    pub width: f32,
+    pub height: f32,
+    pub buttons_height: f32,
+    sender: Option<Arc<Galley>>,
+    rank: Option<Arc<Galley>>,
+    reply_name: Option<Arc<Galley>>,
+    reply_text: Option<Arc<Galley>>,
+    reply_color: Color32,
+    body: Option<Arc<Galley>>,
+    pub links: Vec<LinkSpan>,
+    pub has_spoiler: bool,
+    preview: Vec<Arc<Galley>>,
+    voice_label: Option<Arc<Galley>>,
+    reactions: Vec<(String, String, f32, bool)>, // (emoji, display, pill_width, mine)
+    meta: Arc<Galley>,
+    pub media: f32,
+    standalone_media: bool,
+    pub day: Option<String>,
+    attached_top: bool,
+    pub tail: bool,
+    pub avatar: bool,
+    pub left_aligned: bool,
+    pub group: bool,
+    pub pad_x: f32,
+    pub pad_y: f32,
+    pub gap_below: f32,
+}
+
+pub struct PaintOutput {
+    pub bounds: Rect,
+    pub reply_rect: Option<Rect>,
+    pub reactions: Vec<(Rect, String)>,
+    pub buttons: Vec<(Rect, InlineButton)>,
+    pub body_rect: Option<Rect>,
+    pub links: Vec<(Rect, String)>,
+}
+
+pub fn local_date(unix: i64) -> Option<NaiveDate> {
+    chrono::DateTime::from_timestamp(unix, 0).map(|dt| dt.with_timezone(&Local).date_naive())
+}
+
+pub fn local_time(unix: i64) -> String {
+    chrono::DateTime::from_timestamp(unix, 0)
+        .map(|dt| dt.with_timezone(&Local).format("%H:%M").to_string())
+        .unwrap_or_default()
+}
+
+pub fn attachment_label(row: &MessageRow) -> Option<String> {
+    let base = match row.kind.as_str() {
+        "photo" => "Foto",
+        "video" => "Vídeo",
+        "gif" => "GIF",
+        "voice" => "Mensagem de voz",
+        "audio" => "Áudio",
+        "sticker" => "Sticker",
+        "document" => "Arquivo",
+        "poll" => "Enquete",
+        "location" => "Localização",
+        "contact" => "Contato",
+        _ => return None,
+    };
+    if row.kind == "audio" && !row.track.is_empty() {
+        return Some(format!("🎵 {}", row.track));
+    }
+    if !row.file_name.is_empty() && row.kind == "document" {
+        let size = if row.file_size > 0 {
+            format!(" · {}", rich_text::format_file_size(row.file_size))
+        } else {
+            String::new()
+        };
+        return Some(format!("📄 {}{size}", row.file_name));
+    }
+    if matches!(row.kind.as_str(), "voice" | "audio" | "video") && row.duration > 0 {
+        return Some(format!(
+            "{base} · {}:{:02}",
+            row.duration / 60,
+            row.duration % 60
+        ));
+    }
+    Some(base.to_owned())
+}
+
+impl Bubble {
+    pub fn measure(
+        ui: &Ui,
+        rows: &[MessageRow],
+        index: usize,
+        limit: f32,
+        group: bool,
+        left_align_out: bool,
+        revealed_spoiler: bool,
+        theme: Theme,
+    ) -> Self {
+        let row = &rows[index];
+        let colors = theme.colors;
+        let metrics = theme.metrics;
+        let pad_x = metrics.bubble_pad_x;
+        let pad_y = metrics.bubble_pad_y;
+
+        let previous = index.checked_sub(1).and_then(|i| rows.get(i));
+        let next = rows.get(index + 1);
+        let cur_date = local_date(row.date);
+        let new_day = previous.and_then(|r| local_date(r.date)) != cur_date || previous.is_none();
+        let day = new_day
+            .then_some(cur_date)
+            .flatten()
+            .map(rich_text::format_day_pill);
+
+        let joins = |a: &MessageRow, b: &MessageRow| {
+            a.outgoing == b.outgoing
+                && a.sender_id == b.sender_id
+                && b.date.saturating_sub(a.date) < 900
+                && local_date(a.date) == local_date(b.date)
+        };
+        let attached_top = previous.is_some_and(|p| joins(p, row));
+        let tail = next.is_none_or(|n| !joins(row, n));
+        let left_aligned = !row.outgoing || left_align_out;
+        let show_sender = group
+            && (!row.outgoing || left_align_out)
+            && !row.sender_name.is_empty()
+            && !attached_top;
+        let avatar = group && (!row.outgoing || left_align_out) && tail && !row.sender_name.is_empty();
+
+        let inner = (limit - pad_x * 2.0).max(80.0);
+        let foreground = if row.outgoing { colors.text_out } else { colors.text };
+        let date_color = if row.outgoing { colors.date_out } else { colors.date_in };
+        let layout_plain =
+            |text: &str, font, color, w| ui.painter().layout(text.to_owned(), font, color, w);
+
+        let sender = show_sender.then(|| {
+            let name_color = if row.outgoing {
+                colors.link_out
+            } else {
+                appearance::peer_name_color(row.sender_id.unwrap_or_default())
+            };
+            layout_plain(&row.sender_name, strong(13.0), name_color, inner)
+        });
+        let rank = (show_sender && !row.sender_rank.is_empty()).then(|| {
+            layout_plain(
+                &row.sender_rank,
+                FontId::proportional(11.5),
+                if row.outgoing { colors.date_out } else { colors.muted },
+                (inner * 0.45).max(40.0),
+            )
+        });
+
+        let (reply_name, reply_text, reply_color) = if let Some(reply_id) = row.reply_to_id {
+            let target = rows
+                .binary_search_by_key(&reply_id, |r| r.id)
+                .ok()
+                .and_then(|i| rows.get(i));
+            let bar_color = if row.outgoing {
+                colors.reply_out_bar
+            } else if let Some(t) = target {
+                appearance::peer_name_color(t.sender_id.unwrap_or(t.peer_id))
+            } else {
+                colors.reply_in_bar
+            };
+            let name = target
+                .map(|t| {
+                    if t.sender_name.is_empty() {
+                        if t.outgoing { "Você" } else { "Mensagem" }
+                    } else {
+                        t.sender_name.as_str()
+                    }
+                })
+                .unwrap_or("Resposta");
+            let excerpt = target
+                .map(|t| {
+                    if !t.text.is_empty() {
+                        chats::mask_spoilers(&t.text, &t.entities)
+                            .lines()
+                            .next()
+                            .unwrap_or_default()
+                            .chars()
+                            .take(64)
+                            .collect::<String>()
+                    } else {
+                        attachment_label(t).unwrap_or_else(|| "Mídia".into())
+                    }
+                })
+                .unwrap_or_else(|| "Mensagem original".into());
+            let r_w = (inner - 14.0).max(40.0);
+            (
+                Some(layout_plain(name, strong(12.0), bar_color, r_w)),
+                Some(layout_plain(&excerpt, FontId::proportional(12.0), foreground, r_w)),
+                bar_color,
+            )
+        } else {
+            (None, None, colors.reply_in_bar)
+        };
+
+        let has_media = (row.image_w > 0 && row.image_h > 0)
+            || (row.playable && matches!(row.kind.as_str(), "gif" | "video"));
+
+        let mut links = Vec::new();
+        let mut has_spoiler = false;
+        let body = if !row.text.is_empty() {
+            let (job, found_links, spoiler) = rich_text::build_message_job(
+                &row.text,
+                &row.entities,
+                row.outgoing,
+                revealed_spoiler,
+                inner,
+                colors,
+            );
+            links = found_links;
+            has_spoiler = spoiler;
+            Some(ui.painter().layout_job(job))
+        } else if !has_media {
+            attachment_label(row).map(|label| {
+                layout_plain(&label, FontId::proportional(13.5), foreground, inner)
+            })
+        } else {
+            None
+        };
+
+        let preview = row
+            .web
+            .iter()
+            .flat_map(|web| {
+                [
+                    (&web.site, strong(12.5), if row.outgoing { colors.link_out } else { colors.link_in }),
+                    (&web.title, strong(13.0), foreground),
+                    (&web.description, FontId::proportional(12.5), foreground),
+                ]
+            })
+            .filter(|(label, _, _)| !label.is_empty())
+            .map(|(label, font, color)| {
+                let text: String = label.chars().take(180).collect();
+                layout_plain(&text, font, color, (inner - 14.0).max(40.0))
+            })
+            .collect::<Vec<_>>();
+
+        let voice = matches!(row.kind.as_str(), "audio" | "voice");
+        let voice_label = (voice && row.duration > 0 && !row.text.is_empty()).then(|| {
+            layout_plain(
+                &format!("▶ {}:{:02}", row.duration / 60, row.duration % 60),
+                strong(12.0),
+                if row.outgoing { colors.link_out } else { colors.accent },
+                inner,
+            )
+        });
+
+        let mut reactions = Vec::new();
+        for reaction in &row.reactions {
+            if reaction.emoji.is_empty() {
+                continue;
+            }
+            let glyph = if reaction.emoji == "❤" { "❤️" } else { &reaction.emoji };
+            let display = format!("{glyph} {}", rich_text::format_compact_count(reaction.count));
+            let w = ui
+                .painter()
+                .layout_no_wrap(display.clone(), strong(12.0), colors.text)
+                .size()
+                .x
+                + 16.0;
+            reactions.push((reaction.emoji.clone(), display, w.max(42.0), reaction.mine));
+        }
+
+        // Metadata text: [↩ N  ][editada  ]HH:MM
+        let mut meta_parts = Vec::new();
+        if row.comments > 0 {
+            meta_parts.push(format!("↩ {}", rich_text::format_compact_count(row.comments)));
+        }
+        if row.edited {
+            meta_parts.push("editada".to_owned());
+        }
+        meta_parts.push(local_time(row.date));
+        let meta_str = meta_parts.join("  ");
+        let meta_color = if has_media && body.is_none() && preview.is_empty() && reply_name.is_none() && sender.is_none() && reactions.is_empty() {
+            Color32::from_rgba_unmultiplied(255, 255, 255, 242)
+        } else {
+            date_color
+        };
+        let meta = ui
+            .painter()
+            .layout_no_wrap(meta_str, FontId::proportional(11.5), meta_color);
+        let ticks_w = if row.outgoing { 16.0 } else { 0.0 };
+        let meta_total_w = meta.size().x + ticks_w;
+
+        let standalone_media = has_media
+            && body.is_none()
+            && reply_name.is_none()
+            && sender.is_none()
+            && preview.is_empty()
+            && reactions.is_empty();
+
+        // Inline time if single-line body (or last line of multi-line body) has room on the right.
+        let (inline_time, inline_width) = if !has_media
+            && preview.is_empty()
+            && voice_label.is_none()
+            && reactions.is_empty()
+            && let Some(body) = &body
+            && let Some(last_row) = body.rows.last()
+        {
+            let last_w = last_row.size.x;
+            if last_w + meta_total_w + 12.0 <= inner {
+                (true, (last_w + meta_total_w + 12.0).max(body.size().x))
+            } else {
+                (false, body.size().x.max(meta_total_w))
+            }
+        } else {
+            (false, meta_total_w)
+        };
+
+        let sender_line_w = match (&sender, &rank) {
+            (Some(s), Some(r)) => s.size().x + r.size().x + 14.0,
+            (Some(s), None) => s.size().x,
+            _ => 0.0,
+        };
+        let reply_w = match (&reply_name, &reply_text) {
+            (Some(n), Some(t)) => n.size().x.max(t.size().x) + 16.0,
+            _ => 0.0,
+        };
+        let reactions_line_w = if reactions.is_empty() {
+            0.0
+        } else {
+            reactions.iter().map(|r| r.2 + 5.0).sum::<f32>().min(inner)
+        };
+
+        let content_max_w = [
+            inline_width,
+            sender_line_w,
+            reply_w,
+            body.as_ref().map_or(0.0, |b| b.size().x),
+            voice_label.as_ref().map_or(0.0, |v| v.size().x),
+            reactions_line_w,
+        ]
+        .into_iter()
+        .chain(preview.iter().map(|g| g.size().x + 14.0))
+        .fold(0.0_f32, f32::max);
+
+        let width = if standalone_media {
+            let ratio = if row.image_w > 0 && row.image_h > 0 {
+                row.image_w as f32 / row.image_h as f32
+            } else {
+                16.0 / 9.0
+            };
+            let target_h = 340.0_f32;
+            (target_h * ratio).clamp(180.0, limit).floor()
+        } else if has_media || !preview.is_empty() {
+            limit
+        } else {
+            (content_max_w + pad_x * 2.0)
+                .max(if voice { 220.0 } else { 80.0 })
+                .min(limit)
+                .ceil()
+        };
+
+        let media = if has_media {
+            let ratio = if row.web.is_some() || row.image_w <= 0 {
+                9.0 / 16.0
+            } else {
+                row.image_h as f32 / row.image_w as f32
+            };
+            let media_w = if standalone_media {
+                width
+            } else if row.web.is_some() {
+                (width - pad_x * 2.0 - 12.0).max(80.0)
+            } else {
+                (width - pad_x * 2.0).max(80.0)
+            };
+            (media_w * ratio).clamp(80.0, 360.0).round()
+        } else {
+            0.0
+        };
+
+        // Compute reaction pill wrapping height.
+        let reactions_height = if reactions.is_empty() {
+            0.0
+        } else {
+            let avail = (width - pad_x * 2.0).max(60.0);
+            let mut x = 0.0;
+            let mut rows_count = 1usize;
+            for (_, _, pw, _) in &reactions {
+                if x > 0.0 && x + pw > avail {
+                    rows_count += 1;
+                    x = *pw + 5.0;
+                } else {
+                    x += *pw + 5.0;
+                }
+            }
+            rows_count as f32 * 26.0 + 4.0
+        };
+
+        let height = if standalone_media {
+            media
+        } else {
+            let mut h = pad_y * 2.0;
+            if let Some(s) = &sender {
+                h += s.size().y + 3.0;
+            }
+            if let (Some(rn), Some(rt)) = (&reply_name, &reply_text) {
+                h += rn.size().y + rt.size().y + 12.0;
+            }
+            if media > 0.0 && preview.is_empty() {
+                h += media + if body.is_some() { 6.0 } else { 4.0 };
+            }
+            if let Some(b) = &body {
+                h += b.size().y + 2.0;
+            }
+            if let Some(v) = &voice_label {
+                h += v.size().y + 4.0;
+            }
+            if !preview.is_empty() {
+                h += preview.iter().map(|g| g.size().y + 2.0).sum::<f32>() + 12.0;
+                if media > 0.0 {
+                    h += media + 6.0;
+                }
+            }
+            if reactions_height > 0.0 {
+                h += reactions_height;
+            }
+            if !inline_time {
+                h += meta.size().y + 2.0;
+            }
+            h.max(32.0)
+        };
+
+        let buttons_height = if row.buttons.is_empty() {
+            0.0
+        } else {
+            row.buttons.len() as f32 * 35.0 + 3.0
+        };
+
+        let gap_below = if tail {
+            metrics.bubble_gap
+        } else {
+            metrics.bubble_gap_grouped
+        };
+
+        Self {
+            width,
+            height,
+            buttons_height,
+            sender,
+            rank,
+            reply_name,
+            reply_text,
+            reply_color,
+            body,
+            links,
+            has_spoiler,
+            preview,
+            voice_label,
+            reactions,
+            meta,
+            media,
+            standalone_media,
+            day,
+            attached_top,
+            tail,
+            avatar,
+            left_aligned,
+            group,
+            pad_x,
+            pad_y,
+            gap_below,
+        }
+    }
+
+    pub fn extent(&self) -> f32 {
+        self.height
+            + self.buttons_height
+            + if self.day.is_some() { 38.0 } else { 0.0 }
+            + self.gap_below
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn paint(
+        &self,
+        ui: &Ui,
+        history: Rect,
+        top: f32,
+        row: &MessageRow,
+        image: Option<&TextureHandle>,
+        sender_avatar: Option<&TextureHandle>,
+        read_outbox: i32,
+        highlight_alpha: f32,
+        theme: Theme,
+    ) -> PaintOutput {
+        let p = ui.painter();
+        let colors = theme.colors;
+        let metrics = theme.metrics;
+        let mut top = top;
+
+        if let Some(day) = &self.day {
+            paint_date_pill(p, history.center().x, top + 16.0, day, colors);
+            top += 38.0;
+        }
+
+        let avatar_space = if self.group {
+            metrics.chat_avatar + 22.0
+        } else {
+            14.0
+        };
+        let x = if self.left_aligned {
+            history.left() + avatar_space
+        } else {
+            (history.right() - self.width - 14.0).max(history.left() + 14.0)
+        };
+        let rect = Rect::from_min_size(pos2(x, top), vec2(self.width, self.height));
+
+        let r_lg = metrics.bubble_radius_large.round() as u8;
+        let r_sm = metrics.bubble_radius_small.round() as u8;
+        let corners = if self.left_aligned {
+            CornerRadius {
+                nw: if self.attached_top { r_sm } else { r_lg },
+                ne: r_lg,
+                sw: r_sm,
+                se: r_lg,
+            }
+        } else {
+            CornerRadius {
+                nw: r_lg,
+                ne: if self.attached_top { r_sm } else { r_lg },
+                sw: r_lg,
+                se: r_sm,
+            }
+        };
+        // Non-grouped standalone bubble uses full large radius on non-tail bottom corner too.
+        let corners = if !self.attached_top && self.tail {
+            if self.left_aligned {
+                CornerRadius { nw: r_lg, ne: r_lg, sw: r_sm, se: r_lg }
+            } else {
+                CornerRadius { nw: r_lg, ne: r_lg, sw: r_lg, se: r_sm }
+            }
+        } else {
+            corners
+        };
+
+        let bubble_fill = if row.outgoing {
+            colors.bubble_out
+        } else {
+            colors.bubble_in
+        };
+
+        if self.avatar {
+            let av_r = metrics.chat_avatar * 0.5;
+            let center = pos2(history.left() + 12.0 + av_r, rect.bottom() - av_r);
+            if let Some(tex) = sender_avatar {
+                let area = Rect::from_center_size(center, vec2(metrics.chat_avatar, metrics.chat_avatar));
+                egui::Image::new((tex.id(), area.size()))
+                    .corner_radius(av_r.round() as u8)
+                    .paint_at(ui, area);
+            } else {
+                appearance::draw_initials_avatar(
+                    p,
+                    center,
+                    av_r,
+                    row.sender_id.unwrap_or(row.peer_id),
+                    &row.sender_name,
+                );
+            }
+        }
+
+        let mut reply_rect = None;
+        let mut body_rect = None;
+        let mut reaction_rects = Vec::new();
+        let mut button_rects = Vec::new();
+
+        if self.standalone_media {
+            p.rect_filled(rect, corners, colors.bubble_in);
+            if let Some(tex) = image {
+                let size = tex.size_vec2();
+                let scale = (rect.width() / size.x).max(rect.height() / size.y);
+                let visible = rect.size() / (size * scale);
+                let uv = Rect::from_center_size(pos2(0.5, 0.5), visible);
+                egui::Image::new((tex.id(), rect.size()))
+                    .uv(uv)
+                    .corner_radius(corners)
+                    .paint_at(ui, rect);
+            }
+            // Floating dark translucent timestamp pill at bottom-right.
+            let ticks_w = if row.outgoing { 15.0 } else { 0.0 };
+            let pill_w = self.meta.size().x + ticks_w + 14.0;
+            let pill_h = self.meta.size().y + 5.0;
+            let pill = Rect::from_min_size(
+                pos2(rect.right() - pill_w - 6.0, rect.bottom() - pill_h - 6.0),
+                vec2(pill_w, pill_h),
+            );
+            p.rect_filled(
+                pill,
+                (pill_h * 0.5).round() as u8,
+                Color32::from_rgba_unmultiplied(0, 0, 0, 128),
+            );
+            p.galley(
+                pos2(pill.left() + 7.0, pill.center().y - self.meta.size().y * 0.5),
+                self.meta.clone(),
+                Color32::WHITE,
+            );
+            if row.outgoing {
+                appearance::draw_checkmarks(
+                    p,
+                    pos2(pill.right() - 7.0, pill.center().y),
+                    row.id <= read_outbox,
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 240),
+                );
+            }
+        } else {
+            p.rect_filled(rect, corners, bubble_fill);
+            if self.tail {
+                appearance::draw_bubble_tail(p, rect, !self.left_aligned, bubble_fill);
+            }
+
+            let inner_x = x + self.pad_x;
+            let inner_w = rect.width() - self.pad_x * 2.0;
+            let mut y = top + self.pad_y;
+
+            if let Some(sender) = &self.sender {
+                p.galley(pos2(inner_x, y), sender.clone(), colors.accent);
+                if let Some(rank) = &self.rank {
+                    let rx = (rect.right() - self.pad_x - rank.size().x)
+                        .max(inner_x + sender.size().x + 8.0);
+                    p.galley(pos2(rx, y + 1.0), rank.clone(), colors.muted);
+                }
+                y += sender.size().y + 3.0;
+            }
+
+            if let (Some(rn), Some(rt)) = (&self.reply_name, &self.reply_text) {
+                let rh = rn.size().y + rt.size().y + 7.0;
+                let area = Rect::from_min_size(pos2(inner_x, y), vec2(inner_w, rh));
+                let r_bg = if row.outgoing {
+                    colors.reply_out_bg
+                } else {
+                    colors.reply_in_bg
+                };
+                p.rect_filled(area, 5, r_bg);
+                p.rect_filled(
+                    Rect::from_min_size(area.min, vec2(2.5, area.height())),
+                    2,
+                    self.reply_color,
+                );
+                let clip = p.with_clip_rect(area.shrink2(vec2(5.0, 0.0)));
+                clip.galley(pos2(inner_x + 8.0, y + 3.0), rn.clone(), self.reply_color);
+                clip.galley(
+                    pos2(inner_x + 8.0, y + 3.0 + rn.size().y + 1.0),
+                    rt.clone(),
+                    colors.text,
+                );
+                reply_rect = Some(area);
+                y += rh + 5.0;
+            }
+
+            let is_preview = !self.preview.is_empty();
+            if self.media > 0.0 && !is_preview {
+                let area = Rect::from_min_size(pos2(inner_x, y), vec2(inner_w, self.media));
+                paint_media_box(ui, area, row, image, colors);
+                y += self.media + if self.body.is_some() { 6.0 } else { 4.0 };
+            }
+
+            if let Some(body) = &self.body {
+                let b_rect = Rect::from_min_size(pos2(inner_x, y), body.size());
+                p.galley(pos2(inner_x, y), body.clone(), colors.text);
+                body_rect = Some(b_rect);
+                y += body.size().y + 2.0;
+            }
+
+            if let Some(voice) = &self.voice_label {
+                p.galley(pos2(inner_x, y), voice.clone(), colors.accent);
+                y += voice.size().y + 4.0;
+            }
+
+            if is_preview {
+                let ph = self.preview.iter().map(|l| l.size().y + 2.0).sum::<f32>()
+                    + 10.0
+                    + if self.media > 0.0 { self.media + 6.0 } else { 0.0 };
+                let area = Rect::from_min_size(pos2(inner_x, y), vec2(inner_w, ph));
+                let p_bg = if row.outgoing {
+                    colors.reply_out_bg
+                } else {
+                    colors.reply_in_bg
+                };
+                p.rect_filled(area, 6, p_bg);
+                p.rect_filled(
+                    Rect::from_min_size(area.min, vec2(2.5, ph)),
+                    2,
+                    if row.outgoing { colors.reply_out_bar } else { colors.reply_in_bar },
+                );
+                let mut py = y + 4.0;
+                for line in &self.preview {
+                    p.galley(pos2(inner_x + 9.0, py), line.clone(), colors.text);
+                    py += line.size().y + 2.0;
+                }
+                if self.media > 0.0 {
+                    let m_area = Rect::from_min_size(
+                        pos2(inner_x + 9.0, py + 2.0),
+                        vec2((inner_w - 13.0).max(40.0), self.media),
+                    );
+                    paint_media_box(ui, m_area, row, image, colors);
+                }
+                y += ph + 3.0;
+            }
+
+            if !self.reactions.is_empty() {
+                let mut rx = inner_x;
+                let mut ry = y + 2.0;
+                for (emoji, label, pw, mine) in &self.reactions {
+                    if rx > inner_x && rx + *pw > rect.right() - self.pad_x {
+                        rx = inner_x;
+                        ry += 26.0;
+                    }
+                    let pill = Rect::from_min_size(pos2(rx, ry), vec2(*pw, 22.0));
+                    let fill = if *mine {
+                        colors.badge
+                    } else if row.outgoing {
+                        Color32::from_rgb(0x36, 0x62, 0x8D)
+                    } else {
+                        Color32::from_rgb(0x21, 0x33, 0x47)
+                    };
+                    let fg = if *mine { Color32::WHITE } else { colors.accent };
+                    p.rect_filled(pill, 11, fill);
+                    p.text(pill.center(), Align2::CENTER_CENTER, label, strong(11.5), fg);
+                    reaction_rects.push((pill, emoji.clone()));
+                    rx += *pw + 5.0;
+                }
+            }
+
+            // Timestamp + checkmarks at bottom-right.
+            let ticks_w = if row.outgoing { 15.0 } else { 0.0 };
+            let time_x = rect.right() - self.pad_x - self.meta.size().x - ticks_w;
+            let time_y = rect.bottom() - self.pad_y + 1.0 - self.meta.size().y;
+            p.galley(
+                pos2(time_x, time_y),
+                self.meta.clone(),
+                if row.outgoing { colors.date_out } else { colors.date_in },
+            );
+            if row.outgoing {
+                appearance::draw_checkmarks(
+                    p,
+                    pos2(rect.right() - self.pad_x, time_y + self.meta.size().y * 0.52),
+                    row.id <= read_outbox,
+                    colors.sent_tick,
+                );
+            }
+        }
+
+        // Inline bot keyboard buttons attached directly below bubble.
+        if !row.buttons.is_empty() {
+            let mut by = rect.bottom() + 3.0;
+            for button_row in &row.buttons {
+                if button_row.is_empty() {
+                    continue;
+                }
+                let gap = 3.0;
+                let bw = ((rect.width() - gap * (button_row.len() as f32 - 1.0))
+                    / button_row.len() as f32)
+                    .max(40.0);
+                for (col, btn) in button_row.iter().enumerate() {
+                    let b_rect = Rect::from_min_size(
+                        pos2(rect.left() + col as f32 * (bw + gap), by),
+                        vec2(bw, 32.0),
+                    );
+                    p.rect_filled(b_rect, 7, Color32::from_rgba_unmultiplied(0x24, 0x2F, 0x3D, 0xE6));
+                    p.text(
+                        b_rect.center(),
+                        Align2::CENTER_CENTER,
+                        &btn.text,
+                        strong(12.5),
+                        Color32::WHITE,
+                    );
+                    if btn.kind == "url" {
+                        p.text(
+                            b_rect.right_top() + vec2(-5.0, 3.0),
+                            Align2::RIGHT_TOP,
+                            "↗",
+                            FontId::proportional(10.0),
+                            colors.muted,
+                        );
+                    }
+                    button_rects.push((b_rect, btn.clone()));
+                }
+                by += 35.0;
+            }
+        }
+
+        if highlight_alpha > 0.01 {
+            let alpha = (highlight_alpha * 90.0).round() as u8;
+            p.rect_filled(
+                rect,
+                corners,
+                Color32::from_rgba_unmultiplied(0x6A, 0xB3, 0xF3, alpha),
+            );
+        }
+
+        let links = match (&self.body, body_rect) {
+            (Some(body), Some(body_rect)) => self
+                .links
+                .iter()
+                .filter_map(|link| {
+                    let start = body.job.text.get(..link.start)?.chars().count();
+                    let end = body.job.text.get(..link.end)?.chars().count();
+                    let start = body.pos_from_cursor(egui::text::CCursor::new(start));
+                    let end = body.pos_from_cursor(egui::text::CCursor::new(end));
+                    let rect = Rect::from_two_pos(
+                        body_rect.min + start.min.to_vec2(),
+                        body_rect.min + end.max.to_vec2(),
+                    )
+                    .expand2(vec2(2.0, 1.0));
+                    rect.is_positive().then(|| (rect, link.url.clone()))
+                })
+                .collect(),
+            _ => Vec::new(),
+        };
+
+        PaintOutput {
+            bounds: rect,
+            reply_rect,
+            reactions: reaction_rects,
+            buttons: button_rects,
+            body_rect,
+            links,
+        }
+    }
+}
+
+pub fn paint_date_pill(
+    p: &egui::Painter,
+    center_x: f32,
+    center_y: f32,
+    label: &str,
+    colors: crate::dev_style::Palette,
+) {
+    let galley = p.layout_no_wrap(label.to_owned(), strong(12.0), Color32::WHITE);
+    let w = (galley.size().x + 22.0).max(60.0);
+    let rect = Rect::from_center_size(pos2(center_x, center_y), vec2(w, 23.0));
+    p.rect_filled(rect, 12, colors.service_bg);
+    p.galley(
+        rect.center() - galley.size() * 0.5,
+        galley,
+        Color32::WHITE,
+    );
+}
+
+fn paint_media_box(
+    ui: &Ui,
+    area: Rect,
+    row: &MessageRow,
+    image: Option<&TextureHandle>,
+    colors: crate::dev_style::Palette,
+) {
+    let p = ui.painter();
+    p.rect_filled(area, 8, colors.history_bg);
+    if let Some(tex) = image {
+        let size = tex.size_vec2();
+        let scale = (area.width() / size.x).max(area.height() / size.y);
+        let visible = area.size() / (size * scale);
+        let uv = Rect::from_center_size(pos2(0.5, 0.5), visible);
+        egui::Image::new((tex.id(), area.size()))
+            .uv(uv)
+            .corner_radius(8)
+            .paint_at(ui, area);
+    }
+    if row.kind == "gif" {
+        let badge = Rect::from_min_size(area.left_top() + vec2(6.0, 6.0), vec2(32.0, 18.0));
+        p.rect_filled(badge, 9, Color32::from_rgba_unmultiplied(0, 0, 0, 130));
+        p.text(badge.center(), Align2::CENTER_CENTER, "GIF", strong(10.5), Color32::WHITE);
+    } else if row.kind == "video" && row.duration > 0 {
+        let text = format!("{}:{:02}", row.duration / 60, row.duration % 60);
+        let badge = Rect::from_min_size(area.left_top() + vec2(6.0, 6.0), vec2(40.0, 18.0));
+        p.rect_filled(badge, 9, Color32::from_rgba_unmultiplied(0, 0, 0, 130));
+        p.text(badge.center(), Align2::CENTER_CENTER, text, strong(10.5), Color32::WHITE);
+    }
+    if row
+        .web
+        .as_ref()
+        .is_some_and(|web| web.video || web.site.eq_ignore_ascii_case("youtube"))
+    {
+        let center = area.center();
+        p.rect_filled(
+            Rect::from_center_size(center, vec2(56.0, 38.0)),
+            10,
+            Color32::from_rgba_unmultiplied(232, 49, 49, 200),
+        );
+        p.add(Shape::convex_polygon(
+            vec![
+                center + vec2(-5.0, -8.0),
+                center + vec2(-5.0, 8.0),
+                center + vec2(9.0, 0.0),
+            ],
+            Color32::WHITE,
+            Stroke::NONE,
+        ));
+    }
+}

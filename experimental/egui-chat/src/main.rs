@@ -1,0 +1,635 @@
+use std::sync::mpsc::{self, Receiver};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{
+    self, Align2, Color32, ColorImage, FontId, Pos2, Rect, TextureHandle, TextureOptions, Ui, pos2,
+    vec2,
+};
+use image::AnimationDecoder;
+
+mod appearance;
+mod bubble;
+mod cache_chat;
+mod dev_style;
+mod icons;
+mod photo_menu;
+mod rich_text;
+#[cfg(target_os = "linux")]
+mod chat_playback;
+
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+#[path = "../../../native/src/video/mod.rs"]
+mod video;
+mod widgets;
+
+const MESSAGE_COUNT: usize = 12_000;
+const BENCH_TIME: Duration = Duration::from_secs(8);
+const SURFACE: Color32 = Color32::from_rgb(22, 34, 47);
+const MUTED: Color32 = Color32::from_rgb(166, 188, 206);
+const ACCENT: Color32 = Color32::from_rgb(126, 208, 255);
+const JPEG: &[u8] = include_bytes!("../fixtures/preview.jpg");
+const GIF: &[u8] = include_bytes!("../fixtures/motion.gif");
+
+fn main() -> eframe::Result {
+    let fonts = fastframe_fonts::FontSetup::default().definitions();
+    let rendering = fastframe_text::detect();
+    let live = std::env::args().any(|arg| arg == "--live");
+    let dev = std::env::args().any(|arg| arg == "--dev");
+    let cached = live || std::env::args().any(|arg| arg == "--cache");
+    let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
+    let title = if live {
+        "Oxigram · egui + FastFrame · Telegram"
+    } else if cached {
+        "Oxigram · egui + FastFrame · histórico local"
+    } else if cfg!(debug_assertions) {
+        "Oxigram · egui + FastFrame"
+    } else {
+        "Oxigram · egui + FastFrame · release"
+    };
+    let app_id = if live {
+        "app.oxigram.egui.live"
+    } else if cached {
+        "app.oxigram.egui.cache"
+    } else {
+        "app.oxigram.egui"
+    };
+    eframe::run_native(
+        title,
+        eframe::NativeOptions {
+            renderer: eframe::Renderer::Glow,
+            viewport: egui::ViewportBuilder::default()
+                .with_app_id(app_id)
+                .with_inner_size([1080.0, 760.0])
+                .with_min_inner_size([580.0, 430.0]),
+            ..Default::default()
+        },
+        Box::new(move |cc| {
+            let ctx = &cc.egui_ctx;
+            ctx.set_visuals(egui::Visuals::dark());
+            let mut fonts = fonts;
+            if cached {
+                appearance::configure(ctx, &mut fonts);
+            }
+            rendering.apply_to(&mut fonts);
+            ctx.set_fonts(fonts);
+            ctx.all_styles_mut(|style| rendering.apply_to_visuals(&mut style.visuals));
+            if cached {
+                Ok(Box::new(cache_chat::CacheChat::new(ctx, live, dev)))
+            } else {
+                Ok(Box::new(Chat::new(ctx, auto_bench)))
+            }
+        }),
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Kind {
+    Text,
+    Photo,
+    Gif,
+    Video,
+    Preview,
+    Voice,
+}
+
+fn kind(index: usize) -> Kind {
+    match index % 13 {
+        2 | 11 => Kind::Photo,
+        4 => Kind::Gif,
+        7 => Kind::Video,
+        9 => Kind::Preview,
+        12 => Kind::Voice,
+        _ => Kind::Text,
+    }
+}
+
+impl Kind {
+    fn height(self, media_height: f32) -> f32 {
+        match self {
+            Self::Text => 66.0,
+            Self::Voice => 72.0,
+            Self::Preview => media_height + 82.0,
+            _ => media_height + 46.0,
+        }
+    }
+}
+
+struct History {
+    width: f32,
+    offsets: Vec<f32>,
+}
+
+impl History {
+    fn new() -> Self {
+        Self {
+            width: 0.0,
+            offsets: Vec::new(),
+        }
+    }
+
+    fn fit(&mut self, viewport_width: f32) {
+        let width = (viewport_width - 42.0).clamp(180.0, 420.0).floor();
+        if width == self.width {
+            return;
+        }
+        self.width = width;
+        self.offsets.clear();
+        self.offsets.push(0.0);
+        for index in 0..MESSAGE_COUNT {
+            let next = self.height() + kind(index).height(self.media_height());
+            self.offsets.push(next);
+        }
+    }
+
+    fn height(&self) -> f32 {
+        self.offsets.last().copied().unwrap_or_default()
+    }
+
+    fn media_height(&self) -> f32 {
+        (self.width - 24.0) * 9.0 / 16.0
+    }
+
+    fn visible(&self, top: f32, bottom: f32) -> std::ops::Range<usize> {
+        let start = self.offsets.partition_point(|offset| *offset <= top);
+        let end = self.offsets.partition_point(|offset| *offset < bottom);
+        start.saturating_sub(1).min(MESSAGE_COUNT)..end.min(MESSAGE_COUNT)
+    }
+}
+
+enum Decoded {
+    Thumbnail(ColorImage, Duration),
+    Gif(Vec<(ColorImage, Duration)>),
+    Error(String),
+}
+
+struct Media {
+    decoded: Receiver<Decoded>,
+    thumbnail: Option<TextureHandle>,
+    gif: Vec<(ColorImage, Duration)>,
+    gif_texture: Option<TextureHandle>,
+    gif_epoch: Option<Instant>,
+    gif_index: Option<usize>,
+    load_ms: Option<f64>,
+    error: Option<String>,
+    #[cfg(target_os = "linux")]
+    player: Option<Box<dyn video::Player>>,
+    #[cfg(target_os = "linux")]
+    clip: Result<tempfile::NamedTempFile, std::io::Error>,
+    #[cfg(target_os = "linux")]
+    video_texture: Option<TextureHandle>,
+}
+
+impl Media {
+    fn new(ctx: &egui::Context) -> Self {
+        let (send, decoded) = mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let start = Instant::now();
+            let thumb = image::load_from_memory_with_format(JPEG, image::ImageFormat::Jpeg)
+                .map(|image| Decoded::Thumbnail(color_image(image.to_rgba8()), start.elapsed()))
+                .unwrap_or_else(|err| Decoded::Error(err.to_string()));
+            let _ = send.send(thumb);
+            ctx.request_repaint();
+            let gif = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(GIF))
+                .and_then(|decoder| decoder.into_frames().collect_frames())
+                .map(|frames| {
+                    Decoded::Gif(
+                        frames
+                            .into_iter()
+                            .map(|frame| {
+                                let delay =
+                                    Duration::from(frame.delay()).max(Duration::from_millis(16));
+                                (color_image(frame.into_buffer()), delay)
+                            })
+                            .collect(),
+                    )
+                })
+                .unwrap_or_else(|err| Decoded::Error(err.to_string()));
+            let _ = send.send(gif);
+            ctx.request_repaint();
+        });
+        Self {
+            decoded,
+            thumbnail: None,
+            gif: Vec::new(),
+            gif_texture: None,
+            gif_epoch: None,
+            gif_index: None,
+            load_ms: None,
+            error: None,
+            #[cfg(target_os = "linux")]
+            player: None,
+            #[cfg(target_os = "linux")]
+            clip: {
+                use std::io::Write;
+                tempfile::Builder::new()
+                    .suffix(".mp4")
+                    .tempfile()
+                    .and_then(|mut file| {
+                        file.write_all(include_bytes!("../fixtures/motion.mp4"))?;
+                        Ok(file)
+                    })
+            },
+            #[cfg(target_os = "linux")]
+            video_texture: None,
+        }
+    }
+
+    fn poll(&mut self, ctx: &egui::Context) {
+        while let Ok(item) = self.decoded.try_recv() {
+            match item {
+                Decoded::Thumbnail(image, decode_time) => {
+                    self.thumbnail =
+                        Some(ctx.load_texture("miniatura", image, TextureOptions::LINEAR));
+                    self.load_ms = Some(decode_time.as_secs_f64() * 1000.0);
+                }
+                Decoded::Gif(frames) => self.gif = frames,
+                Decoded::Error(error) => self.error = Some(error),
+            }
+        }
+    }
+
+    fn animate(&mut self, ctx: &egui::Context, gif_visible: bool, video_visible: bool) {
+        if gif_visible && !self.gif.is_empty() {
+            let total: Duration = self.gif.iter().map(|(_, delay)| *delay).sum();
+            let elapsed = self.gif_epoch.get_or_insert_with(Instant::now).elapsed();
+            let mut position = Duration::from_nanos((elapsed.as_nanos() % total.as_nanos()) as u64);
+            for (index, (image, delay)) in self.gif.iter().enumerate() {
+                if position < *delay {
+                    if self.gif_index != Some(index) {
+                        upload(ctx, &mut self.gif_texture, "gif", image.clone());
+                        self.gif_index = Some(index);
+                    }
+                    ctx.request_repaint_after(*delay - position);
+                    break;
+                }
+                position -= *delay;
+            }
+        } else {
+            self.gif_epoch = None;
+        }
+
+        #[cfg(target_os = "linux")]
+        if video_visible && self.error.is_none() {
+            if self.player.is_none() {
+                self.player =
+                    match self
+                        .clip
+                        .as_ref()
+                        .map_err(ToString::to_string)
+                        .and_then(|clip| {
+                            video::open(
+                                clip.path(),
+                                video::Options {
+                                    autoplay: true,
+                                    looped: true,
+                                    muted: true,
+                                    max_width: 384,
+                                    max_height: 216,
+                                },
+                            )
+                        }) {
+                        Ok(player) => Some(player),
+                        Err(error) => {
+                            self.error = Some(error);
+                            None
+                        }
+                    };
+            }
+            if let Some(player) = &mut self.player {
+                if player.is_paused() {
+                    player.play();
+                }
+                if let Some(frame) = player.frame() {
+                    let size = [frame.width as usize, frame.height as usize];
+                    upload(
+                        ctx,
+                        &mut self.video_texture,
+                        "vídeo",
+                        ColorImage::from_rgba_unmultiplied(size, &frame.rgba),
+                    );
+                }
+                self.error = player.error();
+                if self.error.is_none() {
+                    ctx.request_repaint_after(Duration::from_millis(33));
+                }
+            }
+        } else if let Some(player) = &mut self.player
+            && !player.is_paused()
+        {
+            player.pause();
+        }
+        #[cfg(not(target_os = "linux"))]
+        let _ = video_visible;
+    }
+
+    fn texture(&self, kind: Kind, autoplay: bool) -> Option<&TextureHandle> {
+        if autoplay {
+            match kind {
+                Kind::Gif if self.gif_epoch.is_some() => {
+                    return self.gif_texture.as_ref().or(self.thumbnail.as_ref());
+                }
+                #[cfg(target_os = "linux")]
+                Kind::Video => return self.video_texture.as_ref().or(self.thumbnail.as_ref()),
+                _ => {}
+            }
+        }
+        self.thumbnail.as_ref()
+    }
+}
+
+fn color_image(image: image::RgbaImage) -> ColorImage {
+    ColorImage::from_rgba_unmultiplied(
+        [image.width() as usize, image.height() as usize],
+        image.as_raw(),
+    )
+}
+
+fn upload(ctx: &egui::Context, texture: &mut Option<TextureHandle>, name: &str, image: ColorImage) {
+    if let Some(texture) = texture {
+        texture.set(image, TextureOptions::LINEAR);
+    } else {
+        *texture = Some(ctx.load_texture(name, image, TextureOptions::LINEAR));
+    }
+}
+
+struct Benchmark {
+    start: Instant,
+    previous: Instant,
+    intervals: Vec<f64>,
+    ui_times: Vec<f64>,
+}
+
+impl Benchmark {
+    fn new() -> Self {
+        let now = Instant::now();
+        Self {
+            start: now,
+            previous: now,
+            intervals: Vec::new(),
+            ui_times: Vec::new(),
+        }
+    }
+
+    fn record(&mut self, start: Instant) {
+        // Let texture uploads and the window settle before taking samples.
+        if start.duration_since(self.start) > Duration::from_millis(500) {
+            self.intervals
+                .push(start.duration_since(self.previous).as_secs_f64() * 1000.0);
+            self.ui_times.push(start.elapsed().as_secs_f64() * 1000.0);
+        }
+        self.previous = start;
+    }
+
+    fn finish(mut self) -> String {
+        let frames = self.intervals.len();
+        fn p95(samples: &mut [f64]) -> f64 {
+            samples.sort_unstable_by(f64::total_cmp);
+            samples
+                .get(
+                    samples
+                        .len()
+                        .saturating_mul(95)
+                        .div_ceil(100)
+                        .saturating_sub(1),
+                )
+                .copied()
+                .unwrap_or_default()
+        }
+        let frame_ms = p95(&mut self.intervals);
+        let ui_ms = p95(&mut self.ui_times);
+        format!("{frames} quadros · p95 entre quadros {frame_ms:.1} ms · p95 da UI {ui_ms:.2} ms")
+    }
+}
+
+struct Chat {
+    history: History,
+    media: Media,
+    benchmark: Option<Benchmark>,
+    result: Option<String>,
+    autoplay: bool,
+}
+
+impl Chat {
+    fn new(ctx: &egui::Context, auto_bench: bool) -> Self {
+        Self {
+            history: History::new(),
+            media: Media::new(ctx),
+            benchmark: auto_bench.then(Benchmark::new),
+            result: None,
+            autoplay: true,
+        }
+    }
+}
+
+impl eframe::App for Chat {
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let start = Instant::now();
+        self.media.poll(ui.ctx());
+        egui::Frame::new()
+            .fill(Color32::from_rgb(15, 24, 35))
+            .inner_margin(14)
+            .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                ui.horizontal_wrapped(|ui| {
+                    ui.heading("Conversa de teste");
+                    ui.separator();
+                    ui.label("12.000 mensagens");
+                    ui.separator();
+                    ui.checkbox(&mut self.autoplay, "Autoplay");
+                    if ui
+                        .add_enabled(self.benchmark.is_none(), egui::Button::new("Medir rolagem"))
+                        .clicked()
+                    {
+                        self.result = None;
+                        self.benchmark = Some(Benchmark::new());
+                    }
+                });
+                let scale = ui.ctx().pixels_per_point();
+                let thumb = self.media.load_ms.map_or_else(
+                    || "Carregando miniatura…".to_owned(),
+                    |ms| format!("Decodificação da miniatura {ms:.1} ms"),
+                );
+                ui.label(
+                    egui::RichText::new(format!("{thumb}  ·  Escala {:.0}%", scale * 100.0))
+                        .color(MUTED),
+                );
+                if let Some(result) = &self.result {
+                    ui.label(egui::RichText::new(result).color(ACCENT));
+                }
+                if let Some(error) = &self.media.error {
+                    ui.colored_label(Color32::LIGHT_RED, error);
+                }
+                ui.separator();
+
+                self.history.fit(ui.available_width() - 12.0);
+                let mut scroll = egui::ScrollArea::vertical()
+                    .id_salt("history")
+                    .auto_shrink([false; 2]);
+                if let Some(test) = &self.benchmark {
+                    let progress = test.start.elapsed().as_secs_f32() / BENCH_TIME.as_secs_f32();
+                    scroll = scroll.vertical_scroll_offset(progress.min(1.0) * 40_000.0);
+                    ui.ctx().request_repaint();
+                }
+                scroll.show_viewport(ui, |ui, viewport| {
+                    let visible = self.history.visible(viewport.min.y, viewport.max.y);
+                    let (rect, _) = ui.allocate_exact_size(
+                        vec2(ui.available_width(), self.history.height()),
+                        egui::Sense::hover(),
+                    );
+                    self.media.animate(
+                        ui.ctx(),
+                        self.autoplay && visible.clone().any(|index| kind(index) == Kind::Gif),
+                        self.autoplay && visible.clone().any(|index| kind(index) == Kind::Video),
+                    );
+                    for index in visible {
+                        self.paint_message(ui, rect, index);
+                    }
+                });
+            });
+        if let Some(test) = &mut self.benchmark {
+            test.record(start);
+            if test.start.elapsed() >= BENCH_TIME {
+                let report = self.benchmark.take().unwrap().finish();
+                println!("{report}");
+                self.result = Some(report);
+                ui.ctx().request_repaint();
+            }
+        }
+    }
+}
+
+impl Chat {
+    fn paint_message(&self, ui: &Ui, history: Rect, index: usize) {
+        let kind = kind(index);
+        let outgoing = index % 4 == 3;
+        let width = self.history.width;
+        let x = if outgoing {
+            history.right() - width - 10.0
+        } else {
+            history.left() + 10.0
+        };
+        let y = history.top() + self.history.offsets[index];
+        let bubble = Rect::from_min_size(
+            pos2(x, y),
+            vec2(width, kind.height(self.history.media_height()) - 8.0),
+        );
+        let p = ui.painter();
+        p.rect_filled(
+            bubble,
+            10,
+            if outgoing {
+                Color32::from_rgb(36, 76, 109)
+            } else {
+                SURFACE
+            },
+        );
+        let left = x + 12.0;
+        let body = pos2(left, y + 9.0);
+        let message = match kind {
+            Kind::Text if outgoing => "Fechado, eu vejo isso daqui a pouco.",
+            Kind::Text => [
+                "Deixei mais duas referências aqui.",
+                "Conseguiu testar na tela do notebook?",
+                "No meu monitor ficou bem mais fluido.",
+                "Já apareceu a atualização por aí?",
+            ][index % 4],
+            Kind::Photo => "Foto",
+            Kind::Gif => "GIF",
+            Kind::Video => "Vídeo · sem som",
+            Kind::Preview => "Prévia de vídeo",
+            Kind::Voice => "Mensagem de voz",
+        };
+        p.text(
+            body,
+            Align2::LEFT_TOP,
+            message,
+            FontId::proportional(14.0),
+            Color32::WHITE,
+        );
+        if matches!(kind, Kind::Photo | Kind::Gif | Kind::Video | Kind::Preview) {
+            let top = y + if kind == Kind::Preview { 55.0 } else { 30.0 };
+            let art = Rect::from_min_size(
+                pos2(left, top),
+                vec2(width - 24.0, self.history.media_height()),
+            );
+            p.rect_filled(art, 4, Color32::from_rgb(36, 54, 63));
+            if let Some(texture) = self.media.texture(kind, self.autoplay) {
+                p.image(
+                    texture.id(),
+                    art,
+                    Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+            }
+            if kind == Kind::Preview {
+                p.text(
+                    pos2(left, y + 31.0),
+                    Align2::LEFT_TOP,
+                    "Gradiente em movimento",
+                    FontId::proportional(13.0),
+                    ACCENT,
+                );
+                p.circle_filled(art.center(), 18.0, Color32::from_rgb(20, 34, 50));
+                let c = art.center();
+                p.add(egui::Shape::convex_polygon(
+                    vec![
+                        c + vec2(-4.0, -7.0),
+                        c + vec2(-4.0, 7.0),
+                        c + vec2(8.0, 0.0),
+                    ],
+                    Color32::WHITE,
+                    egui::Stroke::NONE,
+                ));
+            }
+        } else if kind == Kind::Voice {
+            for bar in 0..24 {
+                let height = 3.0 + ((bar * 9 + index) % 14) as f32;
+                let x = left + 4.0 * bar as f32;
+                p.rect_filled(
+                    Rect::from_center_size(pos2(x, y + 36.0), vec2(2.0, height)),
+                    1,
+                    ACCENT,
+                );
+            }
+            p.text(
+                pos2(left, bubble.bottom() - 6.0),
+                Align2::LEFT_BOTTOM,
+                "0:12",
+                FontId::proportional(11.0),
+                MUTED,
+            );
+        }
+        p.text(
+            bubble.right_bottom() - vec2(10.0, 6.0),
+            Align2::RIGHT_BOTTOM,
+            format!("{:02}:{:02}", (index / 60) % 24, index % 60),
+            FontId::proportional(11.0),
+            MUTED,
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selects_only_rows_intersecting_viewport() {
+        let mut history = History::new();
+        history.fit(800.0);
+        assert_eq!(history.visible(0.0, history.offsets[2]), 0..2);
+        let top = history.offsets[4000];
+        assert_eq!(history.visible(top, top + 1.0), 4000..4001);
+        assert!(
+            history
+                .visible(history.height(), history.height() + 1.0)
+                .is_empty()
+        );
+        assert!(history.visible(top, top + 760.0).len() < 20);
+        let wide_height = history.height();
+        history.fit(260.0);
+        assert!(history.height() < wide_height);
+    }
+}

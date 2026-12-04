@@ -182,7 +182,8 @@ pub fn wire(ui: &AppWindow) {
 /// One line of a message for lists: the text on a single line, or what
 /// stands in for its content.
 fn snippet(m: &MessageRow) -> String {
-    let flat = m.text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let masked = oxigram_core::store::chats::mask_spoilers(&m.text, &m.entities);
+    let flat = masked.split_whitespace().collect::<Vec<_>>().join(" ");
     if flat.is_empty() {
         return format::kind_label(&m.kind).unwrap_or_else(|| tr!("Attachment"));
     }
@@ -420,12 +421,12 @@ fn global_search(text: SharedString) {
             Some((messages, chats))
         },
         move |found| {
-            let Some((messages, chat)) = found else { return };
+            let Some(((messages, total), chat)) = found else { return };
             with_app(|app| {
                 if GLOBAL_SEQ.load(Ordering::SeqCst) != seq {
                     return;
                 }
-                show_found(app, messages, chat);
+                show_found(app, messages, total, chat);
             });
         },
     );
@@ -469,6 +470,7 @@ fn stranger_row(id: i64, kind: &str, title: &str, photo_id: Option<String>) -> D
         last_outgoing: false,
         last_id: 0,
         unread: 0,
+        details: Default::default(),
         pinned: false,
         archived: false,
         photo_id,
@@ -517,7 +519,7 @@ fn found_line(chat: &FoundChat) -> String {
     parts.join(" · ")
 }
 
-fn show_found(app: &mut App, messages: Vec<FoundMessage>, chats: Vec<FoundChat>) {
+fn show_found(app: &mut App, messages: Vec<FoundMessage>, total: usize, chats: Vec<FoundChat>) {
     app.search.clear_found();
     // Chats by @username and by name, unless they are own chats already
     // (those are in the "Чаты" part above).
@@ -532,7 +534,13 @@ fn show_found(app: &mut App, messages: Vec<FoundMessage>, chats: Vec<FoundChat>)
         if chat.joinable {
             app.search.joinable.insert(chat.id);
         }
-        let item = found_item(app, chat.id, &chat.kind, &chat.title, found_line(&chat), 0);
+        let mut item = found_item(app, chat.id, &chat.kind, &chat.title, found_line(&chat), 0);
+        if let Some(name) = &chat.username {
+            let prefix = format!("@{name}");
+            let rest = item.preview.strip_prefix(&prefix).unwrap_or_default();
+            item.preview = rest.into();
+            item.preview_prefix = prefix.into();
+        }
         app.search.chat_peers.push(chat.id);
         app.search.chat_model.push(item);
     }
@@ -543,12 +551,16 @@ fn show_found(app: &mut App, messages: Vec<FoundMessage>, chats: Vec<FoundChat>)
             let row = stranger_row(peer, &hit.peer.kind, &hit.peer.title, hit.peer.photo_id.clone());
             app.search.strangers.insert(peer, row);
         }
-        items.push(found_item(app, peer, &hit.peer.kind, &hit.peer.title, snippet(&hit.message), hit.message.date));
+        let mut item = found_item(app, peer, &hit.peer.kind, &hit.peer.title, snippet(&hit.message), hit.message.date);
+        item.verified = hit.peer.verified;
+        items.push(item);
         app.search.message_peers.push((peer, hit.message.id));
     }
     let nothing = items.is_empty() && app.search.chat_peers.is_empty() && app.shown.is_empty();
     app.search.message_model.set_vec(items);
     if let Some(ui) = app.ui.upgrade() {
+        let n = total as i64;
+        ui.set_found_message_title(trn!("{n} message found", "{n} messages found", n).into());
         ui.set_found_note(if nothing { tr!("Nothing found") } else { String::new() }.into());
     }
 }

@@ -29,7 +29,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # Avatars are decoded and shrunk to their on-screen size before they reach
 # the UI, so a 640 px photo costs ~10 KB of memory, not 1.6 MB.
-image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "gif"] }
 # "РџСЂРёРєСЂРµРїРёС‚СЊ С„Р°Р№Р»": the system file dialog (native on Windows and macOS; on
 # Linux the xdg-desktop-portal over D-Bus, so no GTK is needed for it).
 rfd = { version = "0.16", default-features = false, features = ["xdg-portal", "tokio"] }
@@ -41,6 +41,9 @@ arboard = { version = "3", default-features = false, features = ["image-data"] }
 # opus-decoder; cpal does the output (WASAPI / CoreAudio / ALSA).
 symphonia = { version = "0.6", default-features = false, features = ["mp3", "aac", "isomp4", "ogg", "vorbis", "flac", "wav", "pcm", "alac"] }
 opus-decoder = "0.1"
+# Capture uses CPAL; these encode Telegram voice notes on the worker thread.
+opus = "0.4"
+ogg = "0.9"
 cpal = "0.16"
 
 # System tray and notifications.
@@ -102,6 +105,9 @@ default = ["gpu"]
 # setting (software is the default: ~8 MB, while the OpenGL driver alone adds
 # ~75-80 MB). It draws colour emoji. SLINT_BACKEND in the environment wins.
 gpu = ["slint/renderer-femtovg"]
+# Hot reload of ui/*.slint for development: build with this feature and run
+# with SLINT_LIVE_PREVIEW=1. Never in releases.
+dev = ["slint/live-preview"]
 # In-app video on Linux; without it videos open in the system player.
 gstreamer = ["dep:gstreamer", "dep:gstreamer-app", "dep:gstreamer-video"]
 
@@ -163,5 +169,6 @@ depends = [
 files = { "/usr/lib/x86_64-linux-gnu/libasound.so.2" = "usr/lib/libasound.so.2", "/usr/lib/x86_64-linux-gnu/libfribidi.so.0" = "usr/lib/libfribidi.so.0" }
 
 [package.metadata.packager.macos]
+info-plist-path = "macos-info.plist"
 # Apple Silicon; the release workflow sets 10.13 for the Intel build.
 minimum-system-version = "11.0"

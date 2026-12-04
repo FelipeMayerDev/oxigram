@@ -7,8 +7,11 @@ use oxigram_core::store::chats::{DialogRow, MessageRow, Presence};
 use oxigram_core::{tr, trn};
 use slint::Color;
 
+/// Top colours of Telegram's empty userpics (historyPeerNUserpicBg), already
+/// in the order of `peer % 7` (ColorIndexToPaletteIndex: 0, 7, 4, 1, 6, 3, 5).
+/// The window draws them as a gradient to a darker shade.
 const AVATAR_COLORS: [u32; 7] = [
-    0xe17076, 0x7bc862, 0xe5ca77, 0x65aadd, 0xa695e7, 0xee7aae, 0x6ec9cb,
+    0xff845e, 0xfebb5b, 0xb694f9, 0x9ad164, 0x5bcbe3, 0x5caffa, 0xff8aac,
 ];
 /// Name colours by sender, Telegram's order, tuned for the dark background.
 const NAME_COLORS: [u32; 7] = [
@@ -19,21 +22,33 @@ fn rgb(hex: u32) -> Color {
     Color::from_rgb_u8((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
+/// Telegram picks the colour from the bare id (DecideColorIndex); dialog ids
+/// here are Bot API ones (-id for groups, -100… for channels).
 pub fn avatar_color(peer_id: i64) -> Color {
-    rgb(AVATAR_COLORS[(peer_id.unsigned_abs() % 7) as usize])
+    let bare = match peer_id {
+        0.. => peer_id,
+        ..=-1_000_000_000_001 => -peer_id - 1_000_000_000_000,
+        _ => -peer_id,
+    };
+    rgb(AVATAR_COLORS[(bare % 7) as usize])
 }
 
 pub fn name_color(sender_id: i64) -> Color {
     rgb(NAME_COLORS[(sender_id.unsigned_abs() % 7) as usize])
 }
 
+/// The letters of an empty userpic, as EmptyUserpic::fillString does: the
+/// first letter or digit of the first and of the last word.
 pub fn initial(title: &str) -> String {
-    title
-        .trim()
-        .chars()
-        .next()
-        .map(|c| c.to_uppercase().collect())
-        .unwrap_or_else(|| "?".to_owned())
+    let mut letters = title.split(' ').filter_map(|word| word.chars().find(|c| c.is_alphanumeric()));
+    let Some(first) = letters.next() else {
+        return "?".to_owned();
+    };
+    let mut out: String = first.to_uppercase().collect();
+    if let Some(last) = letters.last() {
+        out.extend(last.to_uppercase());
+    }
+    out
 }
 
 pub fn dialog_title(dialog: &DialogRow) -> String {
@@ -50,20 +65,66 @@ fn local(unix: i64) -> Option<DateTime<Local>> {
     Local.timestamp_opt(unix, 0).single()
 }
 
-pub fn time(unix: i64) -> String {
-    local(unix).map(|t| t.format("%H:%M").to_string()).unwrap_or_default()
+/// Telegram Desktop formats times with the system locale (QLocale): a
+/// 12-hour clock and month/day/year where the locale's country uses them.
+/// ponytail: a short list of countries instead of CLDR data; add one when a
+/// user asks.
+fn us_style() -> bool {
+    static US: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *US.get_or_init(|| {
+        let locale = ["LC_ALL", "LC_TIME", "LANG"]
+            .iter()
+            .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
+            .or_else(sys_locale::get_locale)
+            .unwrap_or_default();
+        us_locale(&locale)
+    })
 }
 
-/// Time for today, a short date otherwise: the dialog list convention.
+fn us_locale(locale: &str) -> bool {
+    let country = locale.split(['.', '@']).next().unwrap_or_default().rsplit(['_', '-']).next().unwrap_or_default();
+    locale.contains(['_', '-']) && matches!(country, "US" | "CA" | "AU" | "NZ" | "PH" | "IN")
+}
+
+fn clock(t: DateTime<Local>, space: bool) -> String {
+    if us_style() {
+        t.format(if space { "%-I:%M %p" } else { "%-I:%M%p" }).to_string()
+    } else {
+        t.format("%H:%M").to_string()
+    }
+}
+
+fn short_date(t: DateTime<Local>) -> String {
+    t.format(if us_style() { "%-m/%-d/%y" } else { "%d.%m.%y" }).to_string()
+}
+
+pub fn time(unix: i64) -> String {
+    local(unix).map(|t| clock(t, true)).unwrap_or_default()
+}
+
+/// The dialog list convention: the time today, the weekday within a week,
+/// a short date before that.
 pub fn list_date(unix: i64) -> String {
     if unix == 0 {
         return String::new();
     }
     let Some(t) = local(unix) else { return String::new() };
-    if t.date_naive() == Local::now().date_naive() {
-        t.format("%H:%M").to_string()
+    let today = Local::now().date_naive();
+    let days = (today - t.date_naive()).num_days();
+    if days == 0 {
+        clock(t, false)
+    } else if (1..7).contains(&days) {
+        match t.weekday().num_days_from_monday() {
+            0 => tr!("Mon"),
+            1 => tr!("Tue"),
+            2 => tr!("Wed"),
+            3 => tr!("Thu"),
+            4 => tr!("Fri"),
+            5 => tr!("Sat"),
+            _ => tr!("Sun"),
+        }
     } else {
-        t.format("%d.%m.%y").to_string()
+        short_date(t)
     }
 }
 
@@ -156,13 +217,13 @@ pub fn presence_text(presence: Option<&Presence>) -> String {
     let (Some(seen), today) = (local(presence.at), Local::now().date_naive()) else {
         return String::new();
     };
-    let time = seen.format("%H:%M");
+    let time = clock(seen, true);
     if seen.date_naive() == today {
         tr!("last seen at {}", time)
     } else if today.pred_opt() == Some(seen.date_naive()) {
         tr!("last seen yesterday at {}", time)
     } else {
-        tr!("last seen {}", seen.format("%d.%m.%y"))
+        tr!("last seen {}", short_date(seen))
     }
 }
 
@@ -224,7 +285,8 @@ pub fn preview_text(text: &str) -> String {
 /// The dialog-list line for a message that just arrived.
 pub fn message_preview(message: &MessageRow) -> String {
     if !message.text.trim().is_empty() {
-        return message.text.lines().next().unwrap_or_default().to_owned();
+        return oxigram_core::store::chats::mask_spoilers(&message.text, &message.entities)
+            .lines().next().unwrap_or_default().to_owned();
     }
     format!("[{}]", message.kind)
 }
@@ -284,5 +346,22 @@ mod tests {
     fn initials_are_uppercase() {
         assert_eq!(initial("  anna"), "A");
         assert_eq!(initial(""), "?");
+        assert_eq!(initial("TESTE BOT TELEGRAM !"), "TT");
+        assert_eq!(initial("telekvozot plan yes"), "TY");
+        assert_eq!(initial("😀 Ivan"), "I");
+    }
+
+    #[test]
+    fn us_locales() {
+        assert!(us_locale("en_US.UTF-8"));
+        assert!(!us_locale("en_GB.UTF-8"));
+        assert!(!us_locale("pt_BR.UTF-8"));
+        assert!(!us_locale("C"));
+    }
+
+    #[test]
+    fn avatar_colors_use_the_bare_id() {
+        assert_eq!(avatar_color(-1_000_000_000_008), avatar_color(8));
+        assert_eq!(avatar_color(-15), avatar_color(15));
     }
 }

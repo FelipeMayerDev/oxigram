@@ -2,15 +2,19 @@
 //! avatar, title, subtitle, username, about, phone and the mute switch.
 //! Content follows `src/views/InfoPanel.svelte` of the WebView build.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use oxigram_core::chats::{self, PeerInfo};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use oxigram_core::{tr, trn};
 
-use crate::{AppWindow, ProfileLine, format, run, tg, ui, with_app};
+use crate::{AppWindow, ProfileEntry, ProfileLine, format, run, tg, ui, with_app};
 
 /// The column's avatar is drawn at this size, in logical pixels.
 const PHOTO_PX: f32 = 120.0;
+const MEDIA_PAGE: usize = 50;
+static MEDIA_REQUEST: AtomicU64 = AtomicU64::new(0);
 
 pub fn wire(window: &AppWindow) {
     window.on_open_info(|| {
@@ -18,6 +22,32 @@ pub fn wire(window: &AppWindow) {
             ui.set_info_open(true);
         }
         load();
+    });
+    window.on_profile_more(|x, y| {
+        let dialog = with_app(|app| app.dialog(app.chat?).cloned()).flatten();
+        if let Some(dialog) = dialog {
+            crate::context_menu::show_dialog(&dialog, x, y);
+        }
+    });
+    window.on_profile_leave(|| {
+        if let Some(Some(peer)) = with_app(|app| app.chat) {
+            crate::menus::dialog_action(peer, "delete");
+        }
+    });
+    window.on_profile_media(|kind| load_media(kind, false));
+    window.on_profile_media_next(|| {
+        if let Some(window) = ui().filter(|window| window.get_info_media_more() && !window.get_info_media_busy()) {
+            load_media(window.get_info_media_kind(), true);
+        }
+    });
+    window.on_profile_open_message(|id| {
+        let route = with_app(|app| Some((app.chat?, app.generation))).flatten();
+        if let Some((peer, generation)) = route {
+            if let Some(ui) = ui() {
+                ui.set_info_open(false);
+            }
+            crate::search::goto_message(peer, id, generation);
+        }
     });
 }
 
@@ -30,7 +60,7 @@ pub fn chat_changed() {
 
 /// Fills the column from the chat's list row at once, then from the full profile.
 fn load() {
-    let Some(Some((peer, generation))) = with_app(|app| {
+    let Some(Some((peer, generation, group))) = with_app(|app| {
         let peer = app.chat?;
         let ui = app.ui.upgrade()?;
         let dialog = app.dialog(peer);
@@ -40,6 +70,18 @@ fn load() {
         ui.set_info_title(title.into());
         ui.set_info_color(format::avatar_color(peer));
         ui.set_info_saved(saved);
+        ui.set_info_group(dialog.is_some_and(|row| row.kind == "group" || row.kind == "channel")
+            && !app.search.joinable(peer));
+        ui.set_info_verified(dialog.is_some_and(|row| row.details.verified));
+        ui.set_info_manage(false);
+        ui.set_info_manage_open(false);
+        ui.set_info_invite(SharedString::new());
+        ui.set_info_media(Default::default());
+        ui.set_info_media_items(Default::default());
+        ui.set_info_media_busy(false);
+        ui.set_info_media_more(false);
+        ui.set_info_media_kind(SharedString::new());
+        ui.set_info_members(Default::default());
         ui.set_info_can_mute(!saved);
         ui.set_info_subtitle(dialog.map(|d| basic_subtitle(d)).unwrap_or_default().into());
         ui.set_info_error(SharedString::new());
@@ -52,12 +94,29 @@ fn load() {
             }
             None => ui.set_info_has_photo(false),
         }
-        Some((peer, app.generation))
+        Some((peer, app.generation, dialog.is_some_and(|d| d.kind == "group")))
     }) else {
         return;
     };
     if let Some(photo_id) = with_app(|app| app.dialog(peer).and_then(|d| d.photo_id.clone())).flatten() {
         load_photo(peer, photo_id, generation);
+    }
+    if group {
+        run(async move { chats::group_members(tg(), peer).await }, move |members| {
+            with_app(|app| {
+                if app.generation != generation { return; }
+                let (Ok(members), Some(ui)) = (members, app.ui.upgrade()) else { return };
+                let entries = members.into_iter().map(|member| ProfileEntry {
+                    title: member.name.into(),
+                    detail: if !member.rank.is_empty() { member.rank }
+                        else if member.creator { tr!("Owner") }
+                        else if member.administrator { tr!("Administrator") }
+                        else { String::new() }.into(),
+                    ..Default::default()
+                }).collect::<Vec<_>>();
+                ui.set_info_members(ModelRc::new(VecModel::from(entries)));
+            });
+        });
     }
     run(async move { chats::peer_info(tg(), peer).await }, move |info| {
         with_app(|app| {
@@ -70,6 +129,16 @@ fn load() {
                 Ok(info) => {
                     ui.set_info_title(info.title.as_str().into());
                     ui.set_info_initial(format::initial(&info.title).into());
+                    ui.set_info_verified(info.verified);
+                    ui.set_info_manage(info.can_manage);
+                    ui.set_info_invite(info.invite_link.clone().unwrap_or_default().into());
+                    let media = info.media.iter().map(|media| ProfileEntry {
+                        title: media_label(media.kind).into(),
+                        detail: format::number(i64::from(media.count)).into(),
+                        kind: media.kind.into(),
+                        id: 0,
+                    }).collect::<Vec<_>>();
+                    ui.set_info_media(ModelRc::new(VecModel::from(media)));
                     let (bot, seen) = app
                         .dialog(peer)
                         .map(|d| (d.bot, format::presence_text(d.presence.as_ref())))
@@ -79,9 +148,11 @@ fn load() {
                     ui.set_info_can_mute(info.kind != "saved");
                     // Own profile or a photo the list did not know yet.
                     if let Some(photo_id) = info.photo_id.clone()
-                        && !ui.get_info_has_photo()
+                        && app.settings.avatars && !ui.get_info_has_photo()
                     {
-                        load_photo(peer, photo_id, generation);
+                        slint::Timer::single_shot(std::time::Duration::ZERO, move || {
+                            load_photo(peer, photo_id, generation);
+                        });
                     }
                 }
                 Err(err) => ui.set_info_error(format::error(&err).into()),
@@ -90,13 +161,74 @@ fn load() {
     });
 }
 
+fn media_label(kind: &str) -> String {
+    match kind {
+        "photo" => tr!("Photos"),
+        "video" => tr!("Videos"),
+        "file" => tr!("Files"),
+        "audio" => tr!("Audio"),
+        "link" => tr!("Links"),
+        "voice" => tr!("Voice messages"),
+        "gif" => "GIFs".to_owned(),
+        _ => String::new(),
+    }
+}
+
+fn load_media(kind: SharedString, append: bool) {
+    let Some(Some((peer, generation))) = with_app(|app| Some((app.chat?, app.generation))) else {
+        return;
+    };
+    let Some(window) = ui() else { return };
+    let seq = MEDIA_REQUEST.fetch_add(1, Ordering::Relaxed) + 1;
+    let mut entries = if append { window.get_info_media_items().iter().collect::<Vec<_>>() } else { Vec::new() };
+    let before = entries.last().map(|entry| entry.id);
+    window.set_info_media_kind(kind.clone());
+    window.set_info_media_title(media_label(&kind).into());
+    window.set_info_media_busy(true);
+    if !append {
+        window.set_info_media_items(Default::default());
+        window.set_info_media_more(false);
+    }
+    window.set_info_media_note(tr!("Loading…").into());
+    let selected = kind.clone();
+    run(
+        async move { chats::shared_media(tg(), peer, &kind, before, MEDIA_PAGE).await },
+        move |result| {
+            with_app(|app| {
+                let Some(ui) = app.ui.upgrade() else { return };
+                if app.generation != generation || seq != MEDIA_REQUEST.load(Ordering::Relaxed)
+                    || ui.get_info_media_kind() != selected
+                {
+                    return;
+                }
+                ui.set_info_media_busy(false);
+                match result {
+                    Ok(rows) => {
+                        ui.set_info_media_more(rows.len() == MEDIA_PAGE);
+                        entries.extend(rows.into_iter().map(|row| ProfileEntry {
+                            id: row.id,
+                            title: format::preview_text(&format::message_preview(&row)).into(),
+                            detail: format::list_date(row.date).into(),
+                            ..Default::default()
+                        }));
+                        let note = if entries.is_empty() { tr!("Nothing found") } else { String::new() };
+                        ui.set_info_media_items(ModelRc::new(VecModel::from(entries)));
+                        ui.set_info_media_note(note.into());
+                    }
+                    Err(err) => ui.set_info_media_note(format::error(&err).into()),
+                }
+            });
+        },
+    );
+}
+
 /// The photo at the column's size (the list's one is too small).
 fn load_photo(peer: i64, photo_id: String, generation: u64) {
-    let scale = ui().map_or(1.0, |ui| ui.window().scale_factor());
-    let px = (PHOTO_PX * scale).ceil() as u32;
-    if !with_app(|app| app.settings.avatars).unwrap_or(true) {
+    if !with_app(|app| app.generation == generation && app.settings.avatars).unwrap_or(false) {
         return;
     }
+    let scale = ui().map_or(1.0, |ui| ui.window().scale_factor());
+    let px = (PHOTO_PX * scale).ceil() as u32;
     run(
         async move {
             let path = chats::avatar(tg(), peer, &photo_id).await.ok()?;
@@ -112,7 +244,7 @@ fn load_photo(peer: i64, photo_id: String, generation: u64) {
         move |pixels| {
             let Some(pixels) = pixels else { return };
             with_app(|app| {
-                if app.generation != generation {
+                if app.generation != generation || !app.settings.avatars {
                     return;
                 }
                 let Some(ui) = app.ui.upgrade() else { return };

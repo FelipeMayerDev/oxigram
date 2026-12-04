@@ -445,6 +445,9 @@ msgstr "Обычный"
 msgid "Disabled"
 msgstr "Выключен"
 
+msgid "Archived chats"
+msgstr "Архив"
+
 msgid "Search in archive"
 msgstr "Поиск в архиве"
 
@@ -1525,9 +1528,6 @@ msgstr[0] "{n} комментарий"
 msgstr[1] "{n} комментария"
 msgstr[2] "{n} комментариев"
 
-msgid "Incoming call"
-msgstr "Входящий звонок"
-
 msgid "Answer it in the Telegram app: calls are not supported yet"
 msgstr "Ответить можно в приложении Telegram: звонки пока не поддерживаются"
 
@@ -2148,3 +2148,129 @@ msgstr "Войти по номеру телефона"
 
 msgid "On your phone, open Telegram → Settings → Devices → Link Desktop Device, and point the camera at this code."
 msgstr "На телефоне откройте Telegram → Настройки → Устройства → Подключить устройство и наведите камеру на этот код."
+
+msgid "Night Mode"
+msgstr "Ночной режим"
+
+msgid "Version "
+msgstr "Версия "
+
+msgid "Mon"
+msgstr "пн"
+
+msgid "Tue"
+msgstr "вт"
+
+msgid "Wed"
+msgstr "ср"
+
+msgid "Thu"
+msgstr "чт"
+
+msgid "Fri"
+msgstr "пт"
+
+msgid "Sat"
+msgstr "сб"
+
+msgid "Sun"
+msgstr "вс"
+
+msgid "Administrator"
+msgstr "Администратор"
+
+msgid "Files"
+msgstr "Файлы"
+
+msgid "Links"
+msgstr "Ссылки"
+
+msgid "Owner"
+msgstr "Владелец"
+
+msgid "Photos"
+msgstr "Фотографии"
+
+msgid "Videos"
+msgstr "Видео"
+
+msgid "Voice messages"
+msgstr "Голосовые сообщения"
+
+msgid "Restart Oxigram to apply interface scale"
+msgstr "Перезапустите Oxigram, чтобы применить масштаб интерфейса"
+
+msgid "System"
+msgstr "Как в системе"
+
+msgid "Could not open microphone: {}"
+msgstr "Не удалось открыть микрофон: {}"
+
+msgid "Microphone disconnected"
+msgstr "Микрофон отключён"
+
+msgid "No microphone found"
+msgstr "Микрофон не найден"
+
+msgid "Recording is too short"
+msgstr "Запись слишком короткая"
+
+msgid "Unsupported microphone format"
+msgstr "Неподдерживаемый формат микрофона"
+
+msgid "No saved GIFs"
+msgstr "Нет сохранённых GIF"
+
+msgid "No stickers found"
+msgstr "Стикеры не найдены"
+
+msgid "Close"
+msgstr "Закрыть"
+
+msgid "Copy invite link"
+msgstr "Копировать ссылку-приглашение"
+
+msgid "Emoji"
+msgstr "Эмодзи"
+
+msgid "Global results"
+msgstr "Глобальные результаты"
+
+msgid "Interface scale"
+msgstr "Масштаб интерфейса"
+
+msgid "Manage"
+msgstr "Управление"
+
+msgid "Members"
+msgstr "Участники"
+
+msgid "More"
+msgstr "Ещё"
+
+msgid "Recording {}"
+msgstr "Запись {}"
+
+msgid "Shared media"
+msgstr "Общие медиафайлы"
+
+msgid "Stickers"
+msgstr "Стикеры"
+
+msgid "{n} message found"
+msgid_plural "{n} messages found"
+msgstr[0] "Найдено {n} сообщение"
+msgstr[1] "Найдено {n} сообщения"
+msgstr[2] "Найдено {n} сообщений"
+
+msgid "No commands found"
+msgstr "Команды не найдены"
+
+msgid "Load more"
+msgstr "Загрузить ещё"
+
+msgid "Pinned Message"
+msgstr "Закреплённое сообщение"
+
+msgid "Pinned Message #{}"
+msgstr "Закреплённое сообщение #{}"

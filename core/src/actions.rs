@@ -4,6 +4,7 @@
 use grammers_client::message::InputReactions;
 use grammers_client::tl;
 use grammers_session::types::{PeerKind, PeerRef};
+use ring::rand::{SecureRandom, SystemRandom};
 
 use crate::chats::{self, resolve_peer, with_db};
 use crate::error::UiError;
@@ -329,10 +330,76 @@ pub async fn forward(
     ids: &[i32],
     to_peer_id: i64,
 ) -> Result<Vec<MessageRow>, UiError> {
+    forward_with_options(tg, from_peer_id, ids, to_peer_id, false).await
+}
+
+/// Forwards messages and optionally hides the original sender's identity.
+pub async fn forward_with_options(
+    tg: &Telegram,
+    from_peer_id: i64,
+    ids: &[i32],
+    to_peer_id: i64,
+    drop_author: bool,
+) -> Result<Vec<MessageRow>, UiError> {
     let handles = tg.handles().await?;
     let source = resolve_peer(&handles, from_peer_id).await?;
     let destination = resolve_peer(&handles, to_peer_id).await?;
-    let sent = handles.client.forward_messages(destination, ids, source).await?;
+    let sent = if drop_author {
+        let random_ids = forwarding_random_ids(ids.len())?;
+        let request = tl::functions::messages::ForwardMessages {
+            silent: false,
+            background: false,
+            with_my_score: false,
+            drop_author: true,
+            drop_media_captions: false,
+            noforwards: false,
+            allow_paid_floodskip: false,
+            from_ephemeral: false,
+            from_peer: (&source).into(),
+            id: ids.to_vec(),
+            random_id: random_ids.clone(),
+            to_peer: (&destination).into(),
+            top_msg_id: None,
+            reply_to: None,
+            schedule_date: None,
+            schedule_repeat_period: None,
+            send_as: None,
+            quick_reply_shortcut: None,
+            effect: None,
+            video_timestamp: None,
+            allow_paid_stars: None,
+            suggested_post: None,
+        };
+        let updates = handles.client.invoke(&request).await?;
+        let updates = match updates {
+            tl::enums::Updates::Updates(updates) => updates.updates,
+            tl::enums::Updates::Combined(updates) => updates.updates,
+            _ => Vec::new(),
+        };
+        let sent_ids: Vec<i32> = random_ids
+            .iter()
+            .filter_map(|random_id| {
+                updates.iter().find_map(|update| match update {
+                    tl::enums::Update::MessageId(message_id)
+                        if message_id.random_id == *random_id =>
+                    {
+                        Some(message_id.id)
+                    }
+                    _ => None,
+                })
+            })
+            .collect();
+        if sent_ids.is_empty() {
+            Vec::new()
+        } else {
+            handles
+                .client
+                .get_messages_by_id(destination, &sent_ids)
+                .await?
+        }
+    } else {
+        handles.client.forward_messages(destination, ids, source).await?
+    };
     let rows: Vec<MessageRow> = sent
         .into_iter()
         .flatten()
@@ -340,6 +407,21 @@ pub async fn forward(
         .collect();
     with_db(&handles.db, |conn| cache::save_messages(conn, &rows))?;
     Ok(rows)
+}
+
+fn forwarding_random_ids(count: usize) -> Result<Vec<i64>, UiError> {
+    let rng = SystemRandom::new();
+    let mut ids = Vec::with_capacity(count);
+    while ids.len() < count {
+        let mut bytes = [0; 8];
+        rng.fill(&mut bytes)
+            .map_err(|_| UiError::new("RANDOM_FAILED", "could not generate a message ID"))?;
+        let id = i64::from_le_bytes(bytes);
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
 }
 
 /// One row of the contacts list.

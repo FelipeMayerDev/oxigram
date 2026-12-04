@@ -1926,15 +1926,17 @@ impl CacheChat {
                 vec2(button_size, button_size),
                 egui::Sense::hover(),
             );
-            let attach = icon_button(
-                ui,
-                Rect::from_center_size(attach_rect.center(), vec2(36.0, 36.0)),
-                "composer-attach",
-                Icon::Attach,
-                theme.colors.menu_icon,
-                can_attach,
-            )
-            .on_hover_text("Anexar arquivo");
+            let attach = appearance::on_hover_text(
+                icon_button(
+                    ui,
+                    Rect::from_center_size(attach_rect.center(), vec2(36.0, 36.0)),
+                    "composer-attach",
+                    Icon::Attach,
+                    theme.colors.menu_icon,
+                    can_attach,
+                ),
+                "Anexar arquivo",
+            );
             egui::Popup::menu(&attach).show(|ui| {
                 if ui.button("Foto ou vídeo…").clicked() {
                     let _ = self.request.send(Request::PickAttachment {
@@ -3215,17 +3217,18 @@ impl CacheChat {
                     &dialog.title,
                 );
             }
-            let avatar = ui
-                .interact(
+            let avatar = appearance::on_hover_text(
+                ui.interact(
                     Rect::from_center_size(center, size),
                     ui.scope_id().with("chat-peer-avatar"),
                     egui::Sense::click(),
-                )
-                .on_hover_text(if can_open_info {
+                ),
+                if can_open_info {
                     "Abrir informações"
                 } else {
                     "Amplie a janela para abrir Informações"
-                });
+                },
+            );
             if avatar.clicked() {
                 if can_open_info {
                     self.info_open = true;
@@ -3286,19 +3289,24 @@ impl CacheChat {
             });
         self.chat_menu_open = chat_menu_open;
         if self.peer.is_some() {
-            let info = icon_button(
-                ui,
-                Rect::from_center_size(header.right_center() - vec2(102.0, 0.0), vec2(36.0, 36.0)),
-                "chat-info",
-                Icon::InfoSidebar,
-                colors.menu_icon,
-                true,
-            )
-            .on_hover_text(if can_open_info {
-                "Informações (Ctrl+])"
-            } else {
-                "Amplie a janela para abrir Informações"
-            });
+            let info = appearance::on_hover_text(
+                icon_button(
+                    ui,
+                    Rect::from_center_size(
+                        header.right_center() - vec2(102.0, 0.0),
+                        vec2(36.0, 36.0),
+                    ),
+                    "chat-info",
+                    Icon::InfoSidebar,
+                    colors.menu_icon,
+                    true,
+                ),
+                if can_open_info {
+                    "Informações (Ctrl+])"
+                } else {
+                    "Amplie a janela para abrir Informações"
+                },
+            );
             if info.clicked() {
                 if can_open_info {
                     self.info_open = !self.info_open;
@@ -3309,15 +3317,20 @@ impl CacheChat {
         }
         if self.connected
             && self.peer.is_some()
-            && icon_button(
-                ui,
-                Rect::from_center_size(header.right_center() - vec2(63.0, 0.0), vec2(36.0, 36.0)),
-                "chat-search",
-                Icon::Search,
-                colors.menu_icon,
-                true,
+            && appearance::on_hover_text(
+                icon_button(
+                    ui,
+                    Rect::from_center_size(
+                        header.right_center() - vec2(63.0, 0.0),
+                        vec2(36.0, 36.0),
+                    ),
+                    "chat-search",
+                    Icon::Search,
+                    colors.menu_icon,
+                    true,
+                ),
+                "Buscar na conversa (Ctrl+F)",
             )
-            .on_hover_text("Buscar na conversa (Ctrl+F)")
             .clicked()
         {
             self.search_open = true;
@@ -3490,13 +3503,14 @@ impl CacheChat {
                 let bounds = output.bounds;
                 let key = (row.peer_id, row.id);
                 if let (Some(reply_rect), Some(reply_id)) = (output.reply_rect, row.reply_to_id)
-                    && ui
-                        .interact(
+                    && appearance::on_hover_text(
+                        ui.interact(
                             reply_rect,
                             ui.scope_id().with((key, "reply")),
                             egui::Sense::click(),
-                        )
-                        .on_hover_text("Ir para a mensagem respondida")
+                        ),
+                        "Ir para a mensagem respondida",
+                    )
                         .clicked()
                     && let Ok(target) = self.history.binary_search_by_key(&reply_id, |item| item.id)
                 {

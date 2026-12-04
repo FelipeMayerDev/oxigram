@@ -1348,6 +1348,11 @@ impl CacheChat {
         }
     }
 
+    fn open_archived_chats(&mut self) {
+        self.archived = true;
+        self.filter();
+    }
+
     fn page(&mut self, before: Option<i32>) {
         if let Some(peer) = self.peer {
             self.pending = self
@@ -2550,9 +2555,8 @@ impl CacheChat {
                 if items.item(Icon::Refresh, refresh) {
                     self.refresh();
                 }
-                if items.item(Icon::Archive, "Arquivados") {
-                    self.archived = true;
-                    self.filter();
+                if items.item_with_shortcut(Icon::Archive, "Arquivados", "Ctrl+9") {
+                    self.open_archived_chats();
                 }
                 if items.item(Icon::InfoSidebar, "Atalhos do teclado") {
                     self.shortcuts_open = true;
@@ -3911,11 +3915,7 @@ impl eframe::App for CacheChat {
         };
         if let Some(number) = number_shortcut {
             if number == 9 {
-                self.archived = true;
-                self.active_folder = None;
-                self.search.clear();
-                self.chat_filter = ChatListFilter::All;
-                self.filter();
+                self.open_archived_chats();
             } else {
                 self.open_shortcut_chat(number);
             }

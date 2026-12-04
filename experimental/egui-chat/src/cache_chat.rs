@@ -32,6 +32,7 @@ const COMPOSER_EMOJIS: &[&str] = &[
     "😘", "😎", "🤔", "😢", "😭", "😡", "👍", "👎", "👏", "🙌", "🙏", "❤️", "💔",
     "🔥", "🎉", "✅", "🌟", "👋", "🙈", "💯", "🤝", "😴", "🤗",
 ];
+const ONLINE_GREEN: Color32 = Color32::from_rgb(0x46, 0xba, 0x43);
 type MediaKey = (i64, i32);
 
 fn channel_peer(peer: i64) -> bool {
@@ -3070,6 +3071,13 @@ impl CacheChat {
                     );
                     let p = ui.painter().with_clip_rect(rect);
                     let active = self.peer == Some(row.id);
+                    let show_online_presence = !row.archived
+                        && row.kind == "user"
+                        && !row.bot
+                        && row
+                            .presence
+                            .as_ref()
+                            .is_some_and(|presence| presence.kind == "online");
                     if active || response.hovered() {
                         p.rect_filled(
                             rect,
@@ -3128,7 +3136,17 @@ impl CacheChat {
                             &row.title,
                         );
                     }
-                    let date = dialog_date(row.last_date);
+                    if show_online_presence {
+                        let status = avatar
+                            + vec2(metrics.dialog_avatar * 0.32, metrics.dialog_avatar * 0.32);
+                        p.circle_filled(status, 5.0, colors.window_bg);
+                        p.circle_filled(status, 3.8, ONLINE_GREEN);
+                    }
+                    let date = if show_online_presence {
+                        "online".to_owned()
+                    } else {
+                        dialog_date(row.last_date)
+                    };
                     let date_width = p
                             .layout_no_wrap(
                                 date.clone(),
@@ -3143,7 +3161,13 @@ impl CacheChat {
                         Align2::RIGHT_TOP,
                         date,
                         appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_DATE),
-                        if active { colors.text } else { colors.muted },
+                        if show_online_presence {
+                            ONLINE_GREEN
+                        } else if active {
+                            colors.text
+                        } else {
+                            colors.muted
+                        },
                     );
                         let mut status_right =
                             rect.right() - metrics.dialog_right_padding - date_width - 4.0;

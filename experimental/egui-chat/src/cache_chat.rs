@@ -25,6 +25,7 @@ const PAGE_SIZE: usize = 80;
 const THUMB_LIMIT: usize = 48;
 const THUMB_IN_FLIGHT: usize = 12;
 const TOAST_FOR: Duration = Duration::from_millis(2_500);
+const REPLY_JUMP_HIGHLIGHT_FOR: Duration = Duration::from_millis(1_500);
 const APP_ID: &str = "app.oxigram.desktop";
 type MediaKey = (i64, i32);
 
@@ -1179,6 +1180,7 @@ pub struct CacheChat {
     layout_width: f32,
     layout_scale: f32,
     layout_theme: Option<crate::dev_style::Theme>,
+    reply_highlight: Option<(MediaKey, Instant)>,
     revealed_spoilers: HashSet<MediaKey>,
     at_bottom: bool,
     pending: bool,
@@ -1265,6 +1267,7 @@ impl CacheChat {
             layout_width: 0.0,
             layout_scale: 0.0,
             layout_theme: None,
+            reply_highlight: None,
             revealed_spoilers: HashSet::new(),
             at_bottom: true,
             pending: false,
@@ -1383,6 +1386,7 @@ impl CacheChat {
 
     fn open(&mut self, peer: i64) {
         self.peer = Some(peer);
+        self.reply_highlight = None;
         self.media_viewer = None;
         self.composing = None;
         self.member_search.clear();
@@ -3914,6 +3918,27 @@ impl CacheChat {
                 let row = &self.history[index];
                 let bounds = output.bounds;
                 let key = (row.peer_id, row.id);
+                let bubble_response = self.selection.is_empty().then(|| {
+                    ui.interact(bounds, ui.scope_id().with(key), egui::Sense::click())
+                });
+                if self
+                    .reply_highlight
+                    .is_some_and(|(highlighted, expires)| {
+                        highlighted == key && expires > Instant::now()
+                    })
+                {
+                    ui.painter().rect_filled(
+                        bounds,
+                        10,
+                        colors.accent.gamma_multiply(0.12),
+                    );
+                    ui.painter().rect_stroke(
+                        bounds,
+                        10,
+                        egui::Stroke::new(1.5, colors.accent.gamma_multiply(0.75)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
                 if let (Some(reply_rect), Some(reply_id)) = (output.reply_rect, row.reply_to_id)
                     && appearance::on_hover_text(
                         ui.interact(
@@ -3933,6 +3958,12 @@ impl CacheChat {
                         ),
                         Some(egui::Align::Center),
                     );
+                    self.reply_highlight = Some((
+                        (self.history[target].peer_id, self.history[target].id),
+                        Instant::now() + REPLY_JUMP_HIGHLIGHT_FOR,
+                    ));
+                    ui.ctx().request_repaint();
+                    ui.ctx().request_repaint_after(REPLY_JUMP_HIGHLIGHT_FOR);
                 }
                 if has_spoiler
                     && !self.revealed_spoilers.contains(&key)
@@ -4035,7 +4066,9 @@ impl CacheChat {
                     }
                     continue;
                 }
-                let response = ui.interact(bounds, ui.scope_id().with(key), egui::Sense::click());
+                let response = bubble_response.unwrap_or_else(|| {
+                    ui.interact(bounds, ui.scope_id().with(key), egui::Sense::click())
+                });
                 if self.selection.is_empty()
                     && viewable_media(row)
                     && response.clicked()
@@ -4128,6 +4161,12 @@ impl eframe::App for CacheChat {
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         self.receive(ui.ctx());
+        if self
+            .reply_highlight
+            .is_some_and(|(_, expires)| expires <= Instant::now())
+        {
+            self.reply_highlight = None;
+        }
         if self.locked {
             egui::CentralPanel::default().show(ui, |ui| {
                 ui.heading("Perfil protegido");

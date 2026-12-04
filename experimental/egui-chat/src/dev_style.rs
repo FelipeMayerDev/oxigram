@@ -13,6 +13,7 @@ pub struct Theme {
     pub colors: Palette,
     pub metrics: Metrics,
     pub typography: Typography,
+    pub tooltip: TooltipStyle,
     pub photo_menu: PhotoMenuStyle,
     pub sidebar_icons: SidebarIconsStyle,
 }
@@ -191,6 +192,23 @@ impl Default for Typography {
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct TooltipStyle {
+    #[serde(deserialize_with = "color")]
+    pub background: Color32,
+    #[serde(deserialize_with = "color")]
+    pub border: Color32,
+    pub corner_radius: u8,
+    pub delay_ms: u32,
+}
+
+impl Default for TooltipStyle {
+    fn default() -> Self {
+        DEFAULT_THEME.tooltip
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct PhotoMenuStyle {
     #[serde(deserialize_with = "color")]
     pub background: Color32,
@@ -334,6 +352,12 @@ pub const DEFAULT_THEME: Theme = Theme {
         badge: 11.0,
         tiny: 10.0,
         monospace: 12.5,
+    },
+    tooltip: TooltipStyle {
+        background: Color32::from_rgb(0x17, 0x21, 0x2B),
+        border: Color32::from_rgb(0x11, 0x1A, 0x24),
+        corner_radius: 4,
+        delay_ms: 600,
     },
     photo_menu: PhotoMenuStyle {
         background: Color32::from_rgb(0x17, 0x21, 0x2B),

@@ -7,6 +7,7 @@ use eframe::egui::{
     self, Align2, Color32, ColorImage, FontId, Pos2, Rect, TextureHandle, TextureOptions, Ui, pos2,
     vec2,
 };
+use oxigram_core::chats::Folder;
 use oxigram_core::store::chats::{self, DialogRow, MessageRow};
 use oxigram_core::{
     actions, chats as online,
@@ -215,6 +216,7 @@ enum Request {
 
 enum Update {
     Dialogs(Result<Vec<DialogRow>, String>),
+    Folders(Result<Vec<Folder>, String>),
     Page {
         revision: u64,
         before: Option<i32>,
@@ -453,7 +455,7 @@ fn online_worker(
                 match tokio::time::timeout(std::time::Duration::from_secs(15), telegram.state())
                     .await
                 {
-                    Ok(Ok(UiState::Ready { .. })) => Ok(()),
+                    Ok(Ok(UiState::Ready { me })) => Ok(me.id),
                     Ok(Ok(UiState::Locked)) => {
                         Err("Este perfil está protegido. Abra-o no cliente Oxigram.".into())
                     }
@@ -466,7 +468,20 @@ fn online_worker(
                 }
             });
             connected = result.is_ok();
-            sink.publish(Update::Connected(result));
+            match result {
+                Ok(self_id) => {
+                    sink.publish(Update::Connected(Ok(())));
+                    let folders_telegram = Arc::clone(&telegram);
+                    let folders_sink = sink.clone();
+                    runtime.spawn(async move {
+                        let folders = online::folders(&folders_telegram, self_id)
+                            .await
+                            .map_err(live_error);
+                        folders_sink.publish(Update::Folders(folders));
+                    });
+                }
+                Err(error) => sink.publish(Update::Connected(Err(error))),
+            }
             if !connected {
                 continue;
             }
@@ -1009,6 +1024,8 @@ pub struct CacheChat {
     filtered: Vec<usize>,
     search: String,
     chat_filter: ChatListFilter,
+    folders: Vec<Folder>,
+    active_folder: Option<i32>,
     archived: bool,
     peer: Option<i64>,
     revision: u64,
@@ -1083,6 +1100,8 @@ impl CacheChat {
             filtered: Vec::new(),
             search: String::new(),
             chat_filter: ChatListFilter::All,
+            folders: Vec::new(),
+            active_folder: None,
             archived: false,
             peer: None,
             revision: 0,
@@ -1148,17 +1167,43 @@ impl CacheChat {
 
     fn filter(&mut self) {
         let query = self.search.trim().to_lowercase();
+        let archived = self.archived;
+        let chat_filter = self.chat_filter;
+        let folder = self
+            .active_folder
+            .and_then(|id| self.folders.iter().find(|folder| folder.id == id));
         self.filtered = self
             .dialogs
             .iter()
             .enumerate()
             .filter(|(_, row)| {
-                self.archived == row.archived
-                    && (self.archived || self.chat_filter.includes(row))
+                archived == row.archived
+                    && (archived
+                        || folder.map_or_else(
+                            || chat_filter.includes(row),
+                            |folder| crate::rich_text::folder_matches(row, folder),
+                        ))
                     && (query.is_empty() || dialog_title(row).to_lowercase().contains(&query))
             })
             .map(|(index, _)| index)
             .collect();
+    }
+
+    fn navigate_folder(&mut self, direction: isize) {
+        if self.folders.is_empty() {
+            return;
+        }
+        let current = self
+            .active_folder
+            .and_then(|id| self.folders.iter().position(|folder| folder.id == id))
+            .map_or(0, |index| index + 1);
+        let count = self.folders.len() + 1;
+        let next = (current as isize + direction).rem_euclid(count as isize) as usize;
+        self.active_folder = (next > 0).then(|| self.folders[next - 1].id);
+        self.chat_filter = ChatListFilter::All;
+        self.archived = false;
+        self.search.clear();
+        self.filter();
     }
 
     fn open(&mut self, peer: i64) {
@@ -1280,6 +1325,19 @@ impl CacheChat {
                     self.filter();
                 }
                 Update::Dialogs(Err(err)) => self.error = Some(err),
+                Update::Folders(Ok(folders)) => {
+                    self.folders = folders;
+                    if self
+                        .active_folder
+                        .is_some_and(|id| !self.folders.iter().any(|folder| folder.id == id))
+                    {
+                        self.active_folder = None;
+                    }
+                    self.chat_filter = ChatListFilter::All;
+                    self.archived = false;
+                    self.filter();
+                }
+                Update::Folders(Err(err)) => self.error = Some(err),
                 Update::Page {
                     revision,
                     before,
@@ -2247,6 +2305,7 @@ impl CacheChat {
                     ("Ctrl+PgUp / PgDn", "Conversa anterior ou próxima"),
                     ("Ctrl+Alt+Home", "Ir para a primeira conversa"),
                     ("Ctrl+Alt+End", "Ir para a última conversa"),
+                    ("Ctrl+Shift+↑ / ↓", "Pasta anterior ou próxima (conectado)"),
                     ("Ctrl+J", "Mostrar pessoas e contatos"),
                     ("Ctrl+R", "Marcar conversa como lida"),
                     ("Ctrl+S", "Guardar ou restaurar rascunho"),
@@ -2406,12 +2465,45 @@ impl CacheChat {
         if !self.archived {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
-                for filter in ChatListFilter::OPTIONS {
-                    let selected = self.chat_filter == filter;
-                    let label = egui::RichText::new(filter.label()).size(theme.typography.small);
-                    if ui.selectable_label(selected, label).clicked() {
-                        self.chat_filter = filter;
+                if self.folders.is_empty() {
+                    for filter in ChatListFilter::OPTIONS {
+                        let selected = self.chat_filter == filter;
+                        let label = egui::RichText::new(filter.label()).size(theme.typography.small);
+                        if ui.selectable_label(selected, label).clicked() {
+                            self.active_folder = None;
+                            self.chat_filter = filter;
+                            self.filter();
+                        }
+                    }
+                } else {
+                    if ui
+                        .selectable_label(
+                            self.active_folder.is_none(),
+                            egui::RichText::new("Todos").size(theme.typography.small),
+                        )
+                        .clicked()
+                    {
+                        self.active_folder = None;
+                        self.chat_filter = ChatListFilter::All;
                         self.filter();
+                    }
+                    let folders: Vec<_> = self
+                        .folders
+                        .iter()
+                        .map(|folder| (folder.id, folder.title.clone()))
+                        .collect();
+                    for (id, title) in folders {
+                        if ui
+                            .selectable_label(
+                                self.active_folder == Some(id),
+                                egui::RichText::new(title).size(theme.typography.small),
+                            )
+                            .clicked()
+                        {
+                            self.active_folder = Some(id);
+                            self.chat_filter = ChatListFilter::All;
+                            self.filter();
+                        }
                     }
                 }
             });
@@ -3435,9 +3527,31 @@ impl eframe::App for CacheChat {
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::J));
         if show_contacts {
             self.archived = false;
+            self.active_folder = None;
             self.chat_filter = ChatListFilter::People;
             self.search.clear();
             self.filter();
+        }
+        let previous_folder = can_use_global_shortcut
+            && !self.folders.is_empty()
+            && ui.input_mut(|input| {
+                input.consume_key(
+                    egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+                    egui::Key::ArrowUp,
+                )
+            });
+        let next_folder = can_use_global_shortcut
+            && !self.folders.is_empty()
+            && ui.input_mut(|input| {
+                input.consume_key(
+                    egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
+                    egui::Key::ArrowDown,
+                )
+            });
+        if previous_folder {
+            self.navigate_folder(-1);
+        } else if next_folder {
+            self.navigate_folder(1);
         }
         let number_shortcut = if can_use_global_shortcut {
             [
@@ -3463,6 +3577,7 @@ impl eframe::App for CacheChat {
         if let Some(number) = number_shortcut {
             if number == 9 {
                 self.archived = true;
+                self.active_folder = None;
                 self.search.clear();
                 self.chat_filter = ChatListFilter::All;
                 self.filter();

@@ -3051,35 +3051,55 @@ impl CacheChat {
                                 .iter()
                                 .filter(|member| {
                                     query.is_empty() || member.name.to_lowercase().contains(&query)
-                                });
-                            let mut shown = 0;
-                            for member in visible {
-                                shown += 1;
-                                ui.horizontal(|ui| {
-                                    ui.label(&member.name);
-                                    let detail = if !member.rank.is_empty() {
-                                        member.rank.as_str()
-                                    } else if member.creator {
-                                        "Proprietário"
-                                    } else if member.administrator {
-                                        "Administrador"
-                                    } else {
-                                        ""
-                                    };
-                                    if !detail.is_empty() {
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.label(
-                                                    egui::RichText::new(detail).color(colors.muted),
-                                                );
-                                            },
-                                        );
-                                    }
-                                });
-                            }
-                            if shown == 0 {
+                                })
+                                .collect::<Vec<_>>();
+                            let administrators = visible
+                                .iter()
+                                .copied()
+                                .filter(|member| member.creator || member.administrator)
+                                .collect::<Vec<_>>();
+                            let regular_members = visible
+                                .iter()
+                                .copied()
+                                .filter(|member| !member.creator && !member.administrator)
+                                .collect::<Vec<_>>();
+                            if administrators.is_empty() && regular_members.is_empty() {
                                 ui.label("Nenhum membro encontrado.");
+                            } else {
+                                for (heading, section) in [
+                                    ("Administradores", &administrators),
+                                    ("Membros", &regular_members),
+                                ] {
+                                    if section.is_empty() {
+                                        continue;
+                                    }
+                                    ui.label(heading);
+                                    for member in section {
+                                        ui.horizontal(|ui| {
+                                            ui.label(&member.name);
+                                            let detail = if !member.rank.is_empty() {
+                                                member.rank.as_str()
+                                            } else if member.creator {
+                                                "Proprietário"
+                                            } else if member.administrator {
+                                                "Administrador"
+                                            } else {
+                                                ""
+                                            };
+                                            if !detail.is_empty() {
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(egui::Align::Center),
+                                                    |ui| {
+                                                        ui.label(
+                                                            egui::RichText::new(detail)
+                                                                .color(colors.muted),
+                                                        );
+                                                    },
+                                                );
+                                            }
+                                        });
+                                    }
+                                }
                             }
                         } else if let Some(error) = group_members_error {
                             ui.colored_label(

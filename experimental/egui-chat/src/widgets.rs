@@ -17,7 +17,7 @@ pub fn menu<F: FnOnce(&mut Menu)>(ui: &mut Ui, response: &egui::Response, add: F
         .inner_margin(egui::Margin::same(5))
         .corner_radius(style.corner_radius)
         .stroke(Stroke::new(1.0, style.border));
-    egui::Popup::menu(response)
+    egui::Popup::context_menu(response)
         .width(style.width)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .frame(frame)
@@ -45,6 +45,14 @@ impl Menu<'_> {
 
     pub fn danger(&mut self, icon: Icon, label: &str) -> bool {
         self.item_colored(icon, label, true, None)
+    }
+
+    pub fn submenu<R>(
+        &mut self,
+        label: &str,
+        add_contents: impl FnOnce(&mut Ui) -> R,
+    ) -> Option<R> {
+        self.ui.menu_button(label, add_contents).inner
     }
 
     fn item_colored(
@@ -121,11 +129,7 @@ pub fn badge(p: &egui::Painter, right: f32, center_y: f32, count: i32, muted: bo
         return;
     };
     let font = appearance::themed_font(p.ctx(), appearance::STYLE_BADGE);
-    let text_w = p
-        .layout_no_wrap(label.clone(), font.clone(), Color32::WHITE)
-        .size()
-        .x;
-    let width = (text_w + 13.0).max(19.0);
+    let width = badge_width(p, count).unwrap_or(19.0);
     let rect = egui::Rect::from_min_size(
         Pos2::new(right - width, center_y - 9.5),
         vec2(width, 19.0),
@@ -140,6 +144,13 @@ pub fn badge(p: &egui::Painter, right: f32, center_y: f32, count: i32, muted: bo
         },
     );
     p.text(rect.center(), Align2::CENTER_CENTER, label, font, Color32::WHITE);
+}
+
+pub fn badge_width(p: &egui::Painter, count: i32) -> Option<f32> {
+    let label = badge_label(count)?;
+    let font = appearance::themed_font(p.ctx(), appearance::STYLE_BADGE);
+    let text_w = p.layout_no_wrap(label, font, Color32::WHITE).size().x;
+    Some((text_w + 13.0).max(19.0))
 }
 
 fn badge_label(count: i32) -> Option<String> {

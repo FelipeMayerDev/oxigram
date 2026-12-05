@@ -1,3 +1,4 @@
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -53,6 +54,7 @@ pub struct Playback {
     pub texture: Option<TextureHandle>,
     source: Source,
     rate: f64,
+    _source_file: Option<tempfile::NamedTempFile>,
 }
 
 enum Source {
@@ -62,6 +64,7 @@ enum Source {
         index: usize,
     },
     Video(Box<dyn video::Player>),
+    Audio(Box<dyn video::Player>),
 }
 
 impl Playback {
@@ -87,18 +90,65 @@ impl Playback {
             source,
             texture: None,
             rate: 1.0,
+            _source_file: None,
+        })
+    }
+
+    /// Opens a local audio file through the same GStreamer playbin backend
+    /// used for video. Audio stays audible and has no video frame surface.
+    pub fn open_audio(path: PathBuf, start: f64) -> Result<Self, String> {
+        let mut cached = std::fs::File::open(&path).map_err(|error| error.to_string())?;
+        let mut marker = [0; 4];
+        let sealed = cached.read_exact(&mut marker).is_ok() && &marker == b"OXM1";
+        let source_file = if sealed {
+            let bytes = oxigram_core::vault::read_media(Path::new(&path))
+                .map_err(|error| error.to_string())?;
+            let extension = path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .unwrap_or("wav");
+            let mut temp = tempfile::Builder::new()
+                .suffix(&format!(".{extension}"))
+                .tempfile()
+                .map_err(|error| error.to_string())?;
+            temp.write_all(&bytes).map_err(|error| error.to_string())?;
+            Some(temp)
+        } else {
+            None
+        };
+        let playback_path = source_file
+            .as_ref()
+            .map_or(path.as_path(), tempfile::NamedTempFile::path);
+        let mut player = video::open(
+            playback_path,
+            video::Options {
+                autoplay: true,
+                looped: false,
+                muted: false,
+                max_width: 1,
+                max_height: 1,
+            },
+        )?;
+        if start > 0.0 {
+            player.seek(start);
+        }
+        Ok(Self {
+            source: Source::Audio(player),
+            texture: None,
+            rate: 1.0,
+            _source_file: source_file,
         })
     }
 
     pub fn is_paused(&self) -> bool {
         match &self.source {
             Source::Gif { .. } => false,
-            Source::Video(player) => player.is_paused(),
+            Source::Video(player) | Source::Audio(player) => player.is_paused(),
         }
     }
 
     pub fn toggle(&mut self) {
-        if let Source::Video(player) = &mut self.source {
+        if let Source::Video(player) | Source::Audio(player) = &mut self.source {
             if player.is_paused() {
                 player.play();
             } else {
@@ -110,19 +160,19 @@ impl Playback {
     pub fn position(&self) -> f64 {
         match &self.source {
             Source::Gif { .. } => 0.0,
-            Source::Video(player) => player.position(),
+            Source::Video(player) | Source::Audio(player) => player.position(),
         }
     }
 
     pub fn duration(&self) -> f64 {
         match &self.source {
             Source::Gif { .. } => 0.0,
-            Source::Video(player) => player.duration(),
+            Source::Video(player) | Source::Audio(player) => player.duration(),
         }
     }
 
     pub fn seek(&mut self, seconds: f64) {
-        if let Source::Video(player) = &mut self.source {
+        if let Source::Video(player) | Source::Audio(player) = &mut self.source {
             player.seek(seconds);
         }
     }
@@ -130,8 +180,15 @@ impl Playback {
     pub fn set_rate(&mut self, rate: f64) {
         let rate = rate.clamp(0.5, 2.0);
         self.rate = rate;
-        if let Source::Video(player) = &mut self.source {
+        if let Source::Video(player) | Source::Audio(player) = &mut self.source {
             player.set_rate(rate);
+        }
+    }
+
+    pub fn ended(&self) -> bool {
+        match &self.source {
+            Source::Video(player) | Source::Audio(player) => player.ended(),
+            Source::Gif { .. } => false,
         }
     }
 
@@ -165,6 +222,15 @@ impl Playback {
                         &frame.rgba,
                     )
                 })
+            }
+            Source::Audio(player) => {
+                if let Some(error) = player.error() {
+                    return Err(error);
+                }
+                if !player.is_paused() && !player.ended() {
+                    ctx.request_repaint_after(Duration::from_millis(80));
+                }
+                None
             }
         };
         if let Some(image) = image {

@@ -85,6 +85,11 @@ pub struct MessageRow {
     pub text: String,
     /// "text", or what stands in for content the client does not render yet.
     pub kind: String,
+    /// Contact, location or dice details from fresh history. This is not
+    /// stored in SQLite yet, so rows restored from disk use their type label
+    /// and caption instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub special_media: Option<SpecialMediaDetails>,
     pub outgoing: bool,
     pub edited: bool,
     /// Size of the picture `message_image` can fetch; 0 when there is none.
@@ -154,6 +159,28 @@ pub struct PollOptionResult {
     pub voters: Option<i32>,
     pub chosen: bool,
     pub correct: bool,
+}
+
+/// Displayable details on Telegram's contact, location and dice media.
+/// Optional strings stay absent when Telegram did not provide a value.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum SpecialMediaDetails {
+    Contact {
+        name: Option<String>,
+    },
+    Venue {
+        title: Option<String>,
+        address: Option<String>,
+    },
+    Location {
+        latitude: f64,
+        longitude: f64,
+    },
+    Dice {
+        emoji: String,
+        value: Option<i32>,
+    },
 }
 
 /// An inline button.
@@ -594,6 +621,7 @@ pub fn load_messages(
                 date: row.get(4)?,
                 text: row.get(5)?,
                 kind: row.get(6)?,
+                special_media: None,
                 outgoing: row.get(7)?,
                 edited: row.get(8)?,
                 image_w: row.get(9)?,
@@ -661,6 +689,7 @@ mod tests {
             date: 1000 + i64::from(id),
             text: format!("message {id}"),
             kind: "text".into(),
+            special_media: None,
             outgoing: id % 2 == 0,
             edited: false,
             image_w: 0,

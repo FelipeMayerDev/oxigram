@@ -56,6 +56,8 @@ pub enum Icon {
     Photo,
     Video,
     File,
+    Location,
+    Dice,
     Audio,
     Voice,
     Gif,
@@ -451,6 +453,29 @@ pub fn draw(p: &Painter, center: Pos2, icon: Icon, size: f32, color: Color32) {
         Icon::File => {
             closed(&[(-5.5, -7.0), (1.8, -7.0), (5.5, -3.2), (5.5, 7.0), (-5.5, 7.0)], thin);
             poly(&[(1.8, -7.0), (1.8, -3.2), (5.5, -3.2)], thin);
+        }
+        Icon::Location => {
+            closed(
+                &[
+                    (0.0, 8.0),
+                    (-5.8, 0.5),
+                    (-5.8, -3.0),
+                    (-3.8, -6.5),
+                    (0.0, -8.0),
+                    (3.8, -6.5),
+                    (5.8, -3.0),
+                    (5.8, 0.5),
+                    (0.0, 8.0),
+                ],
+                stroke,
+            );
+            p.circle_stroke(pt(0.0, -2.8), 2.0 * s, thin);
+        }
+        Icon::Dice => {
+            rect_s(0.0, 0.0, 14.0, 14.0, 2.4, stroke);
+            for (x, y) in [(-3.8, -3.8), (3.8, -3.8), (0.0, 0.0), (-3.8, 3.8), (3.8, 3.8)] {
+                p.circle_filled(pt(x, y), 1.0 * s, color);
+            }
         }
         Icon::Audio => {
             poly(&[(-2.5, 4.2), (-2.5, -5.5), (5.8, -7.0), (5.8, 2.8)], thin);

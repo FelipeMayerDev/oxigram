@@ -38,35 +38,58 @@ fn main() -> eframe::Result {
     let rendering = fastframe_text::detect();
     let document_fixture = std::env::args().any(|arg| arg == "--fixture-document");
     let poll_fixture = std::env::args().any(|arg| arg == "--fixture-poll");
-    let live = !document_fixture && !poll_fixture && std::env::args().any(|arg| arg == "--live");
+    let audio_fixture = std::env::args().any(|arg| arg == "--fixture-audio-playback");
+    let read_state_menu_fixture = std::env::args().any(|arg| arg == "--fixture-read-state-menu");
+    let live = !document_fixture
+        && !poll_fixture
+        && !audio_fixture
+        && !read_state_menu_fixture
+        && std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
     let settings_fixture = std::env::args().any(|arg| arg == "--fixture-settings");
     let new_messages_fixture = std::env::args().any(|arg| arg == "--fixture-new-messages");
+    let history_date_pill_fixture = std::env::args()
+        .any(|arg| arg == "--fixture-history-date-pill");
     let contacts_fixture = std::env::args().any(|arg| arg == "--fixture-contacts");
     let global_search_fixture = std::env::args().any(|arg| arg == "--fixture-global-search");
     let autocomplete_fixture = std::env::args().any(|arg| arg == "--fixture-autocomplete");
     let media_fixture = std::env::args().any(|arg| arg == "--fixture-media");
     let shared_media_fixture = std::env::args().any(|arg| arg == "--fixture-info-media");
+    let folder_unread_fixture = std::env::args().any(|arg| arg == "--fixture-folder-unread");
+    let special_media_fixture = std::env::args().any(|arg| arg == "--fixture-special-media");
+    let mute_durations_fixture = std::env::args().any(|arg| arg == "--fixture-mute-durations");
     let cached = live
         || pinned_fixture
         || document_fixture
         || poll_fixture
         || settings_fixture
         || new_messages_fixture
+        || history_date_pill_fixture
         || contacts_fixture
         || global_search_fixture
         || autocomplete_fixture
         || media_fixture
         || shared_media_fixture
+        || folder_unread_fixture
+        || special_media_fixture
+        || mute_durations_fixture
+        || audio_fixture
+        || read_state_menu_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
-    let title = if contacts_fixture {
+    let title = if read_state_menu_fixture {
+        "Oxigram · egui · status de leitura de demonstração"
+    } else if special_media_fixture {
+        "Oxigram · egui · mídia especial de demonstração"
+    } else if contacts_fixture {
         "Oxigram · egui · contatos de demonstração"
     } else if live {
         "Oxigram · egui + FastFrame · Telegram"
     } else if document_fixture {
         "Oxigram · egui + FastFrame · documento de demonstração"
+    } else if mute_durations_fixture {
+        "Oxigram · egui + FastFrame · silenciamento de demonstração"
     } else if cached {
         "Oxigram · egui + FastFrame · histórico local"
     } else if cfg!(debug_assertions) {
@@ -74,7 +97,11 @@ fn main() -> eframe::Result {
     } else {
         "Oxigram · egui + FastFrame · release"
     };
-    let app_id = if contacts_fixture {
+    let app_id = if read_state_menu_fixture {
+        "app.oxigram.egui.read-state-menu-preview"
+    } else if special_media_fixture {
+        "app.oxigram.egui.special-media-preview"
+    } else if contacts_fixture {
         "app.oxigram.egui.contacts-preview"
     } else if live {
         "app.oxigram.egui.live"
@@ -122,11 +149,17 @@ fn main() -> eframe::Result {
                     poll_fixture,
                     settings_fixture,
                     new_messages_fixture,
+                    history_date_pill_fixture,
                     contacts_fixture,
                     global_search_fixture,
                     autocomplete_fixture,
                     media_fixture,
                     shared_media_fixture,
+                    special_media_fixture,
+                    mute_durations_fixture,
+                    audio_fixture,
+                    folder_unread_fixture,
+                    read_state_menu_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

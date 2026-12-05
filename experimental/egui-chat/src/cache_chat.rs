@@ -36,6 +36,7 @@ const PICKER_STICKER: &[u8] = include_bytes!("../fixtures/sticker-sun.png");
 const PICKER_STICKER_PEACH: &[u8] = include_bytes!("../fixtures/sticker-peach.png");
 const PICKER_STICKER_SKY: &[u8] = include_bytes!("../fixtures/sticker-sky.png");
 const PICKER_GIF: &[u8] = include_bytes!("../fixtures/motion.gif");
+const AUDIO_SAMPLE: &[u8] = include_bytes!("../fixtures/history-audio.wav");
 const EMOJI_CATEGORIES: &[(&str, &str, &[(&str, &str)])] = &[
     (
         "Recentes",
@@ -641,6 +642,7 @@ enum Request {
         text: String,
     },
     Read(i64),
+    Unread(i64),
     Search {
         peer: i64,
         query: String,
@@ -709,7 +711,7 @@ enum Request {
     },
     Mute {
         peer: i64,
-        muted: bool,
+        mute_until: i32,
     },
     PeerInfo(i64),
     GroupMembers(i64),
@@ -892,7 +894,12 @@ fn pinned_fixture_data() -> (DialogRow, Vec<MessageRow>, Pinned) {
 fn poll_fixture_data() -> (DialogRow, Vec<MessageRow>) {
     const PEER: i64 = -75;
     const FIXTURE_NOW: i64 = 1_796_400_000;
-    let mut context = fixture_message(PEER, 1, "Vamos escolher uma atividade para a próxima pausa.", FIXTURE_NOW - 180);
+    let mut context = fixture_message(
+        PEER,
+        1,
+        "Vamos escolher uma atividade para a próxima pausa.",
+        FIXTURE_NOW - 180,
+    );
     context.sender_id = Some(-76);
     context.sender_name = "Marina".into();
 
@@ -954,6 +961,109 @@ fn poll_fixture_data() -> (DialogRow, Vec<MessageRow>) {
         can_post: true,
     };
     (dialog, vec![context, poll])
+}
+
+fn folder_unread_fixture_data() -> (Vec<DialogRow>, Vec<Folder>) {
+    let dialogs = vec![
+        folder_fixture_dialog(-901, "group", "Grupo Aurora", 7, false, false, false, 1),
+        folder_fixture_dialog(-902, "group", "Projeto Boreal", 18, false, false, false, 2),
+        folder_fixture_dialog(-903, "group", "Equipe Laranja", 3, false, true, false, 3),
+        folder_fixture_dialog(901, "user", "Contato sintético", 4, false, false, true, 4),
+        folder_fixture_dialog(-904, "channel", "Canal de avisos", 75, false, false, false, 5),
+        folder_fixture_dialog(-905, "group", "Grupo arquivado", 41, true, false, false, 6),
+    ];
+    let folders = vec![
+        Folder {
+            id: 1,
+            title: "Equipe".into(),
+            emoticon: None,
+            contacts: false,
+            non_contacts: false,
+            groups: true,
+            channels: false,
+            bots: false,
+            exclude_muted: true,
+            exclude_read: false,
+            exclude_archived: true,
+            include: Vec::new(),
+            exclude: Vec::new(),
+        },
+        Folder {
+            id: 2,
+            title: "Projetos".into(),
+            emoticon: None,
+            contacts: true,
+            non_contacts: false,
+            groups: false,
+            channels: true,
+            bots: false,
+            exclude_muted: false,
+            exclude_read: false,
+            exclude_archived: true,
+            include: vec![-902],
+            exclude: Vec::new(),
+        },
+        Folder {
+            id: 3,
+            title: "Não lidas".into(),
+            emoticon: None,
+            contacts: true,
+            non_contacts: true,
+            groups: true,
+            channels: true,
+            bots: true,
+            exclude_muted: false,
+            exclude_read: true,
+            exclude_archived: false,
+            include: Vec::new(),
+            exclude: Vec::new(),
+        },
+    ];
+    (dialogs, folders)
+}
+
+fn folder_fixture_dialog(
+    id: i64,
+    kind: &str,
+    title: &str,
+    unread: i32,
+    archived: bool,
+    muted: bool,
+    contact: bool,
+    order: i64,
+) -> DialogRow {
+    DialogRow {
+        id,
+        kind: kind.into(),
+        title: title.into(),
+        last_text: "Mensagem fictícia para a prévia da conversa.".into(),
+        last_date: 1_796_400_000 + order,
+        last_outgoing: false,
+        last_id: 1,
+        unread,
+        details: Default::default(),
+        pinned: false,
+        archived,
+        photo_id: None,
+        read_outbox: 0,
+        unread_reactions: 0,
+        muted,
+        contact,
+        bot: false,
+        presence: None,
+        can_post: true,
+    }
+}
+
+fn folder_unread_count(dialogs: &[DialogRow], folder: &Folder) -> i32 {
+    dialogs
+        .iter()
+        .filter(|dialog| {
+            !dialog.archived && crate::rich_text::folder_matches(dialog, folder)
+        })
+        .fold(0_i32, |count, dialog| {
+            count.saturating_add(dialog.unread.max(0)).min(100)
+        })
 }
 
 fn document_fixture_data() -> (DialogRow, Vec<MessageRow>) {
@@ -1070,6 +1180,61 @@ fn new_messages_fixture_data() -> (DialogRow, Vec<MessageRow>, VecDeque<(Duratio
     (dialog, history, arrivals)
 }
 
+fn history_date_pill_fixture_data() -> (DialogRow, Vec<MessageRow>) {
+    const PEER: i64 = -75;
+    const FIXTURE_NOW: i64 = 1_796_400_000;
+    const HISTORY_LINES: &[&str] = &[
+        "A pauta da equipe está organizada por etapas.",
+        "Separei os exemplos para revisar cada parte.",
+        "As anotações usam somente dados de demonstração.",
+        "A próxima versão já está pronta para conferência.",
+        "O resumo ficou no histórico da conversa fictícia.",
+        "A interface mantém a posição ao carregar mensagens.",
+    ];
+
+    let history = (1..=30)
+        .map(|id| {
+            let zero_based = i64::from(id - 1);
+            let day = zero_based / 10;
+            let within_day = zero_based % 10;
+            let date = FIXTURE_NOW - 2 * 86_400 + day * 86_400 + within_day * 360;
+            let mut message = fixture_message(
+                PEER,
+                id,
+                HISTORY_LINES[(id as usize - 1) % HISTORY_LINES.len()],
+                date,
+            );
+            if !message.outgoing {
+                message.sender_id = Some(-76);
+                message.sender_name = "Integrante".into();
+            }
+            message
+        })
+        .collect::<Vec<_>>();
+    let dialog = DialogRow {
+        id: PEER,
+        kind: "group".into(),
+        title: "Histórico · demonstração".into(),
+        last_text: history.last().map_or_else(String::new, |row| row.text.clone()),
+        last_date: history.last().map_or(FIXTURE_NOW, |row| row.date),
+        last_outgoing: history.last().is_some_and(|row| row.outgoing),
+        last_id: 30,
+        unread: 0,
+        details: Default::default(),
+        pinned: false,
+        archived: false,
+        photo_id: None,
+        read_outbox: 30,
+        unread_reactions: 0,
+        muted: false,
+        contact: false,
+        bot: false,
+        presence: None,
+        can_post: true,
+    };
+    (dialog, history)
+}
+
 fn contacts_fixture_data() -> Vec<actions::Contact> {
     use oxigram_core::store::chats::Presence;
 
@@ -1160,6 +1325,52 @@ fn media_fixture_data() -> (DialogRow, Vec<MessageRow>, Pinned) {
     (dialog, history, pinned)
 }
 
+fn special_media_fixture_data() -> (DialogRow, Vec<MessageRow>) {
+    let peer = -73;
+    let first_date = 1_765_000_000;
+    let mut history = [
+        (1, "Contato compartilhado.", "contact"),
+        (2, "Ponto de encontro.", "location"),
+        (3, "Mais uma rodada.", "dice"),
+    ]
+    .into_iter()
+    .map(|(id, caption, kind)| {
+        let mut row = fixture_message(peer, id, caption, first_date + i64::from(id - 1) * 300);
+        row.kind = kind.into();
+        row.sender_name = "Demonstração".into();
+        row.sender_id = Some(-74);
+        row.special_media = None;
+        row
+    })
+    .collect::<Vec<_>>();
+    for row in &mut history {
+        row.outgoing = false;
+    }
+    let last = history.last().expect("special media fixture has messages");
+    let dialog = DialogRow {
+        id: peer,
+        kind: "group".into(),
+        title: "Histórico de demonstração".into(),
+        last_text: last.text.clone(),
+        last_date: last.date,
+        last_outgoing: false,
+        last_id: last.id,
+        unread: 0,
+        details: Default::default(),
+        pinned: false,
+        archived: false,
+        photo_id: None,
+        read_outbox: 0,
+        unread_reactions: 0,
+        muted: false,
+        contact: false,
+        bot: false,
+        presence: None,
+        can_post: true,
+    };
+    (dialog, history)
+}
+
 fn fixture_message(peer: i64, id: i32, text: &str, date: i64) -> MessageRow {
     let outgoing = id % 3 == 0;
     MessageRow {
@@ -1173,6 +1384,7 @@ fn fixture_message(peer: i64, id: i32, text: &str, date: i64) -> MessageRow {
         date,
         text: text.into(),
         kind: "text".into(),
+        special_media: None,
         outgoing,
         edited: false,
         image_w: 0,
@@ -1284,6 +1496,55 @@ fn standard_voice_fixture(peer: i64, id: i32, date: i64) -> MessageRow {
     voice
 }
 
+fn audio_playback_fixture_data() -> (DialogRow, Vec<MessageRow>) {
+    const PEER: i64 = -82;
+    const FIXTURE_NOW: i64 = 1_797_000_000;
+
+    let mut voice = fixture_message(
+        PEER,
+        1,
+        "Mensagem de voz de demonstração",
+        FIXTURE_NOW - 120,
+    );
+    voice.kind = "voice".into();
+    voice.file_name = "voice-demo.wav".into();
+    voice.file_size = AUDIO_SAMPLE.len() as i64;
+    voice.playable = true;
+    voice.duration = 4;
+    voice.waveform = vec![0x42, 0xA1, 0x5C, 0xE3, 0x39, 0x87, 0xD2, 0x4A, 0xBC, 0x51];
+
+    let mut audio = fixture_message(PEER, 2, "Áudio sintético", FIXTURE_NOW);
+    audio.kind = "audio".into();
+    audio.file_name = "tone-demo.wav".into();
+    audio.track = "Sinal de demonstração".into();
+    audio.file_size = AUDIO_SAMPLE.len() as i64;
+    audio.playable = true;
+    audio.duration = 4;
+
+    let dialog = DialogRow {
+        id: PEER,
+        kind: "group".into(),
+        title: "Estúdio de amostra".into(),
+        last_text: audio.text.clone(),
+        last_date: FIXTURE_NOW,
+        last_outgoing: false,
+        last_id: audio.id,
+        unread: 0,
+        details: Default::default(),
+        pinned: false,
+        archived: false,
+        photo_id: None,
+        read_outbox: audio.id,
+        unread_reactions: 0,
+        muted: false,
+        contact: false,
+        bot: false,
+        presence: None,
+        can_post: false,
+    };
+    (dialog, vec![voice, audio])
+}
+
 fn worker(ctx: egui::Context, live: bool) -> (mpsc::Sender<Request>, mpsc::Receiver<Update>) {
     let (requests, incoming) = mpsc::channel();
     let (outgoing, updates) = mpsc::channel();
@@ -1367,6 +1628,7 @@ fn worker(ctx: egui::Context, live: bool) -> (mpsc::Sender<Request>, mpsc::Recei
                 | Request::Send { .. }
                 | Request::Edit { .. }
                 | Request::Read(_)
+                | Request::Unread(_)
                 | Request::Search { .. }
                 | Request::GlobalSearch { .. }
                 | Request::Pinned(_)
@@ -1905,11 +2167,20 @@ fn online_worker(
                     });
                 });
             }
-            Request::Read(peer) => sink.publish(Update::Action(
-                runtime
-                    .block_on(online::mark_read(&telegram, peer))
-                    .map_err(live_error),
-            )),
+            Request::Read(peer) => {
+                let result = runtime.block_on(async {
+                    online::mark_read(&telegram, peer).await?;
+                    online::cached_dialogs(&telegram).await
+                });
+                sink.publish(Update::Dialogs(result.map_err(live_error)));
+            }
+            Request::Unread(peer) => {
+                let result = runtime.block_on(async {
+                    actions::mark_unread(&telegram, peer, true).await?;
+                    online::cached_dialogs(&telegram).await
+                });
+                sink.publish(Update::Dialogs(result.map_err(live_error)));
+            }
             Request::Archive { peer, archived } => {
                 let result = runtime.block_on(async {
                     actions::archive(&telegram, peer, archived).await?;
@@ -1924,9 +2195,9 @@ fn online_worker(
                 });
                 sink.publish(Update::Dialogs(result.map_err(live_error)));
             }
-            Request::Mute { peer, muted } => {
+            Request::Mute { peer, mute_until } => {
                 let result = runtime.block_on(async {
-                    online::set_muted(&telegram, peer, muted).await?;
+                    online::set_mute_until(&telegram, peer, mute_until).await?;
                     online::cached_dialogs(&telegram).await
                 });
                 sink.publish(Update::Dialogs(result.map_err(live_error)));
@@ -2248,6 +2519,59 @@ fn draw_video_controls(
     start_playback
 }
 
+#[cfg(target_os = "linux")]
+fn draw_audio_controls(
+    ui: &mut Ui,
+    key: MediaKey,
+    output: &crate::bubble::PaintOutput,
+    selected_speed: f64,
+) -> (bool, Option<f64>, Option<f64>) {
+    let toggle = output.audio_play_rect.is_some_and(|rect| {
+        ui.interact(rect, ui.scope_id().with((key, "audio-play")), egui::Sense::click())
+            .on_hover_text("Reproduzir ou pausar")
+            .clicked()
+    });
+    let seek = output.audio_seek_rect.and_then(|rect| {
+        let response = ui.interact(
+            rect,
+            ui.scope_id().with((key, "audio-seek")),
+            egui::Sense::click_and_drag(),
+        );
+        if !(response.clicked() || response.dragged()) {
+            return None;
+        }
+        let pointer = response.interact_pointer_pos()?;
+        Some(((pointer.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0) as f64)
+    });
+    let mut speed = None;
+    if let Some(rect) = output.audio_speed_rect {
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            |ui| {
+                egui::ComboBox::from_id_salt(("audio-speed", key))
+                    .width(42.0)
+                    .selected_text(format!("{selected_speed}×"))
+                    .show_ui(ui, |ui| {
+                        for rate in VIDEO_SPEEDS {
+                            if ui
+                                .selectable_label(
+                                    (selected_speed - rate).abs() < f64::EPSILON,
+                                    format!("{rate}×"),
+                                )
+                                .clicked()
+                            {
+                                speed = Some(rate);
+                            }
+                        }
+                    });
+            },
+        );
+    }
+    (toggle, seek, speed)
+}
+
 struct Pictures {
     entries: HashMap<MediaKey, Option<TextureHandle>>,
     order: VecDeque<MediaKey>,
@@ -2477,6 +2801,14 @@ fn dialog_date(unix: i64) -> String {
     } else {
         date.format("%d/%m").to_string()
     }
+}
+
+fn mute_until_after(seconds: u64) -> i32 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    i32::try_from(now.saturating_add(seconds)).unwrap_or(i32::MAX - 1)
 }
 
 fn local_time(unix: i64) -> String {
@@ -3133,6 +3465,7 @@ pub struct CacheChat {
     autocomplete_index: usize,
     autocomplete_dismissed: Option<String>,
     autocomplete_fixture: bool,
+    read_state_menu_fixture: bool,
     composer_focus_pending: bool,
     member_search: String,
     revision: u64,
@@ -3162,6 +3495,7 @@ pub struct CacheChat {
     fixture_arrivals: VecDeque<(Duration, MessageRow)>,
     fixture_started: Option<Instant>,
     pictures: Pictures,
+    local_cache_root: Option<PathBuf>,
     avatars: HashMap<(i64, i64), Option<TextureHandle>>,
     avatar_order: VecDeque<(i64, i64)>,
     pending_avatars: std::collections::HashSet<(i64, i64)>,
@@ -3171,6 +3505,8 @@ pub struct CacheChat {
     settings_open: bool,
     settings_search: String,
     message_text_size: crate::layout::MessageTextSize,
+    interface_scale: u32,
+    interface_scale_preference: Option<u32>,
     large_emoji: bool,
     confirm_logout: bool,
     signing_out: bool,
@@ -3210,6 +3546,7 @@ pub struct CacheChat {
     message_query: String,
     search_results: Vec<MessageRow>,
     global_search_fixture: bool,
+    mute_durations_fixture: bool,
     global_search_open: bool,
     global_query: String,
     global_tab: GlobalSearchTab,
@@ -3235,6 +3572,12 @@ pub struct CacheChat {
     failed_clip: Option<MediaKey>,
     #[cfg(target_os = "linux")]
     playing: Option<(MediaKey, crate::chat_playback::Playback)>,
+    #[cfg(target_os = "linux")]
+    audio_speed: f64,
+    #[cfg(target_os = "linux")]
+    audio_playing: Option<(MediaKey, crate::chat_playback::Playback)>,
+    #[cfg(target_os = "linux")]
+    failed_audio: Option<MediaKey>,
 }
 
 #[derive(Clone, Copy)]
@@ -3273,22 +3616,63 @@ impl CacheChat {
         poll_fixture: bool,
         settings_fixture: bool,
         new_messages_fixture: bool,
+        history_date_pill_fixture: bool,
         contacts_fixture: bool,
         global_search_fixture: bool,
         autocomplete_fixture: bool,
         media_fixture: bool,
         shared_media_fixture: bool,
+        special_media_fixture: bool,
+        mute_durations_fixture: bool,
+        audio_fixture: bool,
+        folder_unread_fixture: bool,
+        read_state_menu_fixture: bool,
     ) -> Self {
+        let interface_scale_preference = preferences
+            .interface_scale
+            .filter(|scale| crate::dev_style::INTERFACE_SCALES.contains(scale));
+        let interface_scale = interface_scale_preference
+            .unwrap_or_else(|| crate::dev_style::current(ctx).metrics.interface_scale);
+        if let Some(scale) = interface_scale_preference {
+            crate::dev_style::set_user_interface_scale(ctx, scale);
+        }
         let synthetic_fixture = pinned_fixture
             || document_fixture
             || poll_fixture
             || settings_fixture
             || new_messages_fixture
+            || history_date_pill_fixture
             || contacts_fixture
             || global_search_fixture
             || autocomplete_fixture
             || media_fixture
-            || shared_media_fixture;
+            || shared_media_fixture
+            || special_media_fixture
+            || mute_durations_fixture
+            || audio_fixture
+            || folder_unread_fixture
+            || read_state_menu_fixture;
+        let local_cache_root = if read_state_menu_fixture {
+            None
+        } else {
+            Profile::locate().ok().map(|profile| profile.media)
+        };
+        let audio_fixture_error = if audio_fixture {
+            if std::env::var_os("OXIGRAM_HOME").is_none() {
+                Some("Defina OXIGRAM_HOME isolado para preparar o áudio sintético.".to_owned())
+            } else if let Some(root) = &local_cache_root {
+                let files = root.join("files");
+                std::fs::create_dir_all(&files)
+                    .and_then(|()| std::fs::write(files.join("-82_1.wav"), AUDIO_SAMPLE))
+                    .and_then(|()| std::fs::write(files.join("-82_2.wav"), AUDIO_SAMPLE))
+                    .err()
+                    .map(|error| format!("Não foi possível preparar o áudio sintético: {error}"))
+            } else {
+                Some("Não foi possível localizar o cache sintético do áudio.".to_owned())
+            }
+        } else {
+            None
+        };
         let (request, updates) = if synthetic_fixture {
             let (request, _incoming) = mpsc::channel();
             let (_outgoing, updates) = mpsc::channel();
@@ -3336,6 +3720,7 @@ impl CacheChat {
             autocomplete_index: 0,
             autocomplete_dismissed: None,
             autocomplete_fixture,
+            read_state_menu_fixture,
             composer_focus_pending: autocomplete_fixture,
             member_search: String::new(),
             revision: 0,
@@ -3353,7 +3738,7 @@ impl CacheChat {
             pinned: Pinned::default(),
             revealed_spoilers: HashSet::new(),
             at_bottom: true,
-            force_latest: !new_messages_fixture,
+            force_latest: !(new_messages_fixture || history_date_pill_fixture),
             history_established: false,
             history_latest_id: None,
             new_message_count: 0,
@@ -3365,15 +3750,18 @@ impl CacheChat {
             fixture_arrivals: VecDeque::new(),
             fixture_started: None,
             pictures: Pictures::new(),
+            local_cache_root,
             avatars: HashMap::new(),
             avatar_order: VecDeque::new(),
             pending_avatars: Default::default(),
-            error: None,
+            error: audio_fixture_error,
             locked: false,
             drawer_open: false,
-            settings_open: settings_fixture && pinned_fixture,
+            settings_open: settings_fixture,
             settings_search: String::new(),
             message_text_size: preferences.message_text_size,
+            interface_scale,
+            interface_scale_preference,
             large_emoji: preferences.large_emoji,
             confirm_logout: false,
             signing_out: false,
@@ -3415,6 +3803,7 @@ impl CacheChat {
             message_query: String::new(),
             search_results: Vec::new(),
             global_search_fixture,
+            mute_durations_fixture,
             global_search_open: global_search_fixture,
             global_query: if global_search_fixture {
                 "reunião".into()
@@ -3448,6 +3837,12 @@ impl CacheChat {
             failed_clip: None,
             #[cfg(target_os = "linux")]
             playing: None,
+            #[cfg(target_os = "linux")]
+            audio_speed: 1.0,
+            #[cfg(target_os = "linux")]
+            audio_playing: None,
+            #[cfg(target_os = "linux")]
+            failed_audio: None,
         };
         if poll_fixture {
             let (dialog, history) = poll_fixture_data();
@@ -3465,8 +3860,39 @@ impl CacheChat {
             app.history = history;
             app.filter();
             app.more = false;
+        } else if audio_fixture {
+            let (dialog, history) = audio_playback_fixture_data();
+            app.peer = Some(dialog.id);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            app.filter();
+            app.more = false;
+        } else if read_state_menu_fixture {
+            let mut unread = pinned_fixture_data().0;
+            unread.id = -81;
+            unread.title = "Conversa não lida".into();
+            unread.last_text = "Esta conversa tem mensagens não lidas".into();
+            unread.unread = 3;
+            let mut read = unread.clone();
+            read.id = -82;
+            read.title = "Conversa lida".into();
+            read.last_text = "Esta conversa já foi lida".into();
+            read.unread = 0;
+            app.dialogs = vec![unread, read];
+            app.filter();
+            app.more = false;
         } else if synthetic_fixture {
-            let (dialog, history, pinned) = pinned_fixture_data();
+            let (mut dialog, mut history, pinned) = pinned_fixture_data();
+            if mute_durations_fixture {
+                const FIXTURE_NOW: i64 = 1_796_400_000;
+                dialog.last_date = FIXTURE_NOW;
+                let history_len = history.len();
+                for (index, row) in history.iter_mut().enumerate() {
+                    row.date = FIXTURE_NOW - (history_len - index - 1) as i64 * 300;
+                }
+            }
             app.peer = Some(dialog.id);
             app.dialogs = vec![dialog];
             app.history = history;
@@ -3485,6 +3911,17 @@ impl CacheChat {
                     },
                 );
             }
+            app.filter();
+            app.more = false;
+        }
+        if special_media_fixture {
+            let (dialog, history) = special_media_fixture_data();
+            app.peer = Some(dialog.id);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.pinned = Pinned::default();
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
             app.filter();
             app.more = false;
         }
@@ -3568,6 +4005,34 @@ impl CacheChat {
             app.history_latest_id = app.history.last().map(|row| row.id);
             app.fixture_arrivals = arrivals;
             app.at_bottom = false;
+            app.filter();
+            app.more = false;
+        }
+        if history_date_pill_fixture {
+            let (dialog, history) = history_date_pill_fixture_data();
+            app.peer = Some(dialog.id);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.pinned = Pinned::default();
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            app.at_bottom = false;
+            app.filter();
+            app.more = false;
+        }
+        if folder_unread_fixture {
+            let (dialogs, folders) = folder_unread_fixture_data();
+            app.peer = None;
+            app.dialogs = dialogs;
+            app.folders = folders;
+            app.history.clear();
+            app.history_established = false;
+            app.history_latest_id = None;
+            app.pinned = Pinned::default();
+            app.active_folder = None;
+            app.archived = false;
+            app.chat_filter = ChatListFilter::All;
+            app.search.clear();
             app.filter();
             app.more = false;
         }
@@ -4773,7 +5238,124 @@ impl CacheChat {
     }
 
     #[cfg(target_os = "linux")]
+    fn cached_audio_path(&self, row: &MessageRow) -> Option<PathBuf> {
+        if !row.playable || !matches!(row.kind.as_str(), "voice" | "audio") {
+            return None;
+        }
+        let path = oxigram_core::chats::cached_message_file(
+            self.local_cache_root.as_deref()?,
+            row.peer_id,
+            row.id,
+        )?;
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .filter(|extension| {
+                matches!(
+                    extension.to_ascii_lowercase().as_str(),
+                    "ogg" | "mp3" | "m4a" | "wav"
+                )
+            })?;
+        Some(path)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn audio_display(&self, row: &MessageRow) -> crate::bubble::AudioDisplay {
+        let key = (row.peer_id, row.id);
+        let player = self
+            .audio_playing
+            .as_ref()
+            .filter(|(playing, _)| *playing == key)
+            .map(|(_, player)| player);
+        let fallback = f64::from(row.duration.max(0));
+        crate::bubble::AudioDisplay {
+            available: self.cached_audio_path(row).is_some() && self.failed_audio != Some(key),
+            playing: player.is_some_and(|player| !player.is_paused()),
+            position: player.map_or(0.0, crate::chat_playback::Playback::position),
+            duration: player
+                .map(crate::chat_playback::Playback::duration)
+                .filter(|duration| *duration > 0.0)
+                .unwrap_or(fallback),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn toggle_audio(&mut self, key: MediaKey, ctx: &egui::Context) {
+        if self.audio_playing.as_ref().is_some_and(|(playing, player)| {
+            *playing == key && !player.ended()
+        }) {
+            if let Some((_, player)) = &mut self.audio_playing {
+                player.toggle();
+            }
+            ctx.request_repaint();
+            return;
+        }
+        self.start_audio(key, 0.0, ctx);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn seek_audio(&mut self, key: MediaKey, fraction: f64, ctx: &egui::Context) {
+        let target = self
+            .history
+            .iter()
+            .find(|row| (row.peer_id, row.id) == key)
+            .map(|row| f64::from(row.duration.max(0)) * fraction.clamp(0.0, 1.0));
+        let Some(target) = target else { return };
+        if let Some((playing, player)) = &mut self.audio_playing
+            && *playing == key
+        {
+            player.seek(target);
+            ctx.request_repaint();
+        } else {
+            self.start_audio(key, target, ctx);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn start_audio(&mut self, key: MediaKey, start: f64, ctx: &egui::Context) {
+        let Some(row) = self
+            .history
+            .iter()
+            .find(|row| (row.peer_id, row.id) == key)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(path) = self.cached_audio_path(&row) else {
+            self.notify("Este áudio não está disponível no cache local.");
+            return;
+        };
+        match crate::chat_playback::Playback::open_audio(path, start) {
+            Ok(mut player) => {
+                player.set_rate(self.audio_speed);
+                self.audio_playing = Some((key, player));
+                self.failed_audio = None;
+                ctx.request_repaint();
+            }
+            Err(error) => {
+                self.failed_audio = Some(key);
+                self.notify(&format!("Não foi possível reproduzir o áudio: {error}"));
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn animate_audio(&mut self, ctx: &egui::Context) {
+        let Some((key, player)) = &mut self.audio_playing else { return };
+        let key = *key;
+        match player.tick(ctx) {
+            Err(error) => {
+                self.audio_playing = None;
+                self.failed_audio = Some(key);
+                self.notify(&format!("Não foi possível reproduzir o áudio: {error}"));
+            }
+            Ok(()) if player.ended() => self.audio_playing = None,
+            Ok(()) => {}
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     fn animate(&mut self, ctx: &egui::Context, visible: std::ops::Range<usize>) {
+        self.animate_audio(ctx);
         let visible_rows = || visible.clone().filter_map(|index| self.history.get(index));
         let requested = self.manual_clip.filter(|key| {
             visible_rows().any(|row| (row.peer_id, row.id) == *key)
@@ -5999,6 +6581,49 @@ impl CacheChat {
                             .inner_margin(egui::Margin::same(18))
                             .show(ui, |ui| {
                                 ui.label(
+                                    egui::RichText::new("Interface Scale")
+                                        .size(15.0)
+                                        .strong(),
+                                );
+                                ui.add_space(4.0);
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Choose the size of controls and other interface elements.",
+                                    )
+                                    .color(theme.colors.muted),
+                                );
+                                ui.add_space(12.0);
+                                egui::Grid::new("interface-scale-options")
+                                    .num_columns(6)
+                                    .spacing(vec2(6.0, 6.0))
+                                    .show(ui, |ui| {
+                                        for (index, scale) in crate::dev_style::INTERFACE_SCALES
+                                            .into_iter()
+                                            .enumerate()
+                                        {
+                                            let button = egui::Button::new(format!("{scale}%"))
+                                                .selected(self.interface_scale == scale)
+                                                .corner_radius(7);
+                                            if ui
+                                                .add_sized(vec2(55.0, 34.0), button)
+                                                .clicked()
+                                            {
+                                                self.interface_scale = scale;
+                                                self.interface_scale_preference = Some(scale);
+                                                crate::dev_style::set_user_interface_scale(
+                                                    ui.ctx(),
+                                                    scale,
+                                                );
+                                            }
+                                            if index % 6 == 5 {
+                                                ui.end_row();
+                                            }
+                                        }
+                                    });
+                                ui.add_space(16.0);
+                                ui.separator();
+                                ui.add_space(14.0);
+                                ui.label(
                                     egui::RichText::new("Message Text Size")
                                         .size(15.0)
                                         .strong(),
@@ -7135,16 +7760,40 @@ impl CacheChat {
                     let folders: Vec<_> = self
                         .folders
                         .iter()
-                        .map(|folder| (folder.id, folder.title.clone()))
-                        .collect();
-                    for (id, title) in folders {
-                        if ui
-                            .selectable_label(
-                                self.active_folder == Some(id),
-                                egui::RichText::new(title).size(theme.typography.small),
+                        .map(|folder| {
+                            (
+                                folder.id,
+                                folder.title.clone(),
+                                folder_unread_count(&self.dialogs, folder),
                             )
-                            .clicked()
-                        {
+                        })
+                        .collect();
+                    for (id, title, unread) in folders {
+                        let selected = self.active_folder == Some(id);
+                        let response = ui.selectable_label(
+                            selected,
+                            egui::RichText::new(title).size(theme.typography.small),
+                        );
+                        let badge_clicked = if unread > 0 {
+                            let width = crate::widgets::badge_width(ui.painter(), unread)
+                                .unwrap_or(19.0);
+                            let (badge_rect, badge_response) = ui.allocate_exact_size(
+                                vec2(width, 19.0),
+                                egui::Sense::click(),
+                            );
+                            crate::widgets::badge(
+                                ui.painter(),
+                                badge_rect.right(),
+                                badge_rect.center().y,
+                                unread,
+                                false,
+                                theme,
+                            );
+                            badge_response.clicked()
+                        } else {
+                            false
+                        };
+                        if response.clicked() || badge_clicked {
                             self.active_folder = Some(id);
                             self.chat_filter = ChatListFilter::All;
                             self.filter();
@@ -7451,24 +8100,48 @@ impl CacheChat {
                             theme,
                         );
                     }
-                    if self.connected {
+                    if self.mute_durations_fixture && self.peer == Some(row.id) {
+                        let popup_id = egui::Popup::default_response_id(&response);
+                        egui::Popup::open_id(ui.ctx(), popup_id);
+                    }
+                    if self.connected
+                        || self.mute_durations_fixture
+                        || self.read_state_menu_fixture
+                    {
+                        let connected = self.connected;
                         crate::widgets::menu(ui, &response, |items| {
-                            let label = if row.archived {
-                                "Desarquivar"
-                            } else {
-                                "Arquivar"
-                            };
-                            let icon = if row.archived {
-                                Icon::Unarchive
-                            } else {
-                                Icon::Archive
-                            };
-                            if items.item(icon, label) {
-                                let _ = self.request.send(Request::Archive {
-                                    peer: row.id,
-                                    archived: !row.archived,
-                                });
+                            if connected || self.read_state_menu_fixture {
+                                let (icon, label) = if row.unread > 0 {
+                                    (Icon::Read, "Marcar como lida")
+                                } else {
+                                    (Icon::Unread, "Marcar como não lida")
+                                };
+                                if items.item(icon, label) && connected {
+                                    let request = if row.unread > 0 {
+                                        Request::Read(row.id)
+                                    } else {
+                                        Request::Unread(row.id)
+                                    };
+                                    let _ = self.request.send(request);
+                                }
                             }
+                            if connected {
+                                let archive_label = if row.archived {
+                                    "Desarquivar"
+                                } else {
+                                    "Arquivar"
+                                };
+                                let archive_icon = if row.archived {
+                                    Icon::Unarchive
+                                } else {
+                                    Icon::Archive
+                                };
+                                if items.item(archive_icon, archive_label) {
+                                    let _ = self.request.send(Request::Archive {
+                                        peer: row.id,
+                                        archived: !row.archived,
+                                    });
+                                }
                                 let pin_label = if row.pinned { "Desafixar" } else { "Fixar" };
                                 let pin_icon = if row.pinned { Icon::Unpin } else { Icon::Pin };
                                 if items.item(pin_icon, pin_label) {
@@ -7477,14 +8150,43 @@ impl CacheChat {
                                         pinned: !row.pinned,
                                     });
                                 }
-                                let mute_label = if row.muted { "Ativar som" } else { "Silenciar" };
-                                let mute_icon = if row.muted { Icon::Unmute } else { Icon::Mute };
-                                if items.item(mute_icon, mute_label) {
+                            }
+                            if row.muted {
+                                if items.item(Icon::Unmute, "Ativar som") && connected {
                                     let _ = self.request.send(Request::Mute {
                                         peer: row.id,
-                                        muted: !row.muted,
+                                        mute_until: 0,
                                     });
                                 }
+                            } else {
+                                let mut mute_until = None;
+                                items.submenu("Silenciar por", |ui| {
+                                    for (label, until) in [
+                                        ("1 hora", mute_until_after(60 * 60)),
+                                        ("8 horas", mute_until_after(8 * 60 * 60)),
+                                        ("2 dias", mute_until_after(2 * 24 * 60 * 60)),
+                                        ("Para sempre", i32::MAX),
+                                    ] {
+                                        if ui
+                                            .add_enabled(connected, egui::Button::new(label))
+                                            .clicked()
+                                        {
+                                            mute_until = Some(until);
+                                            ui.close();
+                                        }
+                                    }
+                                    if !connected {
+                                        ui.separator();
+                                        ui.weak("Conecte-se para alterar notificações");
+                                    }
+                                });
+                                if let Some(mute_until) = mute_until {
+                                    let _ = self.request.send(Request::Mute {
+                                        peer: row.id,
+                                        mute_until,
+                                    });
+                                }
+                            }
                         });
                     }
                     if response.clicked() {
@@ -8582,27 +9284,39 @@ impl CacheChat {
         }
         self.prepend = 0;
         let mut jump_to_reply = None;
+        let mut first_visible_date = None;
         let scroll_output = scroll.show_viewport(ui, |ui, viewport| {
             self.previous_top = viewport.min.y;
             let (rect, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), total), egui::Sense::hover());
-            let visible = visible(&self.offsets, viewport.min.y, viewport.max.y);
+            let visible_rows = visible(&self.offsets, viewport.min.y, viewport.max.y);
+            first_visible_date = visible_rows
+                .clone()
+                .filter(|index| !self.layout[*index].is_hidden())
+                .filter_map(|index| self.history.get(index))
+                .find_map(|row| {
+                    crate::bubble::local_date(row.date).map(crate::rich_text::format_day_pill)
+                });
             #[cfg(target_os = "linux")]
             {
-                let mut animation_end = visible.end;
-                for index in visible.clone() {
+                let mut animation_end = visible_rows.end;
+                for index in visible_rows.clone() {
                     animation_end = animation_end.max(album_end(&self.history, index));
                 }
-                self.animate(ui.ctx(), visible.start..animation_end);
+                self.animate(ui.ctx(), visible_rows.start..animation_end);
             }
             let mut interaction_targets = Vec::new();
-            for layout_index in visible {
+            for layout_index in visible_rows {
                 let bubble = &self.layout[layout_index];
                 if bubble.is_hidden() {
                     continue;
                 }
                 let grouped_end = album_end(&self.history, layout_index);
                 let row = &self.history[layout_index];
+                #[cfg(target_os = "linux")]
+                let audio = self.audio_display(row);
+                #[cfg(not(target_os = "linux"))]
+                let audio = crate::bubble::AudioDisplay::default();
                 let mut album_images = if grouped_end > layout_index + 1 {
                     self.history[layout_index..grouped_end]
                         .iter()
@@ -8650,6 +9364,7 @@ impl CacheChat {
                     read_outbox,
                     0.0,
                     theme,
+                    audio,
                     (grouped_end > layout_index + 1)
                         .then_some((&self.history[layout_index..grouped_end], &album_images)),
                 );
@@ -8698,6 +9413,8 @@ impl CacheChat {
                     targets.into_iter().map(|(index, output)| (index, output, has_spoiler)),
                 );
             }
+            #[cfg(target_os = "linux")]
+            let mut audio_actions = Vec::new();
             'targets: for (index, output, has_spoiler) in interaction_targets {
                 let row = &self.history[index];
                 let bounds = output.bounds;
@@ -8858,6 +9575,22 @@ impl CacheChat {
                         self.manual_clip = Some(key);
                     }
                 }
+                #[cfg(target_os = "linux")]
+                if matches!(row.kind.as_str(), "voice" | "audio") && row.playable {
+                    let (toggle, seek, speed) =
+                        draw_audio_controls(ui, key, &output, self.audio_speed);
+                    if let Some(speed) = speed {
+                        self.audio_speed = speed;
+                        if let Some((playing, player)) = &mut self.audio_playing
+                            && *playing == key
+                        {
+                            player.set_rate(speed);
+                        }
+                    }
+                    if toggle || seek.is_some() {
+                        audio_actions.push((key, toggle, seek));
+                    }
+                }
                 if !self.selection.is_empty() {
                     if self.selection.contains(&row.id) {
                         ui.painter()
@@ -8950,8 +9683,34 @@ impl CacheChat {
                     }
                 });
             }
+            #[cfg(target_os = "linux")]
+            for (key, toggle, seek) in audio_actions {
+                if toggle {
+                    self.toggle_audio(key, ui.ctx());
+                }
+                if let Some(fraction) = seek {
+                    self.seek_audio(key, fraction, ui.ctx());
+                }
+            }
 
         });
+        if let Some(label) = first_visible_date {
+            let history_rect = scroll_output.inner_rect;
+            let painter = ui
+                .ctx()
+                .layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::NULL.with(("history-date-pill", self.peer)),
+                ))
+                .with_clip_rect(history_rect);
+            crate::bubble::paint_date_pill(
+                &painter,
+                history_rect.center().x,
+                history_rect.top() + 16.0,
+                &label,
+                theme,
+            );
+        }
         let max_scroll = (scroll_output.content_size.y - scroll_output.inner_rect.height()).max(0.0);
         self.at_bottom = scroll_output.state.clamped_offset().y >= max_scroll - 1.0;
         self.jump_to_latest_control(ui.ctx(), scroll_output.inner_rect);
@@ -8980,6 +9739,9 @@ impl eframe::App for CacheChat {
         }
         if let Some(watcher) = &mut self.dev_style {
             watcher.poll(ctx);
+        }
+        if self.interface_scale_preference.is_none() {
+            self.interface_scale = crate::dev_style::current(ctx).metrics.interface_scale;
         }
     }
 
@@ -9288,6 +10050,7 @@ impl eframe::App for CacheChat {
                 message_text_size: self.message_text_size,
                 large_emoji: self.large_emoji,
                 wallpaper_pattern: self.wallpaper_pattern,
+                interface_scale: self.interface_scale_preference,
             },
         );
     }

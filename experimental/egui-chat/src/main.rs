@@ -39,10 +39,12 @@ fn main() -> eframe::Result {
     let live = std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
+    let autocomplete_fixture = std::env::args().any(|arg| arg == "--fixture-autocomplete");
     let media_fixture = std::env::args().any(|arg| arg == "--fixture-media");
     let shared_media_fixture = std::env::args().any(|arg| arg == "--fixture-info-media");
     let cached = live
         || pinned_fixture
+        || autocomplete_fixture
         || media_fixture
         || shared_media_fixture
         || std::env::args().any(|arg| arg == "--cache");
@@ -98,6 +100,7 @@ fn main() -> eframe::Result {
                     dev,
                     preferences,
                     pinned_fixture,
+                    autocomplete_fixture,
                     media_fixture,
                     shared_media_fixture,
                 )))

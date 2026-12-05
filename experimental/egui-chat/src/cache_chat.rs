@@ -593,6 +593,7 @@ enum Request {
     },
     PeerInfo(i64),
     GroupMembers(i64),
+    BotCommands(i64),
     SignOut,
     Page {
         peer: i64,
@@ -610,6 +611,7 @@ enum Update {
     Folders(Result<Vec<Folder>, String>),
     PeerInfo(i64, Result<online::PeerInfo, String>),
     GroupMembers(i64, Result<Vec<online::GroupMember>, String>),
+    BotCommands(i64, Result<Vec<(String, String)>, String>),
     Page {
         revision: u64,
         before: Option<i32>,
@@ -1010,6 +1012,7 @@ fn worker(ctx: egui::Context, live: bool) -> (mpsc::Sender<Request>, mpsc::Recei
                 | Request::Mute { .. }
                 | Request::PeerInfo(_)
                 | Request::GroupMembers(_)
+                | Request::BotCommands(_)
                 | Request::SignOut => continue,
                 Request::Image { key, original } => Update::Image(
                     key,
@@ -1190,6 +1193,16 @@ fn online_worker(
                         .await
                         .map_err(live_error);
                     sink.publish(Update::GroupMembers(peer, members));
+                });
+            }
+            Request::BotCommands(peer) => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let commands = online::bot_commands(&telegram, peer)
+                        .await
+                        .map_err(live_error);
+                    sink.publish(Update::BotCommands(peer, commands));
                 });
             }
             Request::Page {
@@ -2055,6 +2068,279 @@ struct MessageStash {
     attachment: Option<PathBuf>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum AutocompleteKind {
+    Mention,
+    Hashtag,
+    Emoji,
+    Command,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct AutocompleteToken {
+    kind: AutocompleteKind,
+    start: usize,
+    end: usize,
+    query: String,
+}
+
+#[derive(Clone, Debug)]
+struct Suggestion {
+    label: String,
+    detail: String,
+    insertion: String,
+}
+
+fn autocomplete_token(text: &str, selection: (usize, usize)) -> Option<AutocompleteToken> {
+    if selection.0 != selection.1 {
+        return None;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let cursor = selection.0.min(chars.len());
+    let mut start = cursor;
+    while start > 0 && !chars[start - 1].is_whitespace() {
+        start -= 1;
+    }
+    let marker = *chars.get(start)?;
+    let kind = match marker {
+        '@' => AutocompleteKind::Mention,
+        '#' => AutocompleteKind::Hashtag,
+        ':' => AutocompleteKind::Emoji,
+        '/' => {
+            let line_start = chars[..start]
+                .iter()
+                .rposition(|ch| *ch == '\n')
+                .map_or(0, |index| index + 1);
+            if chars[line_start..start].iter().any(|ch| !ch.is_whitespace()) {
+                return None;
+            }
+            AutocompleteKind::Command
+        }
+        _ => return None,
+    };
+    let mut end = cursor;
+    while end < chars.len() && !chars[end].is_whitespace() {
+        end += 1;
+    }
+    let query = chars[start + 1..cursor].iter().collect();
+    Some(AutocompleteToken {
+        kind,
+        start,
+        end,
+        query,
+    })
+}
+
+fn token_signature(peer: i64, text: &str, token: &AutocompleteToken) -> String {
+    format!("{peer}:{}:{}:{}", token.start, token.end, text)
+}
+
+fn synthetic_suggestions(kind: AutocompleteKind, query: &str) -> Vec<Suggestion> {
+    let candidates: &[(&str, &str, &str)] = match kind {
+        AutocompleteKind::Mention => &[
+            ("@equipe_conteudo", "Equipe do projeto", "@equipe_conteudo"),
+            ("@equipe_design", "Equipe do projeto", "@equipe_design"),
+            ("@equipe_produto", "Equipe do projeto", "@equipe_produto"),
+        ],
+        AutocompleteKind::Hashtag => &[
+            ("#design", "Usada nesta conversa", "#design"),
+            ("#lancamento", "Usada nesta conversa", "#lancamento"),
+            ("#revisao", "Usada nesta conversa", "#revisao"),
+        ],
+        AutocompleteKind::Emoji => &[
+            ("🎉", ":tada:", "🎉"),
+            ("✨", ":sparkles:", "✨"),
+            ("👍", ":thumbsup:", "👍"),
+        ],
+        AutocompleteKind::Command => &[
+            ("/ajuda", "Ajuda do bot", "/ajuda"),
+            ("/iniciar", "Iniciar conversa", "/iniciar"),
+            ("/status", "Ver status", "/status"),
+        ],
+    };
+    let needle = query.to_lowercase();
+    candidates
+        .iter()
+        .filter(|(_, _, insertion)| {
+            insertion
+                .trim_start_matches(|ch| matches!(ch, '@' | '#' | '/'))
+                .to_lowercase()
+                .starts_with(&needle)
+        })
+        .map(|(label, detail, insertion)| Suggestion {
+            label: (*label).to_owned(),
+            detail: (*detail).to_owned(),
+            insertion: (*insertion).to_owned(),
+        })
+        .collect()
+}
+
+fn add_candidate(
+    suggestions: &mut Vec<Suggestion>,
+    seen: &mut HashSet<String>,
+    label: String,
+    detail: String,
+    insertion: String,
+) {
+    if !label.is_empty() && seen.insert(label.to_lowercase()) {
+        suggestions.push(Suggestion {
+            label,
+            detail,
+            insertion,
+        });
+    }
+}
+
+fn autocomplete_sources(
+    peer: i64,
+    dialogs: &[DialogRow],
+    history: &[MessageRow],
+    group_members: &HashMap<i64, Vec<online::GroupMember>>,
+    bot_commands: &HashMap<i64, Vec<(String, String)>>,
+    fixture: bool,
+) -> HashMap<AutocompleteKind, Vec<Suggestion>> {
+    let mut sources = HashMap::new();
+    let mut seen = HashSet::new();
+    let mut mentions = Vec::new();
+    if let Some(members) = group_members.get(&peer) {
+        for member in members {
+            let name = member.name.trim();
+            let detail = if !member.rank.is_empty() {
+                member.rank.clone()
+            } else if member.creator {
+                "Criador do grupo".to_owned()
+            } else if member.administrator {
+                "Administrador".to_owned()
+            } else {
+                "Membro do grupo".to_owned()
+            };
+            add_candidate(
+                &mut mentions,
+                &mut seen,
+                format!("@{name}"),
+                detail,
+                format!("@{name}"),
+            );
+        }
+    }
+    for dialog in dialogs.iter().filter(|dialog| dialog.contact && dialog.kind == "user") {
+        let name = dialog_title(dialog);
+        add_candidate(
+            &mut mentions,
+            &mut seen,
+            format!("@{name}"),
+            "Contato".to_owned(),
+            format!("@{name}"),
+        );
+    }
+    let mut senders = BTreeSet::new();
+    for row in history {
+        if !row.sender_name.is_empty() && row.sender_name != "Você" {
+            senders.insert(row.sender_name.clone());
+        }
+    }
+    for name in senders {
+        add_candidate(
+            &mut mentions,
+            &mut seen,
+            format!("@{name}"),
+            "Mencionado nesta conversa".to_owned(),
+            format!("@{name}"),
+        );
+    }
+    if fixture {
+        mentions = synthetic_suggestions(AutocompleteKind::Mention, "");
+    }
+    sources.insert(AutocompleteKind::Mention, mentions);
+
+    let mut hashtags = Vec::new();
+    seen.clear();
+    for row in history {
+        for word in row.text.split_whitespace() {
+            let word = word.trim_matches(|ch: char| !ch.is_alphanumeric() && ch != '#' && ch != '_');
+            if let Some(tag) = word.strip_prefix('#')
+                && !tag.is_empty()
+            {
+                let label = format!("#{tag}");
+                add_candidate(
+                    &mut hashtags,
+                    &mut seen,
+                    label.clone(),
+                    "Usada nesta conversa".to_owned(),
+                    label,
+                );
+            }
+        }
+    }
+    if fixture {
+        hashtags = synthetic_suggestions(AutocompleteKind::Hashtag, "");
+    }
+    sources.insert(AutocompleteKind::Hashtag, hashtags);
+
+    let aliases = [
+        ("smile", "😊"),
+        ("smiley", "😃"),
+        ("heart", "❤️"),
+        ("fire", "🔥"),
+        ("tada", "🎉"),
+        ("thumbsup", "👍"),
+        ("wave", "👋"),
+        ("thinking", "🤔"),
+        ("rocket", "🚀"),
+        ("sparkles", "✨"),
+    ];
+    let emojis = aliases
+        .into_iter()
+        .map(|(name, emoji)| Suggestion {
+            label: emoji.to_owned(),
+            detail: format!(":{name}:"),
+            insertion: emoji.to_owned(),
+        })
+        .collect();
+    sources.insert(AutocompleteKind::Emoji, emojis);
+
+    let commands = bot_commands
+        .get(&peer)
+        .into_iter()
+        .flatten()
+        .map(|(command, description)| Suggestion {
+            label: command.clone(),
+            detail: description.clone(),
+            insertion: command.clone(),
+        })
+        .collect::<Vec<_>>();
+    let commands = if fixture {
+        synthetic_suggestions(AutocompleteKind::Command, "")
+    } else {
+        commands
+    };
+    sources.insert(AutocompleteKind::Command, commands);
+    sources
+}
+
+fn matching_suggestions(
+    sources: &HashMap<AutocompleteKind, Vec<Suggestion>>,
+    token: &AutocompleteToken,
+) -> Vec<Suggestion> {
+    let query = token.query.to_lowercase();
+    sources
+        .get(&token.kind)
+        .into_iter()
+        .flatten()
+        .filter(|suggestion| {
+            let value = match token.kind {
+                AutocompleteKind::Mention => suggestion.label.strip_prefix('@').unwrap_or(&suggestion.label).to_owned(),
+                AutocompleteKind::Hashtag => suggestion.label.strip_prefix('#').unwrap_or(&suggestion.label).to_owned(),
+                AutocompleteKind::Emoji => suggestion.detail.trim_matches(':').to_owned(),
+                AutocompleteKind::Command => suggestion.label.strip_prefix('/').unwrap_or(&suggestion.label).to_owned(),
+            };
+            value.to_lowercase().starts_with(&query)
+        })
+        .take(6)
+        .cloned()
+        .collect()
+}
+
 impl MessageStash {
     fn has_content(&self) -> bool {
         self.draft.has_content() || self.composing.is_some() || self.attachment.is_some()
@@ -2406,6 +2692,13 @@ pub struct CacheChat {
     group_members: HashMap<i64, Vec<online::GroupMember>>,
     group_members_requested: HashSet<i64>,
     group_members_errors: HashMap<i64, String>,
+    bot_commands: HashMap<i64, Vec<(String, String)>>,
+    bot_commands_requested: HashSet<i64>,
+    bot_commands_errors: HashMap<i64, String>,
+    autocomplete_index: usize,
+    autocomplete_dismissed: Option<String>,
+    autocomplete_fixture: bool,
+    composer_focus_pending: bool,
     member_search: String,
     revision: u64,
     history: Vec<MessageRow>,
@@ -2516,18 +2809,20 @@ impl CacheChat {
         dev: bool,
         preferences: crate::layout::Preferences,
         pinned_fixture: bool,
+        autocomplete_fixture: bool,
         media_fixture: bool,
         shared_media_fixture: bool,
     ) -> Self {
-        let synthetic_fixture = pinned_fixture || media_fixture || shared_media_fixture;
-        let (request, updates) = if synthetic_fixture {
+        let local_fixture =
+            pinned_fixture || autocomplete_fixture || media_fixture || shared_media_fixture;
+        let (request, updates) = if local_fixture {
             let (request, _incoming) = mpsc::channel();
             let (_outgoing, updates) = mpsc::channel();
             (request, updates)
         } else {
             worker(ctx.clone(), live)
         };
-        if !synthetic_fixture {
+        if !local_fixture {
             let _ = request.send(Request::Dialogs);
         }
         let mut app = Self {
@@ -2554,6 +2849,13 @@ impl CacheChat {
             group_members: HashMap::new(),
             group_members_requested: HashSet::new(),
             group_members_errors: HashMap::new(),
+            bot_commands: HashMap::new(),
+            bot_commands_requested: HashSet::new(),
+            bot_commands_errors: HashMap::new(),
+            autocomplete_index: 0,
+            autocomplete_dismissed: None,
+            autocomplete_fixture,
+            composer_focus_pending: autocomplete_fixture,
             member_search: String::new(),
             revision: 0,
             history: Vec::new(),
@@ -2633,12 +2935,24 @@ impl CacheChat {
             #[cfg(target_os = "linux")]
             playing: None,
         };
-        if pinned_fixture {
+        if local_fixture {
             let (dialog, history, pinned) = pinned_fixture_data();
             app.peer = Some(dialog.id);
             app.dialogs = vec![dialog];
             app.history = history;
             app.pinned = pinned;
+            if autocomplete_fixture {
+                let text = "Revisão concluída, @equi".to_owned();
+                let cursor = text.chars().count();
+                app.drafts.insert(
+                    -71,
+                    ComposerDraft {
+                        text,
+                        selection: (cursor, cursor),
+                        ..Default::default()
+                    },
+                );
+            }
             app.filter();
             app.more = false;
         }
@@ -2997,6 +3311,15 @@ impl CacheChat {
                     }
                     Err(error) => {
                         self.group_members_errors.insert(peer, error);
+                    }
+                },
+                Update::BotCommands(peer, result) => match result {
+                    Ok(commands) => {
+                        self.bot_commands.insert(peer, commands);
+                        self.bot_commands_errors.remove(&peer);
+                    }
+                    Err(error) => {
+                        self.bot_commands_errors.insert(peer, error);
                     }
                 },
                 Update::Page {
@@ -3540,12 +3863,93 @@ impl CacheChat {
             return;
         }
         let editing = self.composing.is_some_and(|(_, edit)| edit);
+        if self.live && !editing
+            && let Some(dialog) = self.dialogs.iter().find(|dialog| dialog.id == peer)
+        {
+            if matches!(dialog.kind.as_str(), "group" | "supergroup")
+                && self.group_members_requested.insert(peer)
+            {
+                let _ = self.request.send(Request::GroupMembers(peer));
+            }
+            if dialog.bot && self.bot_commands_requested.insert(peer) {
+                let _ = self.request.send(Request::BotCommands(peer));
+            }
+        }
+        let sources = autocomplete_sources(
+            peer,
+            &self.dialogs,
+            &self.history,
+            &self.group_members,
+            &self.bot_commands,
+            self.autocomplete_fixture,
+        );
+        let draft_before = if editing {
+            self.editing_draft.clone()
+        } else {
+            self.drafts.get(&peer).cloned().unwrap_or_default()
+        };
+        let token_before = (!editing)
+            .then(|| autocomplete_token(&draft_before.text, draft_before.selection))
+            .flatten();
+        let suggestions_before = token_before
+            .as_ref()
+            .map(|token| matching_suggestions(&sources, token))
+            .unwrap_or_default();
+        let signature_before = token_before
+            .as_ref()
+            .map(|token| token_signature(peer, &draft_before.text, token));
+        let autocomplete_visible_before = !suggestions_before.is_empty()
+            && self.autocomplete_dismissed.as_deref() != signature_before.as_deref();
+        let editor_id = ui.make_persistent_id(("composer-editor", peer));
+        let editor_has_focus = ui.ctx().memory(|memory| memory.focused() == Some(editor_id));
+        let autocomplete_key = if editor_has_focus && autocomplete_visible_before {
+            ui.input_mut(|input| {
+                use egui::{Key, Modifiers};
+                if input.modifiers.matches_exact(Modifiers::NONE)
+                    && input.consume_key(Modifiers::NONE, Key::ArrowDown)
+                {
+                    Some(3_u8)
+                } else if input.modifiers.matches_exact(Modifiers::NONE)
+                    && input.consume_key(Modifiers::NONE, Key::ArrowUp)
+                {
+                    Some(4_u8)
+                } else if input.modifiers.matches_exact(Modifiers::NONE)
+                    && input.consume_key(Modifiers::NONE, Key::Tab)
+                {
+                    Some(1_u8)
+                } else if input.modifiers.matches_exact(Modifiers::NONE)
+                    && input.consume_key(Modifiers::NONE, Key::Enter)
+                {
+                    Some(1_u8)
+                } else if input.modifiers.matches_exact(Modifiers::NONE)
+                    && input.consume_key(Modifiers::NONE, Key::Escape)
+                {
+                    Some(2_u8)
+                } else {
+                    None
+                }
+            })
+        } else {
+            None
+        };
+        if matches!(autocomplete_key, Some(3)) {
+            self.autocomplete_index = (self.autocomplete_index + 1) % suggestions_before.len();
+        } else if matches!(autocomplete_key, Some(4)) {
+            self.autocomplete_index = self
+                .autocomplete_index
+                .checked_sub(1)
+                .unwrap_or(suggestions_before.len() - 1);
+        }
+        let fixture_focus_pending = self.composer_focus_pending && !editing;
+        if fixture_focus_pending {
+            self.composer_focus_pending = false;
+        }
         let draft = if editing {
             &mut self.editing_draft
         } else {
             self.drafts.entry(peer).or_default()
         };
-        let mut refocus_editor = false;
+        let mut refocus_editor = fixture_focus_pending;
         if let Some((id, edit)) = self.composing {
             ui.horizontal(|ui| {
                 ui.label(if edit {
@@ -3764,6 +4168,7 @@ impl CacheChat {
                 .max_height(max_draft_height)
                 .show(ui, |ui| {
                     egui::TextEdit::multiline(&mut draft.text)
+                        .id(editor_id)
                         .interactive(enabled)
                         .layouter(&mut layouter)
                         .hint_text("Escreva uma mensagem…")
@@ -3778,11 +4183,125 @@ impl CacheChat {
             let cursor = output.cursor_range.map_or(draft.selection, |range| {
                 (range.secondary.index.into(), range.primary.index.into())
             });
-            if output.response.changed() {
+            if fixture_focus_pending {
+                let char_count = draft.text.chars().count();
+                draft.selection = (
+                    draft.selection.0.min(char_count),
+                    draft.selection.1.min(char_count),
+                );
+            } else if output.response.changed() {
                 let edited_text = draft.text.clone();
                 draft.sync_text_edit(&edited_text, cursor);
             } else {
                 draft.selection = cursor;
+            }
+
+            let mut accepted = None;
+            if !editing {
+                if let Some(token) = autocomplete_token(&draft.text, draft.selection) {
+                    let signature = token_signature(peer, &draft.text, &token);
+                    if autocomplete_key == Some(2) {
+                        self.autocomplete_dismissed = Some(signature.clone());
+                    } else if self.autocomplete_dismissed.as_deref() != Some(signature.as_str()) {
+                        self.autocomplete_dismissed = None;
+                        let suggestions = matching_suggestions(&sources, &token);
+                        if !suggestions.is_empty() {
+                            self.autocomplete_index %= suggestions.len();
+                            if autocomplete_key == Some(1) {
+                                accepted = Some(suggestions[self.autocomplete_index].clone());
+                            } else if output.response.has_focus() || fixture_focus_pending {
+                                let width = 300.0_f32.min(ui.ctx().content_rect().width() - 16.0);
+                                let popup_height = 34.0 + suggestions.len() as f32 * 34.0;
+                                let screen = ui.ctx().content_rect();
+                                let left = output.response.rect.left().clamp(
+                                    screen.left() + 8.0,
+                                    (screen.right() - width - 8.0).max(screen.left() + 8.0),
+                                );
+                                let top = (output.response.rect.top() - popup_height - 6.0)
+                                    .max(screen.top() + 8.0);
+                                egui::Area::new(
+                                    ui.make_persistent_id(("composer-autocomplete", peer)),
+                                )
+                                    .order(egui::Order::Foreground)
+                                    .fixed_pos(pos2(left, top))
+                                    .show(ui.ctx(), |ui| {
+                                        egui::Frame::new()
+                                            .fill(theme.colors.input_bg)
+                                            .stroke(egui::Stroke::new(1.0, theme.colors.border))
+                                            .corner_radius(8.0)
+                                            .inner_margin(6.0)
+                                            .show(ui, |ui| {
+                                                ui.set_width(width - 12.0);
+                                                let heading = match token.kind {
+                                                    AutocompleteKind::Mention => "Membros e contatos",
+                                                    AutocompleteKind::Hashtag => "Hashtags recentes",
+                                                    AutocompleteKind::Emoji => "Emoji",
+                                                    AutocompleteKind::Command => "Comandos",
+                                                };
+                                                ui.label(
+                                                    egui::RichText::new(heading)
+                                                        .size(theme.typography.small)
+                                                        .color(theme.colors.muted),
+                                                );
+                                                for (index, suggestion) in
+                                                    suggestions.iter().enumerate()
+                                                {
+                                                    let fill = if index == self.autocomplete_index {
+                                                        theme.colors.active_bg
+                                                    } else {
+                                                        Color32::TRANSPARENT
+                                                    };
+                                                    let response = ui
+                                                        .add_sized(
+                                                            [width - 12.0, 30.0],
+                                                            egui::Button::new(
+                                                                egui::RichText::new(
+                                                                    suggestion.label.as_str(),
+                                                                )
+                                                                .color(theme.colors.text),
+                                                            )
+                                                            .fill(fill)
+                                                            .stroke(egui::Stroke::NONE)
+                                                            .corner_radius(6.0),
+                                                        )
+                                                        .on_hover_text(&suggestion.detail);
+                                                    if response.clicked() {
+                                                        accepted = Some(suggestion.clone());
+                                                    }
+                                                }
+                                            });
+                                    });
+                            }
+                        } else {
+                            self.autocomplete_index = 0;
+                        }
+                    }
+                } else {
+                    self.autocomplete_dismissed = None;
+                    self.autocomplete_index = 0;
+                }
+            }
+            if let Some(suggestion) = accepted
+                && let Some(token) = autocomplete_token(&draft.text, draft.selection)
+            {
+                let chars: Vec<char> = draft.text.chars().collect();
+                let mut replacement = suggestion.insertion;
+                let trailing_space = token.end == chars.len();
+                if trailing_space {
+                    replacement.push(' ');
+                }
+                let updated = chars
+                    .iter()
+                    .take(token.start)
+                    .copied()
+                    .chain(replacement.chars())
+                    .chain(chars.iter().skip(token.end).copied())
+                    .collect::<String>();
+                let cursor = token.start + replacement.chars().count();
+                draft.sync_text_edit(&updated, (cursor, cursor));
+                self.autocomplete_dismissed = None;
+                self.autocomplete_index = 0;
+                refocus_editor = true;
             }
             if refocus_editor {
                 let mut state = output.state;

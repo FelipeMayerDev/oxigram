@@ -7,6 +7,10 @@ use serde::{Deserialize, Deserializer, de};
 
 pub const INTERFACE_SCALES: [u32; 12] = [75, 85, 93, 100, 112, 125, 150, 175, 200, 225, 250, 300];
 
+fn user_interface_scale_id() -> Id {
+    Id::unique("oxigram-user-interface-scale")
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Theme {
@@ -413,6 +417,19 @@ pub fn update(ctx: &Context, f: impl FnOnce(&mut Theme)) {
     });
 }
 
+pub fn set_user_interface_scale(ctx: &Context, scale: u32) {
+    if !INTERFACE_SCALES.contains(&scale) {
+        return;
+    }
+    ctx.data_mut(|data| data.insert_temp(user_interface_scale_id(), scale));
+    let mut theme = current(ctx);
+    theme.metrics.interface_scale = scale;
+    ctx.data_mut(|data| {
+        data.insert_temp(Id::NULL, theme);
+    });
+    crate::appearance::apply_theme(ctx, theme);
+}
+
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
 
 pub struct Watcher {
@@ -453,7 +470,12 @@ impl Watcher {
         };
         self.observed = Some(observed);
         match theme {
-            Ok(theme) => {
+            Ok(mut theme) => {
+                if let Some(scale) =
+                    ctx.data(|data| data.get_temp::<u32>(user_interface_scale_id()))
+                {
+                    theme.metrics.interface_scale = scale;
+                }
                 ctx.data_mut(|data| {
                     data.insert_temp(Id::NULL, theme);
                 });

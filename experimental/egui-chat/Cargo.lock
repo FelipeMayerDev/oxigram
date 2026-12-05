@@ -3542,6 +3542,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+ "windows 0.62.2",
  "zeroize",
 ]
 

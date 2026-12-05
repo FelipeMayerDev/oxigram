@@ -40,3 +40,6 @@ tempfile = "3"
 # Enables the existing Linux video backend from native/.
 default = ["gstreamer"]
 gstreamer = []
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Registry"] }

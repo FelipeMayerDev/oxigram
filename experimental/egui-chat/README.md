@@ -162,6 +162,18 @@ cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture
 
 A página Chat Settings contém controles separados para a escala da interface e o tamanho do texto das mensagens. A escala da interface oferece as opções do Telegram Desktop, de 75% a 300%.
 
+Para pré-visualizar **Start with the system** sem abrir um perfil, use a fixture cache-only. O controle aparece desativado nesta prévia e nunca cria nem remove uma entrada de inicialização do sistema:
+
+```sh
+sandbox=$(mktemp -d)
+mkdir -p "$sandbox/home" "$sandbox/data" "$sandbox/config"
+OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" XDG_CONFIG_HOME="$sandbox/config" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-settings-autostart
+```
+
+![Prévia sintética de Start with the system](screenshots/autostart-settings.png)
+
+No uso normal, a entrada de inicialização só é alterada quando a pessoa muda explicitamente o controle em **Settings → General**.
+
 Para conferir as configurações de proxy sem abrir um perfil ou usar uma conta, rode a fixture cache-only. Ela mostra endereços `.invalid` sintéticos para SOCKS5 e HTTP e um exemplo MTProto marcado como não suportado. A fixture não lê preferências existentes, não salva as entradas e não faz conexões:
 
 ```sh

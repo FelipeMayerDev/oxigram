@@ -21,6 +21,9 @@ mod photo_menu;
 mod rich_text;
 #[path = "../../../native/src/voice_recording.rs"]
 mod voice_recording;
+#[allow(dead_code)]
+#[path = "../../../native/src/autostart.rs"]
+mod autostart;
 mod shortcuts;
 #[allow(dead_code, unexpected_cfgs)]
 #[path = "../../../native/src/countries.rs"]
@@ -46,6 +49,8 @@ fn main() -> eframe::Result {
     let document_fixture = std::env::args().any(|arg| arg == "--fixture-document");
     let poll_fixture = std::env::args().any(|arg| arg == "--fixture-poll");
     let audio_fixture = std::env::args().any(|arg| arg == "--fixture-audio-playback");
+    let autostart_settings_fixture =
+        std::env::args().any(|arg| arg == "--fixture-settings-autostart");
     let sticker_history_fixture = std::env::args().any(|arg| arg == "--fixture-sticker-history");
     let voice_recording_fixture = std::env::args().any(|arg| arg == "--fixture-voice-recording");
     let viewer_filmstrip_fixture = std::env::args().any(|arg| arg == "--fixture-viewer-filmstrip");
@@ -93,6 +98,7 @@ fn main() -> eframe::Result {
         && !document_fixture
         && !poll_fixture
         && !audio_fixture
+        && !autostart_settings_fixture
         && !sticker_history_fixture
         && !voice_recording_fixture
         && !read_state_menu_fixture
@@ -134,6 +140,7 @@ fn main() -> eframe::Result {
         || document_fixture
         || poll_fixture
         || settings_fixture
+        || autostart_settings_fixture
         || new_messages_fixture
         || history_date_pill_fixture
         || contacts_fixture
@@ -174,6 +181,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · barra de rolagem de demonstração"
     } else if service_messages_fixture {
         "Oxigram · egui · mensagens de serviço de demonstração"
+    } else if autostart_settings_fixture {
+        "Oxigram · egui · system startup settings preview"
     } else if attachment_queue_fixture {
         "Oxigram · egui · fila de anexos de demonstração"
     } else if connection_status_fixture {
@@ -239,6 +248,8 @@ fn main() -> eframe::Result {
         "app.oxigram.egui.history-scrollbar-preview"
     } else if service_messages_fixture {
         "app.oxigram.egui.service-messages-preview"
+    } else if autostart_settings_fixture {
+        "app.oxigram.egui.autostart-settings-preview"
     } else if attachment_queue_fixture {
         "app.oxigram.egui.attachment-queue-preview"
     } else if connection_status_fixture {
@@ -313,7 +324,10 @@ fn main() -> eframe::Result {
             if cached {
                 let preferences = if passcode_autolock_fixture {
                     layout::Preferences::default()
-                } else if info_notifications_fixture || info_presence_fixture {
+                } else if autostart_settings_fixture
+                    || info_notifications_fixture
+                    || info_presence_fixture
+                {
                     layout::Preferences::default()
                 } else if notifications_fixture {
                     layout::Preferences {
@@ -344,6 +358,7 @@ fn main() -> eframe::Result {
                     document_fixture,
                     poll_fixture,
                     settings_fixture,
+                    autostart_settings_fixture,
                     new_messages_fixture,
                     history_date_pill_fixture,
                     contacts_fixture,

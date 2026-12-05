@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use chrono::{Local, NaiveDate, NaiveTime, TimeZone};
 use eframe::egui::{
     self, Align2, Color32, ColorImage, FontId, Pos2, Rect, TextureHandle, TextureOptions, Ui, pos2,
     vec2,
@@ -762,6 +763,7 @@ enum Request {
         peer: i64,
         text: String,
         reply: Option<i32>,
+        schedule_date: Option<i32>,
         send_as_id: Option<i64>,
     },
     PrepareVoice {
@@ -868,6 +870,53 @@ enum Request {
         key: MediaKey,
         original: bool,
     },
+}
+
+struct ScheduleDialog {
+    peer: i64,
+    text: String,
+    reply: Option<i32>,
+    send_as_id: Option<i64>,
+    date: String,
+    time: String,
+    error: Option<String>,
+}
+
+impl ScheduleDialog {
+    fn new(peer: i64, text: String, reply: Option<i32>, send_as_id: Option<i64>) -> Self {
+        let suggested = Local::now() + chrono::Duration::hours(1);
+        Self {
+            peer,
+            text,
+            reply,
+            send_as_id,
+            date: suggested.format("%Y-%m-%d").to_string(),
+            time: suggested.format("%H:%M").to_string(),
+            error: None,
+        }
+    }
+
+    fn timestamp(&self) -> Result<i32, String> {
+        let date = NaiveDate::parse_from_str(self.date.trim(), "%Y-%m-%d")
+            .map_err(|_| "Use a data no formato AAAA-MM-DD.".to_owned())?;
+        let time = NaiveTime::parse_from_str(self.time.trim(), "%H:%M")
+            .map_err(|_| "Use o horário no formato HH:MM.".to_owned())?;
+        let local_time = match Local.from_local_datetime(&date.and_time(time)) {
+            chrono::LocalResult::Single(value) => value,
+            chrono::LocalResult::Ambiguous(_, _) => {
+                return Err("Esse horário ocorre duas vezes no fuso local.".into());
+            }
+            chrono::LocalResult::None => {
+                return Err("Esse horário não existe no fuso local.".into());
+            }
+        };
+        let timestamp = local_time.timestamp();
+        if timestamp <= Local::now().timestamp() {
+            return Err("Escolha um horário futuro.".into());
+        }
+        i32::try_from(timestamp)
+            .map_err(|_| "A data está fora do intervalo aceito pelo Telegram.".into())
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -3123,12 +3172,13 @@ fn online_worker(
                 peer,
                 text,
                 reply,
+                schedule_date,
                 send_as_id,
             } => sink.publish(Update::Sent {
                 peer,
                 result: runtime
                     .block_on(online::send_message(
-                        &telegram, peer, &text, reply, send_as_id,
+                        &telegram, peer, &text, reply, schedule_date, send_as_id,
                     ))
                     .map(Some)
                     .map_err(live_error),
@@ -4903,6 +4953,8 @@ pub struct CacheChat {
     send_as_selection: HashMap<i64, i64>,
     send_as_fixture: bool,
     send_as_fixture_popup_pending: bool,
+    scheduled_message_fixture: bool,
+    schedule_dialog: Option<ScheduleDialog>,
     bot_commands: HashMap<i64, Vec<(String, String)>>,
     bot_commands_requested: HashSet<i64>,
     bot_commands_errors: HashMap<i64, String>,
@@ -5252,6 +5304,7 @@ impl CacheChat {
         tray_menu_fixture: bool,
         responsive_columns_fixture: bool,
         send_as_fixture: bool,
+        scheduled_message_fixture: bool,
     ) -> Self {
         let mut shortcut_bindings = if shortcut_editor_fixture {
             BTreeMap::new()
@@ -5336,6 +5389,7 @@ impl CacheChat {
             || tray_menu_fixture
             || history_scrollbar_fixture
             || send_as_fixture
+            || scheduled_message_fixture
             || folder_editor_fixture;
         let sticker_fixture_without_isolated_home = sticker_history_fixture
             && std::env::var_os("OXIGRAM_HOME").is_none();
@@ -5368,6 +5422,7 @@ impl CacheChat {
             || tray_menu_fixture
             || responsive_columns_fixture
             || send_as_fixture
+            || scheduled_message_fixture
             || folder_editor_fixture
         {
             None
@@ -5480,6 +5535,8 @@ impl CacheChat {
             send_as_selection: HashMap::new(),
             send_as_fixture,
             send_as_fixture_popup_pending: send_as_fixture,
+            scheduled_message_fixture,
+            schedule_dialog: None,
             bot_commands: HashMap::new(),
             bot_commands_requested: HashSet::new(),
             bot_commands_errors: HashMap::new(),
@@ -5729,7 +5786,27 @@ impl CacheChat {
             all_notifications_muted: preferences.mute_all,
             quit_requested: false,
         };
-        if send_as_fixture {
+        if scheduled_message_fixture {
+            let (dialog, history, identities) = send_as_fixture_data();
+            let peer = dialog.id;
+            let reply = history.last().map(|message| message.id);
+            let text = "A pauta revisada chega antes da reunião.".to_owned();
+            let send_as_id = default_send_as_id(&identities, peer);
+            if let Some(send_as_id) = send_as_id {
+                app.send_as_selection.insert(peer, send_as_id);
+            }
+            app.send_as_identities.insert(peer, identities);
+            app.peer = Some(peer);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            app.composing = reply.map(|id| (id, false));
+            app.drafts.entry(peer).or_default().text = text.clone();
+            app.schedule_dialog = Some(ScheduleDialog::new(peer, text, reply, send_as_id));
+            app.filter();
+            app.more = false;
+        } else if send_as_fixture {
             let (dialog, history, identities) = send_as_fixture_data();
             let peer = dialog.id;
             if let Some(default) = default_send_as_id(&identities, peer) {
@@ -9075,12 +9152,16 @@ impl CacheChat {
                     );
                 });
             let enabled = self.sending != Some(peer) && !voice_active;
+            let show_schedule_button =
+                !draft.text.trim().is_empty() && queued_attachments.is_empty() && !editing;
+            let schedule_button_width = if show_schedule_button { button_size + 4.0 } else { 0.0 };
             let show_character_count =
                 draft.text.chars().count() >= COMPOSER_COUNTER_VISIBLE_AT;
             let counter_width = if show_character_count { 68.0 } else { 0.0 };
             let counter_spacing = if show_character_count { 8.0 } else { 0.0 };
             let text_width = (ui.available_width()
                 - button_size
+                - schedule_button_width
                 - 8.0
                 - counter_width
                 - counter_spacing)
@@ -9332,6 +9413,30 @@ impl CacheChat {
                 && send_as_ready
                 && (send_as_id.is_none() || !has_attachment)
                 && (!draft.text.trim().is_empty() || has_attachment);
+            let can_schedule = ready && show_schedule_button && self.live && !self.scheduled_message_fixture;
+            let mut schedule_clicked = false;
+            if show_schedule_button {
+                let (schedule_rect, _) = ui.allocate_exact_size(
+                    vec2(button_size, button_size),
+                    egui::Sense::hover(),
+                );
+                let schedule = appearance::on_hover_text(
+                    icon_button(
+                        ui,
+                        Rect::from_center_size(schedule_rect.center(), vec2(36.0, 36.0)),
+                        "composer-schedule-message",
+                        Icon::Schedule,
+                        theme.colors.menu_icon,
+                        can_schedule,
+                    ),
+                    if can_schedule {
+                        "Agendar mensagem"
+                    } else {
+                        "Conecte-se para agendar uma mensagem"
+                    },
+                );
+                schedule_clicked = can_schedule && schedule.clicked();
+            }
             let (button, _) = ui.allocate_exact_size(
                 vec2(button_size, button_size),
                 egui::Sense::hover(),
@@ -9392,6 +9497,7 @@ impl CacheChat {
                                 peer,
                                 text,
                                 reply,
+                                schedule_date: None,
                                 send_as_id,
                             },
                         }
@@ -9402,6 +9508,18 @@ impl CacheChat {
                     self.sending_closed_edit_draft = using_closed_edit_draft.then_some(peer);
                 }
             }
+            if schedule_clicked {
+                let reply = self
+                    .composing
+                    .filter(|(_, editing)| !editing)
+                    .map(|(id, _)| id);
+                self.schedule_dialog = Some(ScheduleDialog::new(
+                    peer,
+                    draft.text.clone(),
+                    reply,
+                    send_as_id,
+                ));
+            }
         });
         if attachment_queue_full {
             self.notify(format!("A fila aceita até {MAX_ATTACHMENT_FILES} arquivos."));
@@ -9411,7 +9529,142 @@ impl CacheChat {
         }
     }
 
+    fn schedule_message_window(&mut self, ctx: &egui::Context) {
+        let Some(mut schedule) = self.schedule_dialog.take() else {
+            return;
+        };
+        let can_send = self.live
+            && self.connected
+            && !self.scheduled_message_fixture
+            && self.sending != Some(schedule.peer);
+        let theme = crate::dev_style::current(ctx);
+        let mut close = false;
+        let mut send_now = false;
+        let mut send_date = None;
+
+        egui::Modal::new(egui::Id::unique("schedule-message-dialog"))
+            .frame(
+                egui::Frame::popup(&ctx.global_style())
+                    .fill(theme.colors.window_bg)
+                    .inner_margin(egui::Margin::same(20))
+                    .corner_radius(10)
+                    .stroke(egui::Stroke::new(1.0, theme.colors.border)),
+            )
+            .backdrop_color(Color32::from_black_alpha(160))
+            .show(ctx, |ui| {
+                ui.set_width(400.0);
+                ui.heading("Agendar mensagem");
+                ui.add_space(4.0);
+                ui.label("Escolha quando o Telegram deve enviar esta mensagem.");
+                ui.add_space(12.0);
+
+                egui::Frame::new()
+                    .fill(theme.colors.input_bg)
+                    .corner_radius(8)
+                    .inner_margin(egui::Margin::same(10))
+                    .show(ui, |ui| {
+                        if let Some(reply) = schedule.reply {
+                            ui.label(format!("Resposta à mensagem #{reply}"));
+                        }
+                        let identity = schedule.send_as_id.and_then(|id| {
+                            self.send_as_identities
+                                .get(&schedule.peer)?
+                                .iter()
+                                .find(|identity| identity.id == id)
+                        });
+                        if let Some(identity) = identity {
+                            ui.label(format!("Enviar como {}", identity.title));
+                        }
+                        ui.add(
+                            egui::Label::new(&schedule.text)
+                                .wrap()
+                                .selectable(false),
+                        );
+                    });
+
+                ui.add_space(14.0);
+                ui.label(egui::RichText::new("Data e horário locais").strong());
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("Data");
+                    let date = ui.add(
+                        egui::TextEdit::singleline(&mut schedule.date)
+                            .desired_width(150.0)
+                            .hint_text("AAAA-MM-DD"),
+                    );
+                    ui.label("Hora");
+                    let time = ui.add(
+                        egui::TextEdit::singleline(&mut schedule.time)
+                            .desired_width(86.0)
+                            .hint_text("HH:MM"),
+                    );
+                    if date.changed() || time.changed() {
+                        schedule.error = None;
+                    }
+                });
+                ui.add_space(4.0);
+                ui.weak("Use AAAA-MM-DD e HH:MM no fuso deste dispositivo.");
+                let validation = schedule.timestamp();
+                if let Err(error) = &validation {
+                    ui.colored_label(theme.colors.danger, error);
+                }
+                if let Some(error) = &schedule.error {
+                    ui.colored_label(theme.colors.danger, error);
+                }
+                if self.scheduled_message_fixture {
+                    ui.add_space(6.0);
+                    ui.weak("Prévia sintética · envio e agendamento desativados");
+                }
+
+                ui.add_space(16.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let schedule_enabled = can_send && validation.is_ok();
+                    if ui
+                        .add_enabled(schedule_enabled, egui::Button::new("Agendar mensagem"))
+                        .clicked()
+                    {
+                        send_date = validation.ok();
+                    }
+                    if ui
+                        .add_enabled(can_send, egui::Button::new("Enviar agora"))
+                        .clicked()
+                    {
+                        send_now = true;
+                    }
+                    if ui.button("Voltar").clicked() {
+                        close = true;
+                    }
+                });
+            });
+
+        if close {
+            return;
+        }
+        let schedule_date = if send_now {
+            Some(None)
+        } else {
+            send_date.map(Some)
+        };
+        if let Some(schedule_date) = schedule_date {
+            let request = Request::Send {
+                peer: schedule.peer,
+                text: schedule.text.clone(),
+                reply: schedule.reply,
+                schedule_date,
+                send_as_id: schedule.send_as_id,
+            };
+            if self.request.send(request).is_ok() {
+                self.sending = Some(schedule.peer);
+                self.sending_closed_edit_draft = None;
+                return;
+            }
+            schedule.error = Some("Não foi possível iniciar o envio.".into());
+        }
+        self.schedule_dialog = Some(schedule);
+    }
+
     fn action_windows(&mut self, ctx: &egui::Context) {
+        self.schedule_message_window(ctx);
         if self.search_open
             && let Some(peer) = self.peer
         {

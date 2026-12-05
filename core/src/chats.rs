@@ -138,8 +138,9 @@ pub async fn history(
 }
 
 /// One page of a chat's shared media of one kind ("media" = photos and
-/// videos, "file", "link", "voice", "audio"), newest first, older than
-/// `before_id`. Not cached: the profile panel asks for it on demand.
+/// videos, "file", "link", "voice", "round" = round video notes, "audio"),
+/// newest first, older than `before_id`. Not cached: the profile panel asks
+/// for it on demand.
 pub async fn shared_media(
     tg: &Telegram,
     peer_id: i64,
@@ -155,7 +156,8 @@ pub async fn shared_media(
         "gif" => F::InputMessagesFilterGif,
         "file" => F::InputMessagesFilterDocument,
         "link" => F::InputMessagesFilterUrl,
-        "voice" => F::InputMessagesFilterRoundVoice,
+        "voice" => F::InputMessagesFilterVoice,
+        "round" => F::InputMessagesFilterRoundVoice,
         "audio" => F::InputMessagesFilterMusic,
         "pinned" => F::InputMessagesFilterPinned,
         _ => return Err(UiError::new("BAD_REQUEST", "unknown media kind")),

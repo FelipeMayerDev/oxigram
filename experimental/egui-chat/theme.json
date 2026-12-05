@@ -73,8 +73,7 @@
     "sidebar_default_width": 473.0,
     "info_panel_width": 322.0,
     "style_scale": 0.74,
-    "interface_scale": 150,
-    "wallpaper_pattern": false
+    "interface_scale": 150
   },
   "typography": {
     "small": 12.0,

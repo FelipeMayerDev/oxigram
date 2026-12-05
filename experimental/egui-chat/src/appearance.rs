@@ -185,11 +185,11 @@ pub fn pattern(ctx: &Context) -> TextureHandle {
     )
 }
 
-pub fn wallpaper(ui: &Ui, texture: &TextureHandle) {
+pub fn wallpaper(ui: &Ui, texture: Option<&TextureHandle>, pattern: bool) {
     let theme = dev_style::current(ui.ctx());
     let area = ui.max_rect();
     ui.painter().rect_filled(area, 0, theme.colors.history_bg);
-    if theme.metrics.wallpaper_pattern {
+    if pattern && let Some(texture) = texture {
         ui.painter().image(
             texture.id(),
             area,

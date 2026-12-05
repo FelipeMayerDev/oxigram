@@ -118,4 +118,5 @@ pub struct Preferences {
     pub info_open: bool,
     pub message_text_size: MessageTextSize,
     pub large_emoji: bool,
+    pub wallpaper_pattern: bool,
 }

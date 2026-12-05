@@ -61,6 +61,8 @@ fn main() -> eframe::Result {
     let composer_counter_fixture =
         std::env::args().any(|arg| arg == "--fixture-composer-counter");
     let unread_divider_fixture = std::env::args().any(|arg| arg == "--fixture-unread-divider");
+    let connection_status_fixture =
+        std::env::args().any(|arg| arg == "--fixture-connection-status");
     let live = !typing_preview_fixture
         && !reply_preview_fixture
         && !document_fixture
@@ -79,6 +81,7 @@ fn main() -> eframe::Result {
         && !shortcut_editor_fixture
         && !composer_counter_fixture
         && !unread_divider_fixture
+        && !connection_status_fixture
         && std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
@@ -125,9 +128,12 @@ fn main() -> eframe::Result {
         || viewer_filmstrip_fixture
         || shortcut_editor_fixture
         || unread_divider_fixture
+        || connection_status_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
-    let title = if shortcut_editor_fixture {
+    let title = if connection_status_fixture {
+        "Oxigram · egui · status de conexão de demonstração"
+    } else if shortcut_editor_fixture {
         "Oxigram · egui · keyboard shortcuts demo"
     } else if composer_counter_fixture {
         "Oxigram · egui · contador do composer de demonstração"
@@ -170,7 +176,9 @@ fn main() -> eframe::Result {
     } else {
         "Oxigram · egui + FastFrame · release"
     };
-    let app_id = if shortcut_editor_fixture {
+    let app_id = if connection_status_fixture {
+        "app.oxigram.egui.connection-status-preview"
+    } else if shortcut_editor_fixture {
         "app.oxigram.egui.shortcut-editor-preview"
     } else if composer_counter_fixture {
         "app.oxigram.egui.composer-counter-preview"
@@ -283,6 +291,7 @@ fn main() -> eframe::Result {
                     shortcut_editor_fixture,
                     passcode_autolock_fixture,
                     unread_divider_fixture,
+                    connection_status_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

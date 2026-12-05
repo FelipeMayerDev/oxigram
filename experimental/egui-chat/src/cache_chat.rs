@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
@@ -37,6 +38,7 @@ const DIALOG_TYPING_TTL: Duration = Duration::from_secs(6);
 const PINNED_LIMIT: usize = 50;
 const COMPOSER_CHARACTER_LIMIT: usize = 255;
 const COMPOSER_COUNTER_VISIBLE_AT: usize = 240;
+const MAX_ATTACHMENT_FILES: usize = 10;
 const APP_ID: &str = "app.oxigram.desktop";
 const DEMO_CACHE_SIZE: u64 = 428_000_000;
 const DOCUMENT_FIXTURE: &[u8] = include_bytes!("../fixtures/document-demo.txt");
@@ -795,7 +797,7 @@ enum Request {
     },
     Attach {
         peer: i64,
-        path: PathBuf,
+        paths: Vec<PathBuf>,
         caption: String,
         reply: Option<i32>,
     },
@@ -898,7 +900,7 @@ enum Update {
     Avatar((i64, i64), Option<ColorImage>),
     PickedAttachment {
         peer: i64,
-        path: Option<PathBuf>,
+        paths: Vec<PathBuf>,
     },
     PickerMedia(PickerTab, Result<Vec<Arc<actions::ComposerMedia>>, String>),
     PickerThumbnail(i64, Option<ColorImage>),
@@ -931,6 +933,10 @@ enum Update {
     Sent {
         peer: i64,
         result: Result<Option<MessageRow>, String>,
+    },
+    SentAlbum {
+        peer: i64,
+        result: Result<Vec<MessageRow>, String>,
     },
     VoicePrepared {
         peer: i64,
@@ -2346,7 +2352,7 @@ fn worker(
                     }
                     Update::PickedAttachment {
                         peer,
-                        path: dialog.pick_file(),
+                        paths: dialog.pick_files().unwrap_or_default(),
                     }
                 }
                 Request::Dialogs => Update::Dialogs(
@@ -2917,34 +2923,40 @@ fn online_worker(
             }),
             Request::Attach {
                 peer,
-                path,
+                paths,
                 caption,
                 reply,
             } => {
                 let sink = sink.clone();
                 let telegram = telegram.clone();
                 runtime.spawn(async move {
-                    let result =
-                        match tokio::task::spawn_blocking(move || attachment_bytes(&path)).await {
-                            Ok(Ok((name, bytes))) => {
-                                let file = actions::OutgoingFile {
-                                    peer_id: peer,
-                                    name,
-                                    caption,
-                                    reply_to: reply,
-                                    as_photo: false,
-                                    token: String::new(),
-                                    video: None,
-                                };
-                                actions::send_file(&telegram, file, bytes)
-                                    .await
-                                    .map(Some)
-                                    .map_err(live_error)
-                            }
-                            Ok(Err(error)) => Err(error),
-                            Err(error) => Err(error.to_string()),
-                        };
-                    sink.publish(Update::Sent { peer, result });
+                    if paths.len() == 1 {
+                        let path = paths.into_iter().next().expect("one attachment");
+                        let result =
+                            match tokio::task::spawn_blocking(move || attachment_bytes(&path)).await {
+                                Ok(Ok((name, bytes))) => {
+                                    let file = actions::OutgoingFile {
+                                        peer_id: peer,
+                                        name,
+                                        caption,
+                                        reply_to: reply,
+                                        as_photo: false,
+                                        token: String::new(),
+                                        video: None,
+                                    };
+                                    actions::send_file(&telegram, file, bytes)
+                                        .await
+                                        .map(Some)
+                                        .map_err(live_error)
+                                }
+                                Ok(Err(error)) => Err(error),
+                                Err(error) => Err(error.to_string()),
+                            };
+                        sink.publish(Update::Sent { peer, result });
+                    } else {
+                        let result = send_attachment_album(&telegram, peer, paths, &caption, reply).await;
+                        sink.publish(Update::SentAlbum { peer, result });
+                    }
                 });
             }
             Request::PickAttachment { peer, media_only } => {
@@ -2960,10 +2972,14 @@ fn online_worker(
                         &["jpg", "jpeg", "png", "webp", "gif", "mp4", "mov", "webm"],
                     );
                 }
-                let path = runtime.block_on(async {
-                    dialog.pick_file().await.map(|file| file.path().to_owned())
+                let paths = runtime.block_on(async {
+                    dialog
+                        .pick_files()
+                        .await
+                        .map(|files| files.into_iter().map(|file| file.path().to_owned()).collect())
+                        .unwrap_or_default()
                 });
-                sink.publish(Update::PickedAttachment { peer, path });
+                sink.publish(Update::PickedAttachment { peer, paths });
             }
             Request::PickerMedia(tab) => {
                 let sink = sink.clone();
@@ -3388,6 +3404,67 @@ fn attachment_bytes(path: &Path) -> Result<(String, Vec<u8>), String> {
         return Err("O arquivo excede 64 MB.".into());
     }
     Ok((name, bytes))
+}
+
+async fn send_attachment_album(
+    telegram: &Telegram,
+    peer: i64,
+    paths: Vec<PathBuf>,
+    caption: &str,
+    reply: Option<i32>,
+) -> Result<Vec<MessageRow>, String> {
+    if !(2..=MAX_ATTACHMENT_FILES).contains(&paths.len()) {
+        return Err(format!(
+            "Escolha entre 2 e {MAX_ATTACHMENT_FILES} arquivos para enviar juntos."
+        ));
+    }
+
+    let photos = paths.iter().all(|path| {
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .is_some_and(|extension| {
+                matches!(
+                    extension.to_ascii_lowercase().as_str(),
+                    "jpg" | "jpeg" | "png" | "webp"
+                )
+            })
+    });
+    static NEXT_UPLOAD: AtomicU64 = AtomicU64::new(0);
+    let upload_group = NEXT_UPLOAD.fetch_add(1, Ordering::Relaxed);
+    let mut tokens = Vec::with_capacity(paths.len());
+    let mut items = Vec::with_capacity(paths.len());
+
+    for (index, path) in paths.into_iter().enumerate() {
+        let file = match tokio::task::spawn_blocking(move || attachment_bytes(&path)).await {
+            Ok(file) => file,
+            Err(error) => {
+                actions::discard_uploads(telegram, &tokens);
+                return Err(error.to_string());
+            }
+        };
+        let (name, bytes) = match file {
+            Ok(file) => file,
+            Err(error) => {
+                actions::discard_uploads(telegram, &tokens);
+                return Err(error);
+            }
+        };
+        let token = format!("composer-{peer}-{upload_group}-{index}");
+        if let Err(error) = actions::upload_file(telegram, &name, &token, bytes).await {
+            actions::discard_uploads(telegram, &tokens);
+            return Err(live_error(error));
+        }
+        tokens.push(token.clone());
+        items.push(actions::AlbumItem {
+            token,
+            as_photo: photos,
+            video: String::new(),
+        });
+    }
+
+    actions::send_album(telegram, peer, items, caption, reply)
+        .await
+        .map_err(live_error)
 }
 
 fn database<'a>(
@@ -3901,7 +3978,7 @@ fn local_time(unix: i64) -> String {
 struct MessageStash {
     draft: ComposerDraft,
     composing: Option<(i32, bool)>,
-    attachment: Option<PathBuf>,
+    attachments: Vec<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -4179,7 +4256,7 @@ fn matching_suggestions(
 
 impl MessageStash {
     fn has_content(&self) -> bool {
-        self.draft.has_content() || self.composing.is_some() || self.attachment.is_some()
+        self.draft.has_content() || self.composing.is_some() || !self.attachments.is_empty()
     }
 }
 
@@ -4645,7 +4722,7 @@ pub struct CacheChat {
     sending_closed_edit_draft: Option<i64>,
     voice: Option<VoiceDraft>,
     voice_sequence: u64,
-    attachments: HashMap<i64, PathBuf>,
+    attachments: HashMap<i64, Vec<PathBuf>>,
     picker: PickerState,
     media_viewer: Option<MediaKey>,
     media_viewer_transform: MediaViewerTransform,
@@ -4852,6 +4929,7 @@ impl CacheChat {
         login_fixture: bool,
         login_code_fixture: bool,
         login_password_fixture: bool,
+        attachment_queue_fixture: bool,
     ) -> Self {
         let mut shortcut_bindings = if shortcut_editor_fixture {
             BTreeMap::new()
@@ -4924,7 +5002,8 @@ impl CacheChat {
             || connection_status_fixture
             || unread_divider_fixture
             || italic_entities_fixture
-            || login_fixture;
+            || login_fixture
+            || attachment_queue_fixture;
         let sticker_fixture_without_isolated_home = sticker_history_fixture
             && std::env::var_os("OXIGRAM_HOME").is_none();
         let local_cache_root = if viewer_filmstrip_fixture {
@@ -4946,6 +5025,7 @@ impl CacheChat {
             || unread_divider_fixture
             || italic_entities_fixture
             || login_fixture
+            || attachment_queue_fixture
         {
             None
         } else {
@@ -5627,6 +5707,27 @@ impl CacheChat {
                     bars: fixture_voice_bars(),
                 }),
             });
+        }
+        if attachment_queue_fixture {
+            if let Some(peer) = app.peer {
+                app.attachments.insert(
+                    peer,
+                    vec![
+                        PathBuf::from("fixtures/preview.jpg"),
+                        PathBuf::from("fixtures/document-demo.txt"),
+                    ],
+                );
+                let caption = "Referências do projeto para revisar juntos.".to_owned();
+                let cursor = caption.chars().count();
+                app.drafts.insert(
+                    peer,
+                    ComposerDraft {
+                        text: caption,
+                        selection: (cursor, cursor),
+                        ..Default::default()
+                    },
+                );
+            }
         }
         app
     }
@@ -6690,11 +6791,7 @@ impl CacheChat {
                         self.avatars.remove(&old);
                     }
                 }
-                Update::PickedAttachment { peer, path } => {
-                    if let Some(path) = path {
-                        self.attachments.insert(peer, path);
-                    }
-                }
+                Update::PickedAttachment { peer, paths } => self.queue_attachments(peer, paths),
                 Update::PickerMedia(tab, result) => {
                     self.picker.pending.remove(&tab);
                     match result {
@@ -6829,6 +6926,28 @@ impl CacheChat {
                             if self.peer == Some(peer) {
                                 self.composing = None;
                                 if let Some(row) = row {
+                                    self.upsert(row);
+                                }
+                                self.force_latest = true;
+                            }
+                        }
+                        Err(error) => self.error = Some(error),
+                    }
+                }
+                Update::SentAlbum { peer, result } => {
+                    self.sending = None;
+                    let closed_edit_draft = self.sending_closed_edit_draft.take() == Some(peer);
+                    match result {
+                        Ok(rows) => {
+                            if closed_edit_draft {
+                                self.closed_edit_drafts.remove(&peer);
+                            } else {
+                                self.drafts.remove(&peer);
+                            }
+                            self.attachments.remove(&peer);
+                            if self.peer == Some(peer) {
+                                self.composing = None;
+                                for row in rows {
                                     self.upsert(row);
                                 }
                                 self.force_latest = true;
@@ -7170,6 +7289,35 @@ impl CacheChat {
         self.notice = Some((message.into(), Instant::now() + TOAST_FOR));
     }
 
+    fn queue_attachments(&mut self, peer: i64, paths: Vec<PathBuf>) {
+        let full = Self::append_attachments(self.attachments.entry(peer).or_default(), paths);
+        if self
+            .attachments
+            .get(&peer)
+            .is_some_and(|attachments| attachments.is_empty())
+        {
+            self.attachments.remove(&peer);
+        }
+        if full {
+            self.notify(format!("A fila aceita até {MAX_ATTACHMENT_FILES} arquivos."));
+        }
+    }
+
+    fn append_attachments(queue: &mut Vec<PathBuf>, paths: Vec<PathBuf>) -> bool {
+        let mut full = false;
+        for path in paths {
+            if queue.iter().any(|queued| queued == &path) {
+                continue;
+            }
+            if queue.len() == MAX_ATTACHMENT_FILES {
+                full = true;
+                break;
+            }
+            queue.push(path);
+        }
+        full
+    }
+
     fn cache_size_label(&self) -> String {
         if self.cache_only {
             format_cache_size(DEMO_CACHE_SIZE)
@@ -7232,7 +7380,10 @@ impl CacheChat {
                 .get(&peer)
                 .is_some_and(ComposerDraft::has_content)
             || self.composing.is_some()
-            || self.attachments.contains_key(&peer)
+            || self
+                .attachments
+                .get(&peer)
+                .is_some_and(|attachments| !attachments.is_empty())
     }
 
     fn stash_message(&mut self) {
@@ -7242,7 +7393,7 @@ impl CacheChat {
         let current = MessageStash {
             draft: self.drafts.get(&peer).cloned().unwrap_or_default(),
             composing: self.composing,
-            attachment: self.attachments.get(&peer).cloned(),
+            attachments: self.attachments.get(&peer).cloned().unwrap_or_default(),
         };
         let stashed = self.draft_stashes.remove(&peer);
         if current.has_content() {
@@ -7258,8 +7409,8 @@ impl CacheChat {
                 self.drafts.insert(peer, stashed.draft);
             }
             self.composing = stashed.composing;
-            if let Some(attachment) = stashed.attachment {
-                self.attachments.insert(peer, attachment);
+            if !stashed.attachments.is_empty() {
+                self.attachments.insert(peer, stashed.attachments);
             }
             self.notify("Rascunho anterior restaurado");
         } else {
@@ -7932,31 +8083,97 @@ impl CacheChat {
         let can_attach = !matches!(self.composing, Some((_, true)))
             && self.sending != Some(peer)
             && !voice_active;
-        if can_attach
-            && let Some(path) = ui.input(|input| {
+        let mut attachment_queue_full = false;
+        if can_attach {
+            let dropped = ui.input(|input| {
                 input
                     .raw
                     .dropped_files
                     .iter()
                     .map(|file| file.path().to_path_buf())
-                    .next()
-            })
-        {
-            self.attachments.insert(peer, path);
-        }
-        if can_attach
-            && let Some(name) = self
-                .attachments
-                .get(&peer)
-                .and_then(|path| path.file_name())
-                .map(|name| name.to_string_lossy().into_owned())
-        {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(format!("Anexo · {name}"));
-                if ui.button("Remover").clicked() {
-                    self.attachments.remove(&peer);
-                }
+                    .collect::<Vec<_>>()
             });
+            if !dropped.is_empty() {
+                attachment_queue_full = Self::append_attachments(
+                    self.attachments.entry(peer).or_default(),
+                    dropped,
+                );
+            }
+        }
+        let queued_attachments = self.attachments.get(&peer).cloned().unwrap_or_default();
+        let mut remove_attachment = None;
+        if can_attach && !queued_attachments.is_empty() {
+            if queued_attachments.len() == 1 {
+                let name = queued_attachments[0]
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "arquivo".to_owned());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("Anexo · {name}"));
+                    if ui.button("Remover").clicked() {
+                        remove_attachment = Some(0);
+                    }
+                });
+            } else {
+                egui::Frame::new()
+                    .fill(theme.colors.input_bg)
+                    .stroke(egui::Stroke::new(1.0, theme.colors.border))
+                    .corner_radius(8.0)
+                    .inner_margin(egui::Margin::same(8))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "Prévia · {} arquivos",
+                                    queued_attachments.len()
+                                ))
+                                .strong(),
+                            );
+                            ui.label(
+                                egui::RichText::new("Legenda compartilhada abaixo")
+                                    .small()
+                                    .color(theme.colors.muted),
+                            );
+                        });
+                        ui.horizontal_wrapped(|ui| {
+                            for (index, path) in queued_attachments.iter().enumerate() {
+                                egui::Frame::new()
+                                    .fill(theme.colors.active_bg)
+                                    .corner_radius(6.0)
+                                    .inner_margin(egui::Margin::symmetric(7, 3))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            let name = path
+                                                .file_name()
+                                                .map(|name| name.to_string_lossy())
+                                                .unwrap_or_else(|| "arquivo".into());
+                                            ui.add(egui::Label::new(name).truncate());
+                                            if ui
+                                                .small_button("×")
+                                                .on_hover_text("Remover este arquivo")
+                                                .clicked()
+                                            {
+                                                remove_attachment = Some(index);
+                                            }
+                                        });
+                                    });
+                            }
+                        });
+                    });
+            }
+        }
+        if let Some(index) = remove_attachment {
+            let remove_queue = if let Some(queue) = self.attachments.get_mut(&peer) {
+                if index < queue.len() {
+                    queue.remove(index);
+                }
+                queue.is_empty()
+            } else {
+                false
+            };
+            if remove_queue {
+                self.attachments.remove(&peer);
+            }
         }
         let mut begin_voice = false;
         ui.horizontal_centered(|ui| {
@@ -8060,7 +8277,13 @@ impl CacheChat {
                         .id(editor_id)
                         .interactive(enabled)
                         .layouter(&mut layouter)
-                        .hint_text("Escreva uma mensagem…")
+                        .hint_text(if queued_attachments.len() > 1 {
+                            "Legenda compartilhada…"
+                        } else if !queued_attachments.is_empty() {
+                            "Legenda do anexo…"
+                        } else {
+                            "Escreva uma mensagem…"
+                        })
                         .frame(egui::Frame::NONE)
                         .align(Align2::LEFT_CENTER)
                         .desired_rows(1)
@@ -8266,20 +8489,16 @@ impl CacheChat {
                     input.modifiers.matches_exact(egui::Modifiers::CTRL)
                         && input.consume_key(egui::Modifiers::CTRL, egui::Key::Enter)
                 });
-            let attachment = if can_attach {
-                self.attachments.get(&peer)
-            } else {
-                None
-            };
+            let has_attachment = can_attach && !queued_attachments.is_empty();
             let ready = self.connected
                 && enabled
                 && self.sending.is_none()
-                && (!draft.text.trim().is_empty() || attachment.is_some());
+                && (!draft.text.trim().is_empty() || has_attachment);
             let (button, _) = ui.allocate_exact_size(
                 vec2(button_size, button_size),
                 egui::Sense::hover(),
             );
-            let empty_composer = draft.text.trim().is_empty() && attachment.is_none() && !editing;
+            let empty_composer = draft.text.trim().is_empty() && !has_attachment && !editing;
             let can_record = self.live
                 && self.connected
                 && self.sending.is_none()
@@ -8309,18 +8528,23 @@ impl CacheChat {
             };
             if clicked {
                 let text = draft.text.clone();
+                let attachment_paths = if can_attach {
+                    self.attachments.get(&peer).cloned().unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
                 let request = match self.composing {
                     Some((id, true)) => Request::Edit { peer, id, text },
                     reply => {
                         let reply = reply.map(|(id, _)| id);
-                        match attachment {
-                            Some(path) => Request::Attach {
+                        match attachment_paths {
+                            paths if !paths.is_empty() => Request::Attach {
                                 peer,
-                                path: path.clone(),
+                                paths,
                                 caption: text,
                                 reply,
                             },
-                            None => Request::Send { peer, text, reply },
+                            _ => Request::Send { peer, text, reply },
                         }
                     }
                 };
@@ -8330,6 +8554,9 @@ impl CacheChat {
                 }
             }
         });
+        if attachment_queue_full {
+            self.notify(format!("A fila aceita até {MAX_ATTACHMENT_FILES} arquivos."));
+        }
         if begin_voice {
             self.start_voice(peer);
         }
@@ -12307,8 +12534,18 @@ impl CacheChat {
                 0.0
             };
             let preview_height = if self.composing.is_some() { 60.0 } else { 0.0 };
+            let attachment_count = self
+                .peer
+                .and_then(|peer| self.attachments.get(&peer))
+                .map_or(0, Vec::len);
+            let attachment_height = match attachment_count {
+                0 => 0.0,
+                1 => 30.0,
+                count => 58.0 + (count.div_ceil(2) as f32 * 26.0),
+            };
             let panel_height = composer_height.max(line_height * draft_rows as f32 + 12.0)
                 + 40.0
+                + attachment_height
                 + voice_height
                 + preview_height
                 + if link_open { 32.0 } else { 0.0 };

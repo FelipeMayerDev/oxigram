@@ -72,6 +72,7 @@ fn main() -> eframe::Result {
     let login_code_fixture = std::env::args().any(|arg| arg == "--fixture-login-code");
     let login_password_fixture = std::env::args().any(|arg| arg == "--fixture-login-password");
     let login_fixture = login_phone_fixture || login_code_fixture || login_password_fixture;
+    let attachment_queue_fixture = std::env::args().any(|arg| arg == "--fixture-attachment-queue");
     let live = !typing_preview_fixture
         && !reply_preview_fixture
         && !document_fixture
@@ -93,6 +94,7 @@ fn main() -> eframe::Result {
         && !connection_status_fixture
         && !italic_entities_fixture
         && !login_fixture
+        && !attachment_queue_fixture
         && std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
@@ -142,9 +144,12 @@ fn main() -> eframe::Result {
         || connection_status_fixture
         || italic_entities_fixture
         || login_fixture
+        || attachment_queue_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
-    let title = if connection_status_fixture {
+    let title = if attachment_queue_fixture {
+        "Oxigram · egui · fila de anexos de demonstração"
+    } else if connection_status_fixture {
         "Oxigram · egui · status de conexão de demonstração"
     } else if login_password_fixture {
         "Oxigram · egui · two-step verification preview"
@@ -197,7 +202,9 @@ fn main() -> eframe::Result {
     } else {
         "Oxigram · egui + FastFrame · release"
     };
-    let app_id = if connection_status_fixture {
+    let app_id = if attachment_queue_fixture {
+        "app.oxigram.egui.attachment-queue-preview"
+    } else if connection_status_fixture {
         "app.oxigram.egui.connection-status-preview"
     } else if login_password_fixture {
         "app.oxigram.egui.login-password-preview"
@@ -325,6 +332,7 @@ fn main() -> eframe::Result {
                     login_fixture,
                     login_code_fixture,
                     login_password_fixture,
+                    attachment_queue_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

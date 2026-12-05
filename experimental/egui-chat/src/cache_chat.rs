@@ -26,6 +26,11 @@ const THUMB_LIMIT: usize = 48;
 const THUMB_IN_FLIGHT: usize = 12;
 const TOAST_FOR: Duration = Duration::from_millis(2_500);
 const APP_ID: &str = "app.oxigram.desktop";
+const COMPOSER_EMOJIS: &[&str] = &[
+    "😀", "😃", "😄", "😁", "😆", "😅", "😂", "🙂", "🙃", "😉", "😊", "😍", "🥰",
+    "😘", "😎", "🤔", "😢", "😭", "😡", "👍", "👎", "👏", "🙌", "🙏", "❤️", "💔",
+    "🔥", "🎉", "✅", "🌟", "👋", "🙈", "💯", "🤝", "😴", "🤗",
+];
 type MediaKey = (i64, i32);
 
 fn channel_peer(peer: i64) -> bool {
@@ -2084,11 +2089,59 @@ impl CacheChat {
                     ui.close();
                 }
             });
+            let (emoji_rect, _) =
+                ui.allocate_exact_size(vec2(button_size, button_size), egui::Sense::hover());
+            let emoji_button = appearance::on_hover_text(
+                icon_button(
+                    ui,
+                    Rect::from_center_size(emoji_rect.center(), vec2(36.0, 36.0)),
+                    "composer-emoji",
+                    Icon::Emoji,
+                    theme.colors.menu_icon,
+                    self.sending != Some(peer),
+                ),
+                "Inserir emoji",
+            );
+            let style = theme.photo_menu;
+            let picked_emoji = egui::Popup::menu(&emoji_button)
+                .width(style.width)
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .frame(crate::photo_menu::popup_frame(ui.ctx()))
+                .show(|ui| {
+                    ui.set_min_width(style.width - 2.0 * f32::from(style.padding));
+                    ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+                    let size = style.reaction_size;
+                    let mut picked = None;
+                    for row in COMPOSER_EMOJIS.chunks(6) {
+                        ui.horizontal(|ui| {
+                            for emoji in row {
+                                let button = egui::Button::new(
+                                    egui::RichText::new(*emoji).size(size * 0.64),
+                                )
+                                .corner_radius(style.row_radius);
+                                if ui.add_sized([size; 2], button).clicked() {
+                                    picked = Some(*emoji);
+                                }
+                            }
+                        });
+                        if picked.is_some() {
+                            break;
+                        }
+                    }
+                    if picked.is_some() {
+                        ui.close();
+                    }
+                    picked
+                })
+                .and_then(|popup| popup.inner);
             let draft = if matches!(self.composing, Some((_, true))) {
                 &mut self.editing_text
             } else {
                 self.drafts.entry(peer).or_default()
             };
+            if let Some(emoji) = picked_emoji {
+                draft.push_str(emoji);
+            }
             let enabled = self.sending != Some(peer);
             let text_width = (ui.available_width() - button_size - 8.0).max(100.0);
             let max_draft_height =

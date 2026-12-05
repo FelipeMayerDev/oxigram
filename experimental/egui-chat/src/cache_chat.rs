@@ -845,6 +845,8 @@ enum Request {
         peer: i64,
         pinned: bool,
     },
+    ClearHistory(i64),
+    DeleteChat(i64),
     Mute {
         peer: i64,
         mute_until: i32,
@@ -862,6 +864,20 @@ enum Request {
         key: MediaKey,
         original: bool,
     },
+}
+
+#[derive(Clone, Copy)]
+enum ChatListAction {
+    ClearHistory,
+    DeleteChat,
+}
+
+#[derive(Clone)]
+struct ChatActionConfirmation {
+    peer: i64,
+    title: String,
+    kind: String,
+    action: ChatListAction,
 }
 
 enum Update {
@@ -2403,6 +2419,8 @@ fn worker(
                 | Request::Report { .. }
                 | Request::Archive { .. }
                 | Request::PinDialog { .. }
+                | Request::ClearHistory(_)
+                | Request::DeleteChat(_)
                 | Request::Mute { .. }
                 | Request::PeerInfo(_)
                 | Request::GroupMembers(_)
@@ -3252,6 +3270,20 @@ fn online_worker(
             Request::PinDialog { peer, pinned } => {
                 let result = runtime.block_on(async {
                     actions::pin_dialog(&telegram, peer, pinned).await?;
+                    online::cached_dialogs(&telegram).await
+                });
+                sink.publish(Update::Dialogs(result.map_err(live_error)));
+            }
+            Request::ClearHistory(peer) => {
+                let result = runtime.block_on(async {
+                    actions::clear_history(&telegram, peer).await?;
+                    online::cached_dialogs(&telegram).await
+                });
+                sink.publish(Update::Dialogs(result.map_err(live_error)));
+            }
+            Request::DeleteChat(peer) => {
+                let result = runtime.block_on(async {
+                    actions::delete_chat(&telegram, peer).await?;
                     online::cached_dialogs(&telegram).await
                 });
                 sink.publish(Update::Dialogs(result.map_err(live_error)));
@@ -4620,6 +4652,8 @@ pub struct CacheChat {
     autocomplete_dismissed: Option<String>,
     autocomplete_fixture: bool,
     read_state_menu_fixture: bool,
+    chat_context_actions_fixture: bool,
+    chat_context_menu_preview_pending: bool,
     composer_focus_pending: bool,
     member_search: String,
     revision: u64,
@@ -4728,6 +4762,8 @@ pub struct CacheChat {
     media_viewer_transform: MediaViewerTransform,
     profile_photo_viewer: Option<(String, TextureHandle)>,
     confirm_delete: Option<(i64, Vec<i32>)>,
+    confirm_chat_action: Option<ChatActionConfirmation>,
+    confirm_chat_action_pending: bool,
     forward: Option<(i64, Vec<i32>)>,
     forward_query: String,
     forward_target: Option<i64>,
@@ -4930,6 +4966,7 @@ impl CacheChat {
         login_code_fixture: bool,
         login_password_fixture: bool,
         attachment_queue_fixture: bool,
+        chat_context_actions_fixture: bool,
     ) -> Self {
         let mut shortcut_bindings = if shortcut_editor_fixture {
             BTreeMap::new()
@@ -4988,6 +5025,7 @@ impl CacheChat {
             || sticker_history_fixture
             || folder_unread_fixture
             || read_state_menu_fixture
+            || chat_context_actions_fixture
             || passcode_lock_fixture
             || download_progress_fixture
             || voice_recording_fixture
@@ -5009,6 +5047,7 @@ impl CacheChat {
         let local_cache_root = if viewer_filmstrip_fixture {
             Some(viewer_filmstrip_cache_root())
         } else if read_state_menu_fixture
+            || chat_context_actions_fixture
             || passcode_lock_fixture
             || composer_counter_fixture
             || download_progress_fixture
@@ -5134,6 +5173,8 @@ impl CacheChat {
             autocomplete_dismissed: None,
             autocomplete_fixture,
             read_state_menu_fixture,
+            chat_context_actions_fixture,
+            chat_context_menu_preview_pending: chat_context_actions_fixture,
             composer_focus_pending: autocomplete_fixture || composer_counter_fixture,
             member_search: String::new(),
             revision: 0,
@@ -5256,6 +5297,8 @@ impl CacheChat {
             media_viewer_transform: MediaViewerTransform::default(),
             profile_photo_viewer: None,
             confirm_delete: None,
+            confirm_chat_action: None,
+            confirm_chat_action_pending: false,
             forward: None,
             forward_query: String::new(),
             forward_target: None,
@@ -5467,6 +5510,41 @@ impl CacheChat {
             read.last_text = "Esta conversa já foi lida".into();
             read.unread = 0;
             app.dialogs = vec![unread, read];
+            app.filter();
+            app.more = false;
+        } else if chat_context_actions_fixture {
+            let contact = folder_fixture_dialog(
+                901,
+                "user",
+                "Contato sintético",
+                4,
+                false,
+                false,
+                true,
+                1,
+            );
+            let mut group = folder_fixture_dialog(
+                -901,
+                "group",
+                "Grupo sintético",
+                0,
+                false,
+                true,
+                false,
+                2,
+            );
+            group.pinned = true;
+            let channel = folder_fixture_dialog(
+                -904,
+                "channel",
+                "Canal sintético",
+                2,
+                false,
+                false,
+                false,
+                3,
+            );
+            app.dialogs = vec![contact, group, channel];
             app.filter();
             app.more = false;
         } else if download_progress_fixture {
@@ -10455,6 +10533,102 @@ impl CacheChat {
         }
     }
 
+    fn chat_context_confirmation_window(&mut self, ctx: &egui::Context) {
+        if self.confirm_chat_action_pending {
+            self.confirm_chat_action_pending = false;
+            ctx.request_repaint();
+            return;
+        }
+        let Some(confirmation) = self.confirm_chat_action.clone() else {
+            return;
+        };
+        let peer = confirmation.peer;
+        let (heading, description, confirm_label) = match confirmation.action {
+            ChatListAction::ClearHistory => (
+                "Limpar histórico?",
+                format!(
+                    "Todas as mensagens de “{}” serão removidas do seu histórico.",
+                    confirmation.title
+                ),
+                "Limpar histórico",
+            ),
+            ChatListAction::DeleteChat => match confirmation.kind.as_str() {
+                "group" | "supergroup" => (
+                    "Sair do grupo?",
+                    format!(
+                        "Você sairá de “{}” e ela será removida da sua lista.",
+                        confirmation.title
+                    ),
+                    "Sair do grupo",
+                ),
+                "channel" => (
+                    "Sair do canal?",
+                    format!(
+                        "Você sairá de “{}” e ele será removido da sua lista.",
+                        confirmation.title
+                    ),
+                    "Sair do canal",
+                ),
+                _ => (
+                    "Excluir conversa?",
+                    format!(
+                        "“{}” será removida da sua lista de conversas.",
+                        confirmation.title
+                    ),
+                    "Excluir conversa",
+                ),
+            },
+        };
+        let theme = crate::dev_style::current(ctx);
+        let frame = egui::Frame::popup(&ctx.global_style())
+            .fill(theme.colors.window_bg)
+            .inner_margin(egui::Margin::same(18))
+            .corner_radius(8)
+            .stroke(egui::Stroke::new(1.0, theme.colors.border));
+        let modal = egui::Modal::new(egui::Id::unique("confirm_chat_context_action"))
+            .frame(frame)
+            .backdrop_color(Color32::from_black_alpha(160))
+            .show(ctx, |ui| {
+                ui.set_width(370.0);
+                ui.heading(heading);
+                ui.add_space(8.0);
+                ui.label(description);
+                if self.chat_context_actions_fixture {
+                    ui.add_space(8.0);
+                    ui.weak("Prévia sintética: nenhuma solicitação destrutiva será enviada.");
+                }
+                ui.add_space(18.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancelar").clicked() {
+                        self.confirm_chat_action = None;
+                        self.confirm_chat_action_pending = false;
+                    }
+                    let confirm = egui::Button::new(
+                        egui::RichText::new(confirm_label).color(Color32::WHITE),
+                    )
+                    .fill(theme.colors.danger)
+                    .corner_radius(16);
+                    let enabled =
+                        self.live && self.connected && !self.chat_context_actions_fixture;
+                    if ui.add_enabled(enabled, confirm).clicked() {
+                        let request = match confirmation.action {
+                            ChatListAction::ClearHistory => Request::ClearHistory(peer),
+                            ChatListAction::DeleteChat => Request::DeleteChat(peer),
+                        };
+                        if self.request.send(request).is_err() {
+                            self.notify("Não foi possível iniciar esta ação.");
+                        }
+                        self.confirm_chat_action = None;
+                        self.confirm_chat_action_pending = false;
+                    }
+                });
+            });
+        if modal.should_close() {
+            self.confirm_chat_action = None;
+            self.confirm_chat_action_pending = false;
+        }
+    }
+
     fn selected_message_text(&self) -> String {
         self.history
             .iter()
@@ -11217,6 +11391,10 @@ impl CacheChat {
             }
         }
         let mut open = None;
+        let mut chat_action_confirmation = None;
+        let open_fixture_context_menu =
+            self.chat_context_actions_fixture && self.chat_context_menu_preview_pending;
+        self.chat_context_menu_preview_pending = false;
         egui::ScrollArea::vertical()
             .id_salt(("dialogs", self.archived))
             .show_rows(
@@ -11470,10 +11648,17 @@ impl CacheChat {
                     if self.connected
                         || self.mute_durations_fixture
                         || self.read_state_menu_fixture
+                        || self.chat_context_actions_fixture
                     {
                         let connected = self.connected;
-                        crate::widgets::menu(ui, &response, |items| {
-                            if connected || self.read_state_menu_fixture {
+                        let context_preview = self.chat_context_actions_fixture;
+                        let context_peer = row.id;
+                        let context_title = dialog_title(row).to_owned();
+                        let context_kind = row.kind.clone();
+                        let preview_context_menu =
+                            open_fixture_context_menu && row.id == 901;
+                        crate::widgets::menu(ui, &response, preview_context_menu, |items| {
+                            if connected || self.read_state_menu_fixture || context_preview {
                                 let (icon, label) = if row.unread > 0 {
                                     (Icon::Read, "Marcar como lida")
                                 } else {
@@ -11488,7 +11673,7 @@ impl CacheChat {
                                     let _ = self.request.send(request);
                                 }
                             }
-                            if connected {
+                            if connected || context_preview {
                                 let archive_label = if row.archived {
                                     "Desarquivar"
                                 } else {
@@ -11499,7 +11684,7 @@ impl CacheChat {
                                 } else {
                                     Icon::Archive
                                 };
-                                if items.item(archive_icon, archive_label) {
+                                if items.item(archive_icon, archive_label) && connected {
                                     let _ = self.request.send(Request::Archive {
                                         peer: row.id,
                                         archived: !row.archived,
@@ -11507,7 +11692,7 @@ impl CacheChat {
                                 }
                                 let pin_label = if row.pinned { "Desafixar" } else { "Fixar" };
                                 let pin_icon = if row.pinned { Icon::Unpin } else { Icon::Pin };
-                                if items.item(pin_icon, pin_label) {
+                                if items.item(pin_icon, pin_label) && connected {
                                     let _ = self.request.send(Request::PinDialog {
                                         peer: row.id,
                                         pinned: !row.pinned,
@@ -11550,6 +11735,36 @@ impl CacheChat {
                                     });
                                 }
                             }
+                            if connected || context_preview {
+                                items.separator();
+                                if context_kind != "channel"
+                                    && items.item(Icon::Clear, "Limpar histórico")
+                                {
+                                    chat_action_confirmation = Some(ChatActionConfirmation {
+                                        peer: context_peer,
+                                        title: context_title.clone(),
+                                        kind: context_kind.clone(),
+                                        action: ChatListAction::ClearHistory,
+                                    });
+                                }
+                                if context_kind != "saved" {
+                                    let (icon, label) = match context_kind.as_str() {
+                                        "group" | "supergroup" => {
+                                            (Icon::Leave, "Sair do grupo")
+                                        }
+                                        "channel" => (Icon::Leave, "Sair do canal"),
+                                        _ => (Icon::Delete, "Excluir conversa"),
+                                    };
+                                    if items.danger(icon, label) {
+                                        chat_action_confirmation = Some(ChatActionConfirmation {
+                                            peer: context_peer,
+                                            title: context_title,
+                                            kind: context_kind,
+                                            action: ChatListAction::DeleteChat,
+                                        });
+                                    }
+                                }
+                            }
                         });
                     }
                     if response.clicked() {
@@ -11558,6 +11773,10 @@ impl CacheChat {
                 }
                 },
             );
+        if let Some(confirmation) = chat_action_confirmation {
+            self.confirm_chat_action = Some(confirmation);
+            self.confirm_chat_action_pending = true;
+        }
         if let Some(peer) = open {
             self.open(peer);
         }
@@ -13948,6 +14167,7 @@ impl eframe::App for CacheChat {
             && !self.chat_menu_open
             && !self.wallpaper_menu_open
             && !self.confirm_clear_cache
+            && self.confirm_chat_action.is_none()
             && !self.confirm_logout
             && self.media_viewer.is_none()
             && self.profile_photo_viewer.is_none()
@@ -14157,6 +14377,7 @@ impl eframe::App for CacheChat {
         self.navigation_drawer(ui.ctx());
         self.settings_window(ui.ctx());
         self.logout_confirmation(ui.ctx());
+        self.chat_context_confirmation_window(ui.ctx());
         if let Some((message, expires)) = self.notice.as_ref() {
             if let Some(remaining) = expires.checked_duration_since(Instant::now()) {
                 ui.ctx().request_repaint_after(remaining);

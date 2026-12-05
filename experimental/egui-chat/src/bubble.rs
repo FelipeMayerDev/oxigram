@@ -10,6 +10,7 @@ use oxigram_core::store::chats::{self, InlineButton, MessageRow};
 use crate::appearance;
 use crate::dev_style::Theme;
 use crate::rich_text::{self, LinkSpan};
+use crate::{appearance::Icon, icons};
 
 #[derive(Clone)]
 pub struct Bubble {
@@ -22,6 +23,7 @@ pub struct Bubble {
     reply_text: Option<Arc<Galley>>,
     reply_color: Color32,
     body: Option<Arc<Galley>>,
+    document_card: Option<DocumentCard>,
     pub links: Vec<LinkSpan>,
     pub has_spoiler: bool,
     preview: Vec<Arc<Galley>>,
@@ -74,6 +76,87 @@ pub struct PaintOutput {
 struct VoiceMessage {
     duration: Arc<Galley>,
     waveform: Vec<u8>,
+}
+
+#[derive(Clone)]
+struct DocumentCard {
+    file_name: Arc<Galley>,
+    details: Arc<Galley>,
+    width: f32,
+    icon_color: Color32,
+}
+
+impl DocumentCard {
+    const HEIGHT: f32 = 48.0;
+
+    fn measure(ui: &Ui, row: &MessageRow, width: f32, theme: Theme) -> Self {
+        let file_name = if row.file_name.is_empty() {
+            "Arquivo"
+        } else {
+            row.file_name.as_str()
+        };
+        let extension = std::path::Path::new(file_name)
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .filter(|extension| !extension.is_empty());
+        let name_font = appearance::themed_font(ui.ctx(), appearance::STYLE_BODY_STRONG);
+        let name_color = theme.colors.text;
+        let text_width = (width - 52.0).max(28.0);
+        let full_name = ui
+            .painter()
+            .layout_no_wrap(file_name.to_owned(), name_font.clone(), name_color);
+        let file_name = if full_name.size().x <= text_width {
+            full_name
+        } else {
+            let chars = file_name.chars().collect::<Vec<_>>();
+            let mut shortened = ui
+                .painter()
+                .layout_no_wrap("…".to_owned(), name_font.clone(), name_color);
+            for length in (0..chars.len()).rev() {
+                let mut candidate = chars[..length].iter().collect::<String>();
+                candidate.push('…');
+                let galley = ui
+                    .painter()
+                    .layout_no_wrap(candidate, name_font.clone(), name_color);
+                if galley.size().x <= text_width {
+                    shortened = galley;
+                    break;
+                }
+            }
+            shortened
+        };
+
+        let file_type = extension
+            .map(str::to_ascii_uppercase)
+            .unwrap_or_else(|| "ARQUIVO".to_owned());
+        let details = if row.file_size > 0 {
+            format!("{file_type} · {}", rich_text::format_file_size(row.file_size))
+        } else {
+            file_type
+        };
+        let details = ui.painter().layout_no_wrap(
+            details,
+            appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
+            theme.colors.muted,
+        );
+        let icon_color = match extension.map(str::to_ascii_lowercase).as_deref() {
+            Some("pdf") => Color32::from_rgb(0xE5, 0x6B, 0x6F),
+            Some("doc" | "docx" | "odt" | "rtf") => Color32::from_rgb(0x61, 0xA9, 0xEF),
+            Some("xls" | "xlsx" | "csv" | "ods") => Color32::from_rgb(0x51, 0xB7, 0x83),
+            Some("ppt" | "pptx") => Color32::from_rgb(0xEF, 0x9A, 0x56),
+            Some("zip" | "rar" | "7z" | "tar" | "gz") => {
+                Color32::from_rgb(0xB2, 0x85, 0xE6)
+            }
+            _ => theme.colors.accent,
+        };
+
+        Self {
+            file_name,
+            details,
+            width,
+            icon_color,
+        }
+    }
 }
 
 impl VoiceMessage {
@@ -389,7 +472,7 @@ impl Bubble {
             links = found_links;
             has_spoiler = spoiler;
             Some(ui.painter().layout_job(job))
-        } else if !has_media && !(row.kind == "voice" && row.duration > 0) {
+        } else if row.kind != "document" && !has_media && !(row.kind == "voice" && row.duration > 0) {
             attachment_label(row).map(|label| {
                 layout_plain(
                     &label,
@@ -401,6 +484,9 @@ impl Bubble {
         } else {
             None
         };
+
+        let document_card = (row.kind == "document" && !has_media)
+            .then(|| DocumentCard::measure(ui, row, inner.min(300.0), theme));
 
         let preview = row
             .web
@@ -505,6 +591,7 @@ impl Bubble {
 
         // Inline time if single-line body (or last line of multi-line body) has room on the right.
         let (inline_time, inline_width) = if !has_media
+            && document_card.is_none()
             && preview.is_empty()
             && voice_label.is_none()
             && reactions.is_empty()
@@ -541,6 +628,7 @@ impl Bubble {
             sender_line_w,
             reply_w,
             body.as_ref().map_or(0.0, |b| b.size().x),
+            document_card.as_ref().map_or(0.0, |card| card.width),
             voice_message.as_ref().map_or(0.0, VoiceMessage::width),
             voice_label.as_ref().map_or(0.0, |v| v.size().x),
             reactions_line_w,
@@ -618,6 +706,9 @@ impl Bubble {
             if media > 0.0 && preview.is_empty() {
                 h += media + if body.is_some() { 6.0 } else { 4.0 };
             }
+            if document_card.is_some() {
+                h += DocumentCard::HEIGHT + if body.is_some() { 6.0 } else { 4.0 };
+            }
             if let Some(b) = &body {
                 h += b.size().y + 2.0;
             }
@@ -664,6 +755,7 @@ impl Bubble {
             reply_text,
             reply_color,
             body,
+            document_card,
             links,
             has_spoiler,
             preview,
@@ -1068,6 +1160,37 @@ impl Bubble {
                     media_rect = Some(area);
                 }
                 y += self.media + if self.body.is_some() { 6.0 } else { 4.0 };
+            }
+
+            if let Some(card) = &self.document_card {
+                let card_rect = Rect::from_min_size(
+                    pos2(inner_x, y),
+                    vec2(inner_w.min(card.width), DocumentCard::HEIGHT),
+                );
+                let card_fill = if row.outgoing {
+                    colors.reply_out_bg
+                } else {
+                    colors.reply_in_bg
+                };
+                p.rect_filled(card_rect, 8, card_fill);
+                let tile = Rect::from_min_size(
+                    pos2(card_rect.left() + 5.0, card_rect.top() + 5.0),
+                    vec2(38.0, 38.0),
+                );
+                p.rect_filled(tile, 7, card.icon_color.gamma_multiply(0.16));
+                icons::draw(p, tile.center(), Icon::File, 23.0, card.icon_color);
+                let text_x = tile.right() + 9.0;
+                p.galley(
+                    pos2(text_x, card_rect.top() + 8.0),
+                    card.file_name.clone(),
+                    colors.text,
+                );
+                p.galley(
+                    pos2(text_x, card_rect.top() + 27.0),
+                    card.details.clone(),
+                    colors.muted,
+                );
+                y += DocumentCard::HEIGHT + if self.body.is_some() { 6.0 } else { 4.0 };
             }
 
             if let Some(body) = &self.body {

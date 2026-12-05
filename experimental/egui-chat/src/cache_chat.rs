@@ -31,6 +31,7 @@ const REPLY_JUMP_HIGHLIGHT_FOR: Duration = Duration::from_millis(1_500);
 const GLOBAL_SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
 const PINNED_LIMIT: usize = 50;
 const APP_ID: &str = "app.oxigram.desktop";
+const DOCUMENT_FIXTURE: &[u8] = include_bytes!("../fixtures/document-demo.txt");
 const PICKER_STICKER: &[u8] = include_bytes!("../fixtures/sticker-sun.png");
 const PICKER_STICKER_PEACH: &[u8] = include_bytes!("../fixtures/sticker-peach.png");
 const PICKER_STICKER_SKY: &[u8] = include_bytes!("../fixtures/sticker-sky.png");
@@ -886,6 +887,48 @@ fn pinned_fixture_data() -> (DialogRow, Vec<MessageRow>, Pinned) {
         can_post: true,
     };
     (dialog, messages, pinned)
+}
+
+fn document_fixture_data() -> (DialogRow, Vec<MessageRow>) {
+    let peer = -73;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let mut message = fixture_message(
+        peer,
+        1,
+        "Segue o guia sintético para a próxima revisão.",
+        now,
+    );
+    message.sender_id = Some(-74);
+    message.sender_name = "Equipe".into();
+    message.kind = "document".into();
+    message.file_name = "guia-de-interface.txt".into();
+    message.file_size = DOCUMENT_FIXTURE.len() as i64;
+
+    let dialog = DialogRow {
+        id: peer,
+        kind: "group".into(),
+        title: "Projeto Aurora".into(),
+        last_text: message.text.clone(),
+        last_date: now,
+        last_outgoing: false,
+        last_id: message.id,
+        unread: 0,
+        details: Default::default(),
+        pinned: false,
+        archived: false,
+        photo_id: None,
+        read_outbox: 0,
+        unread_reactions: 0,
+        muted: false,
+        contact: false,
+        bot: false,
+        presence: None,
+        can_post: true,
+    };
+    (dialog, vec![message])
 }
 
 fn new_messages_fixture_data() -> (DialogRow, Vec<MessageRow>, VecDeque<(Duration, MessageRow)>) {
@@ -3158,6 +3201,7 @@ impl CacheChat {
         dev: bool,
         preferences: crate::layout::Preferences,
         pinned_fixture: bool,
+        document_fixture: bool,
         settings_fixture: bool,
         new_messages_fixture: bool,
         contacts_fixture: bool,
@@ -3167,6 +3211,7 @@ impl CacheChat {
         shared_media_fixture: bool,
     ) -> Self {
         let synthetic_fixture = pinned_fixture
+            || document_fixture
             || settings_fixture
             || new_messages_fixture
             || contacts_fixture
@@ -3334,7 +3379,14 @@ impl CacheChat {
             #[cfg(target_os = "linux")]
             playing: None,
         };
-        if synthetic_fixture {
+        if document_fixture {
+            let (dialog, history) = document_fixture_data();
+            app.peer = Some(dialog.id);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.filter();
+            app.more = false;
+        } else if synthetic_fixture {
             let (dialog, history, pinned) = pinned_fixture_data();
             app.peer = Some(dialog.id);
             app.dialogs = vec![dialog];

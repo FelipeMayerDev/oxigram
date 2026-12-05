@@ -36,7 +36,8 @@ const GIF: &[u8] = include_bytes!("../fixtures/motion.gif");
 fn main() -> eframe::Result {
     let fonts = fastframe_fonts::FontSetup::default().definitions();
     let rendering = fastframe_text::detect();
-    let live = std::env::args().any(|arg| arg == "--live");
+    let document_fixture = std::env::args().any(|arg| arg == "--fixture-document");
+    let live = !document_fixture && std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
     let settings_fixture = std::env::args().any(|arg| arg == "--fixture-settings");
@@ -48,6 +49,7 @@ fn main() -> eframe::Result {
     let shared_media_fixture = std::env::args().any(|arg| arg == "--fixture-info-media");
     let cached = live
         || pinned_fixture
+        || document_fixture
         || settings_fixture
         || new_messages_fixture
         || contacts_fixture
@@ -61,6 +63,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · contatos de demonstração"
     } else if live {
         "Oxigram · egui + FastFrame · Telegram"
+    } else if document_fixture {
+        "Oxigram · egui + FastFrame · documento de demonstração"
     } else if cached {
         "Oxigram · egui + FastFrame · histórico local"
     } else if cfg!(debug_assertions) {
@@ -112,6 +116,7 @@ fn main() -> eframe::Result {
                     dev,
                     preferences,
                     pinned_fixture,
+                    document_fixture,
                     settings_fixture,
                     new_messages_fixture,
                     contacts_fixture,

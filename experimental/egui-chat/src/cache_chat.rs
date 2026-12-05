@@ -4759,6 +4759,7 @@ pub struct CacheChat {
     autocomplete_fixture: bool,
     read_state_menu_fixture: bool,
     chat_context_actions_fixture: bool,
+    chat_confirmation_fixture: bool,
     chat_context_menu_preview_pending: bool,
     composer_focus_pending: bool,
     member_search: String,
@@ -5085,6 +5086,7 @@ impl CacheChat {
         login_password_fixture: bool,
         attachment_queue_fixture: bool,
         chat_context_actions_fixture: bool,
+        chat_confirmation_fixture: bool,
         history_scrollbar_fixture: bool,
         login_qr_fixture: bool,
         service_messages_fixture: bool,
@@ -5149,6 +5151,7 @@ impl CacheChat {
             || folder_unread_fixture
             || read_state_menu_fixture
             || chat_context_actions_fixture
+            || chat_confirmation_fixture
             || passcode_lock_fixture
             || download_progress_fixture
             || voice_recording_fixture
@@ -5174,6 +5177,7 @@ impl CacheChat {
             Some(viewer_filmstrip_cache_root())
         } else if read_state_menu_fixture
             || chat_context_actions_fixture
+            || chat_confirmation_fixture
             || passcode_lock_fixture
             || composer_counter_fixture
             || download_progress_fixture
@@ -5304,6 +5308,7 @@ impl CacheChat {
             autocomplete_fixture,
             read_state_menu_fixture,
             chat_context_actions_fixture,
+            chat_confirmation_fixture,
             chat_context_menu_preview_pending: chat_context_actions_fixture,
             composer_focus_pending: autocomplete_fixture || composer_counter_fixture,
             member_search: String::new(),
@@ -5431,7 +5436,12 @@ impl CacheChat {
             media_viewer_transform: MediaViewerTransform::default(),
             profile_photo_viewer: None,
             confirm_delete: None,
-            confirm_chat_action: None,
+            confirm_chat_action: chat_confirmation_fixture.then(|| ChatActionConfirmation {
+                peer: -901,
+                title: "Grupo sintético".into(),
+                kind: "group".into(),
+                action: ChatListAction::ClearHistory,
+            }),
             confirm_chat_action_pending: false,
             forward: None,
             forward_query: String::new(),
@@ -5663,7 +5673,7 @@ impl CacheChat {
             app.dialogs = vec![unread, read];
             app.filter();
             app.more = false;
-        } else if chat_context_actions_fixture {
+        } else if chat_context_actions_fixture || chat_confirmation_fixture {
             let contact = folder_fixture_dialog(
                 901,
                 "user",
@@ -10940,53 +10950,42 @@ impl CacheChat {
                 ),
             },
         };
-        let theme = crate::dev_style::current(ctx);
-        let frame = egui::Frame::popup(&ctx.global_style())
-            .fill(theme.colors.window_bg)
-            .inner_margin(egui::Margin::same(18))
-            .corner_radius(8)
-            .stroke(egui::Stroke::new(1.0, theme.colors.border));
-        let modal = egui::Modal::new(egui::Id::unique("confirm_chat_context_action"))
-            .frame(frame)
-            .backdrop_color(Color32::from_black_alpha(160))
-            .show(ctx, |ui| {
-                ui.set_width(370.0);
-                ui.heading(heading);
-                ui.add_space(8.0);
-                ui.label(description);
-                if self.chat_context_actions_fixture {
-                    ui.add_space(8.0);
-                    ui.weak("Prévia sintética: nenhuma solicitação destrutiva será enviada.");
+        let fixture = self.chat_context_actions_fixture || self.chat_confirmation_fixture;
+        let response = crate::confirmation_dialog::show(
+            ctx,
+            "confirm_chat_context_action",
+            crate::confirmation_dialog::ConfirmationDialog {
+                title: heading,
+                description: &description,
+                warning: None,
+                note: fixture.then_some(
+                    "Prévia sintética: nenhuma conversa real será alterada.",
+                ),
+                checkbox: None,
+                cancel_label: "Cancelar",
+                confirm_label,
+                confirm_enabled: self.live && self.connected && !fixture,
+                destructive: true,
+            },
+        );
+        match response {
+            crate::confirmation_dialog::Response::Open => {}
+            crate::confirmation_dialog::Response::Confirmed => {
+                let request = match confirmation.action {
+                    ChatListAction::ClearHistory => Request::ClearHistory(peer),
+                    ChatListAction::DeleteChat => Request::DeleteChat(peer),
+                };
+                if self.request.send(request).is_err() {
+                    self.notify("Não foi possível iniciar esta ação.");
                 }
-                ui.add_space(18.0);
-                ui.horizontal(|ui| {
-                    if ui.button("Cancelar").clicked() {
-                        self.confirm_chat_action = None;
-                        self.confirm_chat_action_pending = false;
-                    }
-                    let confirm = egui::Button::new(
-                        egui::RichText::new(confirm_label).color(Color32::WHITE),
-                    )
-                    .fill(theme.colors.danger)
-                    .corner_radius(16);
-                    let enabled =
-                        self.live && self.connected && !self.chat_context_actions_fixture;
-                    if ui.add_enabled(enabled, confirm).clicked() {
-                        let request = match confirmation.action {
-                            ChatListAction::ClearHistory => Request::ClearHistory(peer),
-                            ChatListAction::DeleteChat => Request::DeleteChat(peer),
-                        };
-                        if self.request.send(request).is_err() {
-                            self.notify("Não foi possível iniciar esta ação.");
-                        }
-                        self.confirm_chat_action = None;
-                        self.confirm_chat_action_pending = false;
-                    }
-                });
-            });
-        if modal.should_close() {
-            self.confirm_chat_action = None;
-            self.confirm_chat_action_pending = false;
+                self.confirm_chat_action = None;
+                self.confirm_chat_action_pending = false;
+            }
+            crate::confirmation_dialog::Response::Cancelled
+            | crate::confirmation_dialog::Response::Dismissed => {
+                self.confirm_chat_action = None;
+                self.confirm_chat_action_pending = false;
+            }
         }
     }
 

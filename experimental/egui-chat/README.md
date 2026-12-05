@@ -110,6 +110,16 @@ Para conferir os rótulos de status de leitura no menu de contexto das conversas
 cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-read-state-menu
 ```
 
+Para conferir a caixa reutilizável de confirmação de limpeza do histórico sem abrir um perfil ou conectar ao Telegram, rode a fixture sintética em diretórios isolados. O botão de confirmação fica desativado e nenhuma conversa real pode ser alterada:
+
+```sh
+confirmation_sandbox=$(mktemp -d)
+mkdir -p "$confirmation_sandbox/home" "$confirmation_sandbox/data"
+OXIGRAM_HOME="$confirmation_sandbox/home" XDG_DATA_HOME="$confirmation_sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-chat-confirmation
+```
+
+![Prévia sintética da confirmação de limpeza do histórico](screenshots/chat-confirmation-dialog.png)
+
 Para conferir o menu de silenciamento de uma conversa sem abrir um perfil ou usar dados do Telegram, use diretórios locais temporários. O menu da conversa sintética abre automaticamente; passe o cursor sobre **Silenciar por** para mostrar as durações. As opções ficam desativadas porque esta fixture não se conecta ao Telegram.
 
 ```sh

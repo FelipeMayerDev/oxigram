@@ -5,6 +5,58 @@ pub const MIN_HISTORY_WIDTH: f32 = 380.0;
 pub const MIN_INFO_WIDTH: f32 = 292.0;
 pub const PREFERENCES_KEY: &str = "telegram-layout-preferences";
 
+/// Eframe restores the saved window position on Linux, but cannot clamp it to a monitor.
+/// Move an off-screen X11 window onto its current monitor before the first frame is shown.
+#[cfg(target_os = "linux")]
+pub fn restore_visible_window(ctx: &eframe::egui::Context, frame: &eframe::Frame) {
+    let Some(window) = frame.winit_window() else {
+        return;
+    };
+    let Some(monitor) = window.current_monitor() else {
+        return;
+    };
+    let Ok(position) = window.outer_position() else {
+        // Wayland does not expose window positions; let the compositor place it.
+        return;
+    };
+
+    let window_size = window.outer_size();
+    let monitor_position = monitor.position();
+    let monitor_size = monitor.size();
+    if monitor_size.width == 0 || monitor_size.height == 0 {
+        return;
+    }
+
+    let left = i64::from(position.x);
+    let top = i64::from(position.y);
+    let right = left + i64::from(window_size.width);
+    let bottom = top + i64::from(window_size.height);
+    let monitor_left = i64::from(monitor_position.x);
+    let monitor_top = i64::from(monitor_position.y);
+    let monitor_right = monitor_left + i64::from(monitor_size.width);
+    let monitor_bottom = monitor_top + i64::from(monitor_size.height);
+    let visible_width = (right.min(monitor_right) - left.max(monitor_left)).max(0);
+    let visible_height = (bottom.min(monitor_bottom) - top.max(monitor_top)).max(0);
+    let minimum_visible_width = i64::from(window_size.width.min(96));
+    let minimum_visible_height = i64::from(window_size.height.min(48));
+    if visible_width >= minimum_visible_width && visible_height >= minimum_visible_height {
+        return;
+    }
+
+    let centered_x = monitor_left
+        + (i64::from(monitor_size.width) - i64::from(window_size.width)).max(0) / 2;
+    let centered_y = monitor_top
+        + (i64::from(monitor_size.height) - i64::from(window_size.height)).max(0) / 2;
+    let points_per_pixel = (window.scale_factor() as f32 * ctx.zoom_factor()).max(f32::EPSILON);
+    ctx.send_viewport_cmd(eframe::egui::ViewportCommand::OuterPosition(eframe::egui::pos2(
+        centered_x as f32 / points_per_pixel,
+        centered_y as f32 / points_per_pixel,
+    )));
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn restore_visible_window(_ctx: &eframe::egui::Context, _frame: &eframe::Frame) {}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Columns {
     Small,

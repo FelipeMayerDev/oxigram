@@ -1808,6 +1808,7 @@ impl App {
                             last_outgoing: message.outgoing,
                             last_id: message.id,
                             unread: i32::from(!message.outgoing && !at_bottom),
+                            read_inbox: None,
                             pinned: false,
                             archived: false,
                             photo_id: peer.photo_id,
@@ -1850,9 +1851,10 @@ impl App {
                         self.refresh_outbox_ticks();
                     }
                 }
-                UiEvent::ReadInbox { peer_id, unread } => {
+                UiEvent::ReadInbox { peer_id, unread, max_id } => {
                     if let Some(dialog) = self.dialogs.iter_mut().find(|d| d.id == peer_id) {
                         dialog.unread = unread;
+                        dialog.read_inbox = Some(dialog.read_inbox.unwrap_or_default().max(max_id));
                     }
                 }
                 UiEvent::UnreadMark { peer_id, unread } => {

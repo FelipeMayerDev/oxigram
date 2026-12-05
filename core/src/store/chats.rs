@@ -20,6 +20,9 @@ pub struct DialogRow {
     /// ID of the last message, to tell whether an own one was read.
     pub last_id: i32,
     pub unread: i32,
+    /// Highest incoming message ID read in this chat. `None` when the cache
+    /// predates the inbox boundary or the backend did not provide it.
+    pub read_inbox: Option<i32>,
     pub details: DialogDetails,
     pub pinned: bool,
     /// Lives in the Archive folder rather than the main list.
@@ -296,6 +299,7 @@ pub const SCHEMA: &str = "
         last_date INTEGER NOT NULL,
         last_outgoing INTEGER NOT NULL,
         unread INTEGER NOT NULL,
+        read_inbox INTEGER,
         pinned INTEGER NOT NULL,
         archived INTEGER NOT NULL,
         photo_id TEXT,
@@ -338,7 +342,8 @@ pub fn save_dialogs(conn: &mut Connection, start: usize, rows: &[DialogRow]) -> 
     }
     {
         let mut stmt = tx.prepare(
-            "INSERT OR REPLACE INTO dialogs VALUES (?1, ?2, ?3, enc(?4), enc(?5), ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            "INSERT OR REPLACE INTO dialogs (position, peer_id, kind, title, last_text, last_date, last_outgoing, unread, read_inbox, pinned, archived, photo_id, read_outbox, unread_reactions, last_id, muted, contact, bot)
+             VALUES (?1, ?2, ?3, enc(?4), enc(?5), ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
         )?;
         for (offset, row) in rows.iter().enumerate() {
             // A dialog that moved between pages must not linger at its old position.
@@ -352,6 +357,7 @@ pub fn save_dialogs(conn: &mut Connection, start: usize, rows: &[DialogRow]) -> 
                 row.last_date,
                 row.last_outgoing,
                 row.unread,
+                row.read_inbox,
                 row.pinned,
                 row.archived,
                 row.photo_id,
@@ -449,7 +455,7 @@ pub fn set_read_outbox(conn: &Connection, peer_id: i64, max_id: i32) -> rusqlite
 
 pub fn load_dialogs(conn: &Connection) -> rusqlite::Result<Vec<DialogRow>> {
     let mut stmt = conn.prepare(
-        "SELECT peer_id, kind, dec(title), dec(last_text), last_date, last_outgoing, unread, pinned, archived, photo_id,
+        "SELECT peer_id, kind, dec(title), dec(last_text), last_date, last_outgoing, unread, read_inbox, pinned, archived, photo_id,
                 read_outbox, unread_reactions, last_id, muted, contact, bot
          FROM dialogs ORDER BY position",
     )?;
@@ -462,16 +468,17 @@ pub fn load_dialogs(conn: &Connection) -> rusqlite::Result<Vec<DialogRow>> {
             last_date: row.get(4)?,
             last_outgoing: row.get(5)?,
             unread: row.get(6)?,
+            read_inbox: row.get(7)?,
             details: DialogDetails::default(),
-            pinned: row.get(7)?,
-            archived: row.get(8)?,
-            photo_id: row.get(9)?,
-            read_outbox: row.get(10)?,
-            unread_reactions: row.get(11)?,
-            last_id: row.get(12)?,
-            muted: row.get(13)?,
-            contact: row.get(14)?,
-            bot: row.get(15)?,
+            pinned: row.get(8)?,
+            archived: row.get(9)?,
+            photo_id: row.get(10)?,
+            read_outbox: row.get(11)?,
+            unread_reactions: row.get(12)?,
+            last_id: row.get(13)?,
+            muted: row.get(14)?,
+            contact: row.get(15)?,
+            bot: row.get(16)?,
             presence: None,
             can_post: true,
         })
@@ -488,6 +495,15 @@ pub fn load_dialogs(conn: &Connection) -> rusqlite::Result<Vec<DialogRow>> {
 /// The number of unread messages after a read on any device.
 pub fn set_unread(conn: &Connection, peer_id: i64, unread: i32) -> rusqlite::Result<()> {
     conn.execute("UPDATE dialogs SET unread = ?2 WHERE peer_id = ?1", params![peer_id, unread])?;
+    Ok(())
+}
+
+/// Advances the highest incoming message ID known to be read in this chat.
+pub fn set_read_inbox(conn: &Connection, peer_id: i64, max_id: i32) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE dialogs SET read_inbox = MAX(COALESCE(read_inbox, 0), ?2) WHERE peer_id = ?1",
+        params![peer_id, max_id],
+    )?;
     Ok(())
 }
 
@@ -666,6 +682,7 @@ mod tests {
             last_outgoing: false,
             last_id: 0,
             unread: 3,
+            read_inbox: Some(0),
             details: Default::default(),
             pinned: false,
             archived: false,

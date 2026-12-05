@@ -14,7 +14,7 @@ use rusqlite::Connection;
 /// serializes writers anyway, and one connection keeps one page cache.
 pub type Db = Arc<Mutex<Connection>>;
 
-const SCHEMA_VERSION: i64 = 15;
+const SCHEMA_VERSION: i64 = 16;
 
 pub fn open(path: impl AsRef<Path>) -> rusqlite::Result<Db> {
     let path = path.as_ref();
@@ -189,6 +189,8 @@ fn migrate(conn: &mut Connection) -> rusqlite::Result<()> {
     }
     if version < 14 {
         tx.execute_batch(chats::SCHEMA)?;
+    } else if version < 16 {
+        tx.execute_batch("ALTER TABLE dialogs ADD COLUMN read_inbox INTEGER")?;
     }
     // PRAGMA arguments cannot be bound; the value is a constant, not user input.
     tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;

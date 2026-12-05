@@ -28,6 +28,12 @@ Para conferir a barra de mensagens fixadas sem abrir um perfil ou usar dados do 
 cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-pinned
 ```
 
+Para ver a busca global com resultados determinísticos de chats e mensagens, use a fixture sintética em memória. Ela não abre um perfil local nem usa uma conta:
+
+```sh
+cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-global-search
+```
+
 Para conferir o autocomplete do composer sem ler um perfil local, rode a fixture sintética em memória:
 
 ```sh
@@ -68,4 +74,4 @@ Com a janela aberta, salve as alterações em [theme.json](theme.json) para test
 
 Alterações na lógica Rust continuam exigindo recompilação.
 
-O shell alterna entre lista e conversa em janelas estreitas, duas colunas em janelas médias e Info opcional em janelas largas. Com espaço suficiente, o avatar do cabeçalho ou `Ctrl+]` abre/fecha Informações; em uma conversa conectada, `Ctrl+F` abre a busca. Os divisores redimensionáveis, o tamanho e a posição da janela e a preferência do painel Info são persistidos pelo eframe.
+O shell alterna entre lista e conversa em janelas estreitas, duas colunas em janelas médias e Info opcional em janelas largas. `Ctrl+F` e o campo de busca da lista abrem a busca global, com as abas Chats e Messages. A lupa do cabeçalho mantém a busca na conversa. Com espaço suficiente, o avatar do cabeçalho ou `Ctrl+]` abre/fecha Informações. Os divisores redimensionáveis, o tamanho e a posição da janela e a preferência do painel Info são persistidos pelo eframe.

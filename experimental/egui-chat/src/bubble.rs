@@ -762,7 +762,9 @@ impl Bubble {
             (None, None, colors.reply_in_bar)
         };
 
-        let has_media = (row.image_w > 0 && row.image_h > 0)
+        let is_sticker = row.kind == "sticker";
+        let has_media = is_sticker
+            || (row.image_w > 0 && row.image_h > 0)
             || (row.playable && matches!(row.kind.as_str(), "gif" | "video"));
         let special_media_card = SpecialMediaCard::measure(ui, row, inner, theme);
 
@@ -973,13 +975,22 @@ impl Bubble {
         let width = if let Some(card) = &poll_card {
             (card.width + pad_x * 2.0).min(limit).ceil()
         } else if standalone_media {
-            let ratio = if row.image_w > 0 && row.image_h > 0 {
-                row.image_w as f32 / row.image_h as f32
+            if is_sticker {
+                220.0_f32.min(limit).floor()
             } else {
-                16.0 / 9.0
-            };
-            let target_h = 340.0_f32;
-            (target_h * ratio).clamp(180.0, limit).floor()
+                let ratio = if row.image_w > 0 && row.image_h > 0 {
+                    row.image_w as f32 / row.image_h as f32
+                } else {
+                    16.0 / 9.0
+                };
+                let target_h = 340.0_f32;
+                (target_h * ratio).clamp(180.0, limit).floor()
+            }
+        } else if is_sticker {
+            (content_max_w + pad_x * 2.0)
+                .max((220.0 + pad_x * 2.0).min(limit))
+                .min(limit)
+                .ceil()
         } else if has_media || !preview.is_empty() {
             limit
         } else {
@@ -993,19 +1004,29 @@ impl Bubble {
         };
 
         let media = if has_media {
-            let ratio = if row.web.is_some() || row.image_w <= 0 {
-                9.0 / 16.0
+            if is_sticker {
+                (if standalone_media {
+                    width
+                } else {
+                    width - pad_x * 2.0
+                })
+                .min(220.0)
+                .max(80.0)
             } else {
-                row.image_h as f32 / row.image_w as f32
-            };
-            let media_w = if standalone_media {
-                width
-            } else if row.web.is_some() {
-                (width - pad_x * 2.0 - 12.0).max(80.0)
-            } else {
-                (width - pad_x * 2.0).max(80.0)
-            };
-            (media_w * ratio).clamp(80.0, 360.0).round()
+                let ratio = if row.web.is_some() || row.image_w <= 0 {
+                    9.0 / 16.0
+                } else {
+                    row.image_h as f32 / row.image_w as f32
+                };
+                let media_w = if standalone_media {
+                    width
+                } else if row.web.is_some() {
+                    (width - pad_x * 2.0 - 12.0).max(80.0)
+                } else {
+                    (width - pad_x * 2.0).max(80.0)
+                };
+                (media_w * ratio).clamp(80.0, 360.0).round()
+            }
         } else {
             0.0
         };
@@ -1394,9 +1415,13 @@ impl Bubble {
         let mut audio_speed_rect = None;
 
         if self.standalone_media {
-            p.rect_filled(rect, corners, colors.bubble_in);
             media_rect = Some(rect);
-            if let Some(tex) = image {
+            if row.kind == "sticker" {
+                paint_media_box(ui, rect, row, image, CornerRadius::ZERO, theme);
+            } else {
+                p.rect_filled(rect, corners, colors.bubble_in);
+            }
+            if row.kind != "sticker" && let Some(tex) = image {
                 let size = tex.size_vec2();
                 let scale = (rect.width() / size.x).max(rect.height() / size.y);
                 let visible = rect.size() / (size * scale);
@@ -1851,6 +1876,39 @@ fn paint_media_box(
     theme: Theme,
 ) {
     let p = ui.painter();
+    if row.kind == "sticker" {
+        let sticker_area = Rect::from_center_size(
+            area.center(),
+            vec2(area.width().min(220.0), area.height().min(220.0)),
+        );
+        if let Some(tex) = image {
+            let size = tex.size_vec2();
+            let fit = (sticker_area.width() / size.x).min(sticker_area.height() / size.y);
+            let image_size = size * fit;
+            egui::Image::new((tex.id(), image_size))
+                .paint_at(ui, Rect::from_center_size(sticker_area.center(), image_size));
+        } else {
+            p.rect_filled(sticker_area, corners, theme.colors.history_bg);
+            let animated = std::path::Path::new(&row.file_name)
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| {
+                    matches!(extension.to_ascii_lowercase().as_str(), "tgs" | "webm")
+                });
+            p.text(
+                sticker_area.center(),
+                Align2::CENTER_CENTER,
+                if animated {
+                    "Prévia animada indisponível"
+                } else {
+                    "Prévia do sticker indisponível"
+                },
+                appearance::themed_font(p.ctx(), appearance::STYLE_CAPTION),
+                theme.colors.muted,
+            );
+        }
+        return;
+    }
     p.rect_filled(area, corners, theme.colors.history_bg);
     if let Some(tex) = image {
         let size = tex.size_vec2();

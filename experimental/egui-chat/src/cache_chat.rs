@@ -1493,6 +1493,41 @@ fn fixture_message(peer: i64, id: i32, text: &str, date: i64) -> MessageRow {
     }
 }
 
+fn sticker_history_fixture_data() -> (DialogRow, Vec<MessageRow>) {
+    const PEER: i64 = -83;
+    const FIXTURE_NOW: i64 = 1_796_400_000;
+    let mut sticker = fixture_message(PEER, 1, "Sticker estático de demonstração.", FIXTURE_NOW);
+    sticker.kind = "sticker".into();
+    sticker.image_w = 128;
+    sticker.image_h = 128;
+    sticker.sender_name = "Marina".into();
+    sticker.sender_id = Some(-84);
+    sticker.outgoing = false;
+
+    let dialog = DialogRow {
+        id: PEER,
+        kind: "group".into(),
+        title: "Referências · stickers".into(),
+        last_text: sticker.text.clone(),
+        last_date: FIXTURE_NOW,
+        last_outgoing: false,
+        last_id: sticker.id,
+        unread: 0,
+        details: Default::default(),
+        pinned: false,
+        archived: false,
+        photo_id: None,
+        read_outbox: 0,
+        unread_reactions: 0,
+        muted: false,
+        contact: false,
+        bot: false,
+        presence: None,
+        can_post: true,
+    };
+    (dialog, vec![sticker])
+}
+
 fn shared_media_fixture_data() -> (DialogRow, Vec<MessageRow>) {
     let peer = -81;
     let now = std::time::SystemTime::now()
@@ -3849,6 +3884,7 @@ impl CacheChat {
         special_media_fixture: bool,
         mute_durations_fixture: bool,
         audio_fixture: bool,
+        sticker_history_fixture: bool,
         folder_unread_fixture: bool,
         read_state_menu_fixture: bool,
         passcode_lock_fixture: bool,
@@ -3876,13 +3912,17 @@ impl CacheChat {
             || special_media_fixture
             || mute_durations_fixture
             || audio_fixture
+            || sticker_history_fixture
             || folder_unread_fixture
             || read_state_menu_fixture
             || passcode_lock_fixture
             || download_progress_fixture;
+        let sticker_fixture_without_isolated_home = sticker_history_fixture
+            && std::env::var_os("OXIGRAM_HOME").is_none();
         let local_cache_root = if read_state_menu_fixture
             || passcode_lock_fixture
             || download_progress_fixture
+            || sticker_fixture_without_isolated_home
         {
             None
         } else {
@@ -3900,6 +3940,21 @@ impl CacheChat {
                     .map(|error| format!("Não foi possível preparar o áudio sintético: {error}"))
             } else {
                 Some("Não foi possível localizar o cache sintético do áudio.".to_owned())
+            }
+        } else {
+            None
+        };
+        let sticker_history_fixture_error = if sticker_history_fixture {
+            if sticker_fixture_without_isolated_home {
+                Some("Defina OXIGRAM_HOME isolado para preparar o sticker sintético.".to_owned())
+            } else if let Some(root) = &local_cache_root {
+                let files = root.join("files");
+                std::fs::create_dir_all(&files)
+                    .and_then(|()| std::fs::write(files.join("-83_1.png"), PICKER_STICKER))
+                    .err()
+                    .map(|error| format!("Não foi possível preparar o sticker sintético: {error}"))
+            } else {
+                Some("Não foi possível localizar o cache sintético do sticker.".to_owned())
             }
         } else {
             None
@@ -3985,7 +4040,7 @@ impl CacheChat {
             avatars: HashMap::new(),
             avatar_order: VecDeque::new(),
             pending_avatars: Default::default(),
-            error: audio_fixture_error,
+            error: audio_fixture_error.or(sticker_history_fixture_error),
             locked: passcode_lock_fixture,
             passcode_enabled: passcode_lock_fixture,
             unlock_available: passcode_lock_fixture,
@@ -4113,6 +4168,21 @@ impl CacheChat {
             app.history_latest_id = app.history.last().map(|row| row.id);
             app.filter();
             app.more = false;
+        } else if sticker_history_fixture {
+            let (dialog, history) = sticker_history_fixture_data();
+            let peer = dialog.id;
+            app.peer = Some(peer);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            app.filter();
+            app.more = false;
+            let preview = app
+                .local_cache_root
+                .as_deref()
+                .and_then(|root| thumbnail(root, (peer, 1), true));
+            app.pictures.finish(ctx, (peer, 1), preview);
         } else if read_state_menu_fixture {
             let mut unread = pinned_fixture_data().0;
             unread.id = -81;
@@ -6842,6 +6912,22 @@ impl CacheChat {
                 } else if response.hovered() {
                     ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
                 }
+            } else if row.kind == "sticker" {
+                let animated = Path::new(&row.file_name)
+                    .extension()
+                    .and_then(|extension| extension.to_str())
+                    .is_some_and(|extension| {
+                        matches!(extension.to_ascii_lowercase().as_str(), "tgs" | "webm")
+                    });
+                ui.add_space(96.0);
+                ui.vertical_centered(|ui| {
+                    ui.label(if animated {
+                        "Prévia animada indisponível"
+                    } else {
+                        "Prévia do sticker indisponível"
+                    })
+                });
+                ui.add_space(96.0);
             } else {
                 ui.add_space(96.0);
                 ui.vertical_centered(|ui| ui.label("Carregando mídia do histórico local…"));

@@ -39,6 +39,7 @@ fn main() -> eframe::Result {
     let document_fixture = std::env::args().any(|arg| arg == "--fixture-document");
     let poll_fixture = std::env::args().any(|arg| arg == "--fixture-poll");
     let audio_fixture = std::env::args().any(|arg| arg == "--fixture-audio-playback");
+    let sticker_history_fixture = std::env::args().any(|arg| arg == "--fixture-sticker-history");
     let read_state_menu_fixture = std::env::args().any(|arg| arg == "--fixture-read-state-menu");
     let passcode_lock_fixture = std::env::args().any(|arg| arg == "--fixture-passcode-lock");
     let download_progress_fixture = std::env::args()
@@ -46,6 +47,7 @@ fn main() -> eframe::Result {
     let live = !document_fixture
         && !poll_fixture
         && !audio_fixture
+        && !sticker_history_fixture
         && !read_state_menu_fixture
         && !passcode_lock_fixture
         && !download_progress_fixture
@@ -80,6 +82,7 @@ fn main() -> eframe::Result {
         || special_media_fixture
         || mute_durations_fixture
         || audio_fixture
+        || sticker_history_fixture
         || read_state_menu_fixture
         || passcode_lock_fixture
         || download_progress_fixture
@@ -87,6 +90,8 @@ fn main() -> eframe::Result {
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
     let title = if read_state_menu_fixture {
         "Oxigram · egui · status de leitura de demonstração"
+    } else if sticker_history_fixture {
+        "Oxigram · egui · stickers de demonstração"
     } else if special_media_fixture {
         "Oxigram · egui · mídia especial de demonstração"
     } else if contacts_fixture {
@@ -108,6 +113,8 @@ fn main() -> eframe::Result {
     };
     let app_id = if read_state_menu_fixture {
         "app.oxigram.egui.read-state-menu-preview"
+    } else if sticker_history_fixture {
+        "app.oxigram.egui.sticker-history-preview"
     } else if special_media_fixture {
         "app.oxigram.egui.special-media-preview"
     } else if contacts_fixture {
@@ -169,6 +176,7 @@ fn main() -> eframe::Result {
                     special_media_fixture,
                     mute_durations_fixture,
                     audio_fixture,
+                    sticker_history_fixture,
                     folder_unread_fixture,
                     read_state_menu_fixture,
                     passcode_lock_fixture,

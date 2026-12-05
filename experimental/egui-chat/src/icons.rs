@@ -79,6 +79,12 @@ fn svg_source(icon: Icon) -> Option<&'static str> {
         Icon::InfoSidebar => include_str!(
             "../assets/telegram-desktop-icons/Telegram/Resources/icons/chat/menu_sidebar1.svg"
         ),
+        Icon::Edit => include_str!(
+            "../assets/telegram-desktop-icons/Telegram/Resources/icons/profile/edit_info.svg"
+        ),
+        Icon::Link => include_str!(
+            "../assets/telegram-desktop-icons/Telegram/Resources/icons/menu/rich/link.svg"
+        ),
         Icon::Attach => include_str!(
             "../assets/telegram-desktop-icons/Telegram/Resources/icons/menu/rich/media_add.svg"
         ),

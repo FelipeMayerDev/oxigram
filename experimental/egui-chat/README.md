@@ -34,6 +34,12 @@ Para conferir a barra de mensagens fixadas sem abrir um perfil ou usar dados do 
 cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-pinned
 ```
 
+Para conferir os rótulos de status de leitura no menu de contexto das conversas sem abrir um perfil ou usar dados do Telegram, rode a fixture sintética. Ela mostra uma conversa lida e outra com mensagens não lidas; clique com o botão direito em cada linha para ver a ação correspondente:
+
+```sh
+cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-read-state-menu
+```
+
 Para conferir o menu de silenciamento de uma conversa sem abrir um perfil ou usar dados do Telegram, use diretórios locais temporários. O menu da conversa sintética abre automaticamente; passe o cursor sobre **Silenciar por** para mostrar as durações. As opções ficam desativadas porque esta fixture não se conecta ao Telegram.
 
 ```sh

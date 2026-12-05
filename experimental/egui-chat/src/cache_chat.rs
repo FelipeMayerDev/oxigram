@@ -642,6 +642,7 @@ enum Request {
         text: String,
     },
     Read(i64),
+    Unread(i64),
     Search {
         peer: i64,
         query: String,
@@ -1554,6 +1555,7 @@ fn worker(ctx: egui::Context, live: bool) -> (mpsc::Sender<Request>, mpsc::Recei
                 | Request::Send { .. }
                 | Request::Edit { .. }
                 | Request::Read(_)
+                | Request::Unread(_)
                 | Request::Search { .. }
                 | Request::GlobalSearch { .. }
                 | Request::Pinned(_)
@@ -2092,11 +2094,20 @@ fn online_worker(
                     });
                 });
             }
-            Request::Read(peer) => sink.publish(Update::Action(
-                runtime
-                    .block_on(online::mark_read(&telegram, peer))
-                    .map_err(live_error),
-            )),
+            Request::Read(peer) => {
+                let result = runtime.block_on(async {
+                    online::mark_read(&telegram, peer).await?;
+                    online::cached_dialogs(&telegram).await
+                });
+                sink.publish(Update::Dialogs(result.map_err(live_error)));
+            }
+            Request::Unread(peer) => {
+                let result = runtime.block_on(async {
+                    actions::mark_unread(&telegram, peer, true).await?;
+                    online::cached_dialogs(&telegram).await
+                });
+                sink.publish(Update::Dialogs(result.map_err(live_error)));
+            }
             Request::Archive { peer, archived } => {
                 let result = runtime.block_on(async {
                     actions::archive(&telegram, peer, archived).await?;
@@ -3381,6 +3392,7 @@ pub struct CacheChat {
     autocomplete_index: usize,
     autocomplete_dismissed: Option<String>,
     autocomplete_fixture: bool,
+    read_state_menu_fixture: bool,
     composer_focus_pending: bool,
     member_search: String,
     revision: u64,
@@ -3540,6 +3552,7 @@ impl CacheChat {
         mute_durations_fixture: bool,
         audio_fixture: bool,
         folder_unread_fixture: bool,
+        read_state_menu_fixture: bool,
     ) -> Self {
         let interface_scale_preference = preferences
             .interface_scale
@@ -3562,8 +3575,13 @@ impl CacheChat {
             || special_media_fixture
             || mute_durations_fixture
             || audio_fixture
-            || folder_unread_fixture;
-        let local_cache_root = Profile::locate().ok().map(|profile| profile.media);
+            || folder_unread_fixture
+            || read_state_menu_fixture;
+        let local_cache_root = if read_state_menu_fixture {
+            None
+        } else {
+            Profile::locate().ok().map(|profile| profile.media)
+        };
         let audio_fixture_error = if audio_fixture {
             if std::env::var_os("OXIGRAM_HOME").is_none() {
                 Some("Defina OXIGRAM_HOME isolado para preparar o áudio sintético.".to_owned())
@@ -3627,6 +3645,7 @@ impl CacheChat {
             autocomplete_index: 0,
             autocomplete_dismissed: None,
             autocomplete_fixture,
+            read_state_menu_fixture,
             composer_focus_pending: autocomplete_fixture,
             member_search: String::new(),
             revision: 0,
@@ -3764,6 +3783,20 @@ impl CacheChat {
             app.history = history;
             app.history_established = true;
             app.history_latest_id = app.history.last().map(|row| row.id);
+            app.filter();
+            app.more = false;
+        } else if read_state_menu_fixture {
+            let mut unread = pinned_fixture_data().0;
+            unread.id = -81;
+            unread.title = "Conversa não lida".into();
+            unread.last_text = "Esta conversa tem mensagens não lidas".into();
+            unread.unread = 3;
+            let mut read = unread.clone();
+            read.id = -82;
+            read.title = "Conversa lida".into();
+            read.last_text = "Esta conversa já foi lida".into();
+            read.unread = 0;
+            app.dialogs = vec![unread, read];
             app.filter();
             app.more = false;
         } else if synthetic_fixture {
@@ -7987,9 +8020,27 @@ impl CacheChat {
                         let popup_id = egui::Popup::default_response_id(&response);
                         egui::Popup::open_id(ui.ctx(), popup_id);
                     }
-                    if self.connected || self.mute_durations_fixture {
+                    if self.connected
+                        || self.mute_durations_fixture
+                        || self.read_state_menu_fixture
+                    {
                         let connected = self.connected;
                         crate::widgets::menu(ui, &response, |items| {
+                            if connected || self.read_state_menu_fixture {
+                                let (icon, label) = if row.unread > 0 {
+                                    (Icon::Read, "Marcar como lida")
+                                } else {
+                                    (Icon::Unread, "Marcar como não lida")
+                                };
+                                if items.item(icon, label) && connected {
+                                    let request = if row.unread > 0 {
+                                        Request::Read(row.id)
+                                    } else {
+                                        Request::Unread(row.id)
+                                    };
+                                    let _ = self.request.send(request);
+                                }
+                            }
                             if connected {
                                 let archive_label = if row.archived {
                                     "Desarquivar"

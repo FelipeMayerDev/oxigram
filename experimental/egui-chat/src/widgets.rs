@@ -17,7 +17,7 @@ pub fn menu<F: FnOnce(&mut Menu)>(ui: &mut Ui, response: &egui::Response, add: F
         .inner_margin(egui::Margin::same(5))
         .corner_radius(style.corner_radius)
         .stroke(Stroke::new(1.0, style.border));
-    egui::Popup::menu(response)
+    egui::Popup::context_menu(response)
         .width(style.width)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .frame(frame)

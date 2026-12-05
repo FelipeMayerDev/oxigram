@@ -38,7 +38,11 @@ fn main() -> eframe::Result {
     let rendering = fastframe_text::detect();
     let document_fixture = std::env::args().any(|arg| arg == "--fixture-document");
     let audio_fixture = std::env::args().any(|arg| arg == "--fixture-audio-playback");
-    let live = !document_fixture && !audio_fixture && std::env::args().any(|arg| arg == "--live");
+    let read_state_menu_fixture = std::env::args().any(|arg| arg == "--fixture-read-state-menu");
+    let live = !document_fixture
+        && !audio_fixture
+        && !read_state_menu_fixture
+        && std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
     let settings_fixture = std::env::args().any(|arg| arg == "--fixture-settings");
@@ -68,9 +72,12 @@ fn main() -> eframe::Result {
         || special_media_fixture
         || mute_durations_fixture
         || audio_fixture
+        || read_state_menu_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
-    let title = if special_media_fixture {
+    let title = if read_state_menu_fixture {
+        "Oxigram · egui · status de leitura de demonstração"
+    } else if special_media_fixture {
         "Oxigram · egui · mídia especial de demonstração"
     } else if contacts_fixture {
         "Oxigram · egui · contatos de demonstração"
@@ -87,7 +94,9 @@ fn main() -> eframe::Result {
     } else {
         "Oxigram · egui + FastFrame · release"
     };
-    let app_id = if special_media_fixture {
+    let app_id = if read_state_menu_fixture {
+        "app.oxigram.egui.read-state-menu-preview"
+    } else if special_media_fixture {
         "app.oxigram.egui.special-media-preview"
     } else if contacts_fixture {
         "app.oxigram.egui.contacts-preview"
@@ -146,6 +155,7 @@ fn main() -> eframe::Result {
                     mute_durations_fixture,
                     audio_fixture,
                     folder_unread_fixture,
+                    read_state_menu_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

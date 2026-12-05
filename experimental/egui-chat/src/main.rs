@@ -44,6 +44,7 @@ fn main() -> eframe::Result {
     let audio_fixture = std::env::args().any(|arg| arg == "--fixture-audio-playback");
     let sticker_history_fixture = std::env::args().any(|arg| arg == "--fixture-sticker-history");
     let voice_recording_fixture = std::env::args().any(|arg| arg == "--fixture-voice-recording");
+    let viewer_filmstrip_fixture = std::env::args().any(|arg| arg == "--fixture-viewer-filmstrip");
     let read_state_menu_fixture = std::env::args().any(|arg| arg == "--fixture-read-state-menu");
     let passcode_lock_fixture = std::env::args().any(|arg| arg == "--fixture-passcode-lock");
     let reply_preview_fixture = std::env::args().any(|arg| arg == "--fixture-reply-preview");
@@ -64,6 +65,7 @@ fn main() -> eframe::Result {
         && !download_progress_fixture
         && !proxy_settings_fixture
         && !notifications_fixture
+        && !viewer_filmstrip_fixture
         && std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
@@ -104,9 +106,12 @@ fn main() -> eframe::Result {
         || notifications_fixture
         || typing_preview_fixture
         || reply_preview_fixture
+        || viewer_filmstrip_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
-    let title = if reply_preview_fixture {
+    let title = if viewer_filmstrip_fixture {
+        "Oxigram · egui · visualizador de mídia de demonstração"
+    } else if reply_preview_fixture {
         "Oxigram · egui · resposta de demonstração"
     } else if voice_recording_fixture {
         "Oxigram · egui · demonstração de gravação de voz"
@@ -234,6 +239,7 @@ fn main() -> eframe::Result {
                     notifications_fixture,
                     typing_preview_fixture,
                     reply_preview_fixture,
+                    viewer_filmstrip_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

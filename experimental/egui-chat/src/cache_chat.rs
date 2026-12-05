@@ -416,6 +416,78 @@ fn pinned_fixture_data() -> (DialogRow, Vec<MessageRow>, Pinned) {
     (dialog, messages, pinned)
 }
 
+fn new_messages_fixture_data() -> (DialogRow, Vec<MessageRow>, VecDeque<(Duration, MessageRow)>) {
+    const PEER: i64 = -73;
+    const FIXTURE_NOW: i64 = 1_796_400_000;
+    const HISTORY_LINES: &[&str] = &[
+        "A pauta da revisão está na pasta compartilhada.",
+        "Separei as referências por tema para facilitar a leitura.",
+        "A versão compacta já está pronta para conferência.",
+        "Também deixei uma captura sintética para a equipe.",
+        "O histórico mantém a posição enquanto carrega mensagens antigas.",
+        "A navegação ficou mais clara nesta janela.",
+        "Os espaçamentos combinam com o restante da interface.",
+        "Vou atualizar a lista depois da próxima revisão.",
+        "A tela está usando dados fictícios para esta demonstração.",
+        "O botão de composição continua no rodapé da conversa.",
+    ];
+    const ARRIVALS: &[&str] = &[
+        "Encontrei mais uma referência para a revisão.",
+        "Enviei a captura sintética para esta conversa.",
+        "As dimensões já estão anotadas no documento de exemplo.",
+    ];
+
+    let history = (1..=60)
+        .map(|id| {
+            let mut message = fixture_message(
+                PEER,
+                id,
+                HISTORY_LINES[(id as usize - 1) % HISTORY_LINES.len()],
+                FIXTURE_NOW - i64::from(60 - id) * 180,
+            );
+            if !message.outgoing {
+                message.sender_id = Some(-74);
+                message.sender_name = "Participante".into();
+            }
+            message
+        })
+        .collect::<Vec<_>>();
+    let arrivals = ARRIVALS
+        .iter()
+        .enumerate()
+        .map(|(index, text)| {
+            let id = 61 + index as i32;
+            let mut message = fixture_message(PEER, id, text, FIXTURE_NOW + index as i64 * 30);
+            message.outgoing = false;
+            message.sender_id = Some(-74);
+            message.sender_name = "Participante".into();
+            (Duration::from_secs(index as u64 + 1), message)
+        })
+        .collect();
+    let dialog = DialogRow {
+        id: PEER,
+        kind: "group".into(),
+        title: "Projeto Aurora · demonstração".into(),
+        last_text: history.last().map_or_else(String::new, |row| row.text.clone()),
+        last_date: FIXTURE_NOW,
+        last_outgoing: history.last().is_some_and(|row| row.outgoing),
+        last_id: 60,
+        unread: 8,
+        details: Default::default(),
+        pinned: false,
+        archived: false,
+        photo_id: None,
+        read_outbox: 60,
+        unread_reactions: 0,
+        muted: false,
+        contact: false,
+        bot: false,
+        presence: None,
+        can_post: true,
+    };
+    (dialog, history, arrivals)
+}
+
 fn fixture_message(peer: i64, id: i32, text: &str, date: i64) -> MessageRow {
     let outgoing = id % 3 == 0;
     MessageRow {
@@ -1568,10 +1640,17 @@ pub struct CacheChat {
     pinned: Pinned,
     revealed_spoilers: HashSet<MediaKey>,
     at_bottom: bool,
+    force_latest: bool,
+    history_established: bool,
+    history_latest_id: Option<i32>,
+    new_message_count: usize,
+    new_message_ids: HashSet<i32>,
     pending: bool,
     more: bool,
     prepend: usize,
     previous_top: f32,
+    fixture_arrivals: VecDeque<(Duration, MessageRow)>,
+    fixture_started: Option<Instant>,
     pictures: Pictures,
     avatars: HashMap<(i64, i64), Option<TextureHandle>>,
     avatar_order: VecDeque<(i64, i64)>,
@@ -1635,15 +1714,17 @@ impl CacheChat {
         dev: bool,
         info_open: bool,
         pinned_fixture: bool,
+        new_messages_fixture: bool,
     ) -> Self {
-        let (request, updates) = if pinned_fixture {
+        let synthetic_fixture = pinned_fixture || new_messages_fixture;
+        let (request, updates) = if synthetic_fixture {
             let (request, _incoming) = mpsc::channel();
             let (_outgoing, updates) = mpsc::channel();
             (request, updates)
         } else {
             worker(ctx.clone(), live)
         };
-        if !pinned_fixture {
+        if !synthetic_fixture {
             let _ = request.send(Request::Dialogs);
         }
         let mut app = Self {
@@ -1680,10 +1761,17 @@ impl CacheChat {
             pinned: Pinned::default(),
             revealed_spoilers: HashSet::new(),
             at_bottom: true,
+            force_latest: !new_messages_fixture,
+            history_established: false,
+            history_latest_id: None,
+            new_message_count: 0,
+            new_message_ids: HashSet::new(),
             pending: false,
             more: false,
             prepend: 0,
             previous_top: 0.0,
+            fixture_arrivals: VecDeque::new(),
+            fixture_started: None,
             pictures: Pictures::new(),
             avatars: HashMap::new(),
             avatar_order: VecDeque::new(),
@@ -1745,6 +1833,19 @@ impl CacheChat {
             app.dialogs = vec![dialog];
             app.history = history;
             app.pinned = pinned;
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            app.filter();
+            app.more = false;
+        } else if new_messages_fixture {
+            let (dialog, history, arrivals) = new_messages_fixture_data();
+            app.peer = Some(dialog.id);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            app.fixture_arrivals = arrivals;
+            app.at_bottom = false;
             app.filter();
             app.more = false;
         }
@@ -1833,6 +1934,11 @@ impl CacheChat {
         self.previous_top = 0.0;
         self.prepend = 0;
         self.at_bottom = true;
+        self.force_latest = true;
+        self.history_established = false;
+        self.history_latest_id = None;
+        self.new_message_count = 0;
+        self.new_message_ids.clear();
         self.error = None;
         self.page(None);
         self.load_pinned(peer);
@@ -1864,6 +1970,11 @@ impl CacheChat {
         self.offsets.truncate(1);
         self.previous_top = 0.0;
         self.at_bottom = false;
+        self.force_latest = false;
+        self.history_established = false;
+        self.history_latest_id = None;
+        self.new_message_count = 0;
+        self.new_message_ids.clear();
         self.prepend = 0;
         self.pending_jump = Some(key);
         self.scroll_to_message = None;
@@ -2042,6 +2153,7 @@ impl CacheChat {
                     self.pending = false;
                     match rows {
                         Ok(mut rows) => {
+                            let establish_history = !self.history_established;
                             if let Some(peer) = self.peer.filter(|_| rows.iter().any(image_message))
                             {
                                 self.load_photo_reactions(peer);
@@ -2060,6 +2172,12 @@ impl CacheChat {
                                 for row in rows {
                                     self.upsert(row);
                                 }
+                            }
+                            if establish_history {
+                                self.history_established = true;
+                                self.history_latest_id = self.history.last().map(|row| row.id);
+                                self.new_message_count = 0;
+                                self.new_message_ids.clear();
                             }
                             self.finish_pending_jump(ctx);
                         }
@@ -2147,7 +2265,7 @@ impl CacheChat {
                                 if let Some(row) = row {
                                     self.upsert(row);
                                 }
-                                self.at_bottom = true;
+                                self.force_latest = true;
                             }
                         }
                         Err(error) => self.error = Some(error),
@@ -2251,16 +2369,33 @@ impl CacheChat {
     fn event(&mut self, event: UiEvent) {
         match event {
             UiEvent::Message { message, .. } => {
+                let peer_id = message.peer_id;
+                let message_id = message.id;
+                let is_new_incoming = self.peer == Some(peer_id)
+                    && !message.outgoing
+                    && !self.at_bottom
+                    && self.history_established
+                    && self
+                        .history_latest_id
+                        .is_none_or(|latest_id| message_id > latest_id)
+                    && !self.new_message_ids.contains(&message_id);
+                if is_new_incoming {
+                    self.new_message_ids.insert(message_id);
+                    self.new_message_count = self.new_message_ids.len();
+                }
+                if self.peer == Some(peer_id) && self.at_bottom {
+                    self.force_latest = true;
+                }
                 if let Some(dialog) = self
                     .dialogs
                     .iter_mut()
-                    .find(|row| row.id == message.peer_id)
+                    .find(|row| row.id == peer_id)
                 {
                     dialog.last_text =
                         chats::mask_spoilers(&message.text, &message.entities).into_owned();
                     dialog.last_date = message.date;
                     dialog.last_id = message.id;
-                    if self.peer != Some(message.peer_id) && !message.outgoing {
+                    if self.peer != Some(peer_id) && !message.outgoing {
                         dialog.unread = dialog.unread.saturating_add(1);
                     }
                 }
@@ -2307,6 +2442,43 @@ impl CacheChat {
 
     fn notify(&mut self, message: impl Into<String>) {
         self.notice = Some((message.into(), Instant::now() + TOAST_FOR));
+    }
+
+    fn start_fixture_arrivals(&mut self, ctx: &egui::Context) {
+        if self.fixture_started.is_none()
+            && let Some((first_arrival, _)) = self.fixture_arrivals.front()
+        {
+            self.fixture_started = Some(Instant::now());
+            ctx.request_repaint_after(*first_arrival);
+        }
+    }
+
+    fn advance_fixture_arrivals(&mut self, ctx: &egui::Context) {
+        let Some(started) = self.fixture_started else {
+            return;
+        };
+        let elapsed = started.elapsed();
+        while self
+            .fixture_arrivals
+            .front()
+            .is_some_and(|(arrival, _)| *arrival <= elapsed)
+        {
+            let Some((_, message)) = self.fixture_arrivals.pop_front() else {
+                break;
+            };
+            self.event(UiEvent::Message {
+                message,
+                peer: online::PeerSummary {
+                    kind: "group".into(),
+                    title: "Projeto Aurora · demonstração".into(),
+                    photo_id: None,
+                    verified: false,
+                },
+            });
+        }
+        if let Some((next_arrival, _)) = self.fixture_arrivals.front() {
+            ctx.request_repaint_after(next_arrival.saturating_sub(elapsed));
+        }
     }
 
     fn can_stash_message(&self) -> bool {
@@ -4233,6 +4405,80 @@ impl CacheChat {
         self.conversation(ui, show_back, can_open_info);
     }
 
+    fn jump_to_latest_control(&mut self, ctx: &egui::Context, history_rect: Rect) {
+        if self.at_bottom || self.history.is_empty() {
+            return;
+        }
+        let theme = crate::dev_style::current(ctx);
+        let colors = theme.colors;
+        let count = self.new_message_count;
+        let label = (count > 0).then(|| format!("{count} novas mensagens"));
+        let size = if let Some(label) = &label {
+            vec2((50.0 + label.chars().count() as f32 * 7.0).clamp(150.0, 220.0), 42.0)
+        } else {
+            vec2(42.0, 42.0)
+        };
+        let position = pos2(
+            (history_rect.right() - size.x - 16.0).max(history_rect.left() + 8.0),
+            (history_rect.bottom() - size.y - 12.0).max(history_rect.top() + 8.0),
+        );
+        let clicked = egui::Area::new(egui::Id::unique(("history-jump-to-latest", self.peer)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(position)
+            .show(ctx, |ui| {
+                let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+                ui.painter().rect_filled(
+                    rect,
+                    21.0,
+                    if response.hovered() {
+                        colors.hover_bg
+                    } else {
+                        colors.input_bg
+                    },
+                );
+                ui.painter().rect_stroke(
+                    rect,
+                    21.0,
+                    egui::Stroke::new(1.0, colors.border),
+                    egui::StrokeKind::Inside,
+                );
+                if let Some(label) = &label {
+                    ui.painter().text(
+                        rect.left_center() + vec2(14.0, 0.0),
+                        Align2::LEFT_CENTER,
+                        label,
+                        appearance::themed_font(ctx, appearance::STYLE_SMALL),
+                        colors.text,
+                    );
+                    crate::icons::draw(
+                        ui.painter(),
+                        rect.right_center() - vec2(19.0, 0.0),
+                        Icon::DownArrow,
+                        18.0,
+                        colors.menu_icon,
+                    );
+                } else {
+                    crate::icons::draw(
+                        ui.painter(),
+                        rect.center(),
+                        Icon::DownArrow,
+                        20.0,
+                        colors.menu_icon,
+                    );
+                }
+                response
+                    .on_hover_text("Ir para a última mensagem")
+                    .clicked()
+            })
+            .inner;
+        if clicked {
+            self.new_message_count = 0;
+            self.new_message_ids.clear();
+            self.force_latest = true;
+            ctx.request_repaint();
+        }
+    }
+
     fn pinned_bar(&mut self, ui: &mut Ui) {
         let Some((id, preview)) = self
             .pinned
@@ -4999,6 +5245,7 @@ impl CacheChat {
         let mut scroll = egui::ScrollArea::vertical()
             .id_salt(self.peer)
             .auto_shrink([false; 2]);
+        let force_latest = std::mem::take(&mut self.force_latest);
         let scroll_target = self
             .scroll_to_message
             .take()
@@ -5008,10 +5255,8 @@ impl CacheChat {
         {
             let center = self.offsets[index] + self.layout[index].height * 0.5;
             scroll = scroll.vertical_scroll_offset((center - viewport_height * 0.5).max(0.0));
-            self.at_bottom = false;
-        } else if self.at_bottom {
+        } else if force_latest {
             scroll = scroll.vertical_scroll_offset((total - ui.available_height()).max(0.0));
-            self.at_bottom = false;
         } else if let Some((index, fraction)) = resize_anchor {
             let from = self.offsets[index];
             let to = self.offsets[index + 1];
@@ -5021,7 +5266,7 @@ impl CacheChat {
         }
         self.prepend = 0;
         let mut jump_to_reply = None;
-        scroll.show_viewport(ui, |ui, viewport| {
+        let scroll_output = scroll.show_viewport(ui, |ui, viewport| {
             self.previous_top = viewport.min.y;
             let (rect, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), total), egui::Sense::hover());
@@ -5391,6 +5636,10 @@ impl CacheChat {
             }
 
         });
+        let max_scroll = (scroll_output.content_size.y - scroll_output.inner_rect.height()).max(0.0);
+        self.at_bottom = scroll_output.state.clamped_offset().y >= max_scroll - 1.0;
+        self.jump_to_latest_control(ui.ctx(), scroll_output.inner_rect);
+        self.start_fixture_arrivals(ui.ctx());
         if let Some((peer, id)) = jump_to_reply {
             self.navigate_to_message(peer, id, ui.ctx());
         }
@@ -5420,6 +5669,7 @@ impl eframe::App for CacheChat {
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         self.receive(ui.ctx());
+        self.advance_fixture_arrivals(ui.ctx());
         if self
             .reply_highlight
             .is_some_and(|(_, expires)| expires <= Instant::now())

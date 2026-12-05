@@ -39,7 +39,11 @@ fn main() -> eframe::Result {
     let live = std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
-    let cached = live || pinned_fixture || std::env::args().any(|arg| arg == "--cache");
+    let new_messages_fixture = std::env::args().any(|arg| arg == "--fixture-new-messages");
+    let cached = live
+        || pinned_fixture
+        || new_messages_fixture
+        || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
     let title = if live {
         "Oxigram · egui + FastFrame · Telegram"
@@ -92,6 +96,7 @@ fn main() -> eframe::Result {
                     dev,
                     preferences.info_open,
                     pinned_fixture,
+                    new_messages_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

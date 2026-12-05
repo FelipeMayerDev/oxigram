@@ -20,6 +20,12 @@ Abre a lista de conversas e as mensagens que o Oxigram gravou no perfil local. O
 
 Perfis protegidos por senha local continuam no cliente principal. Sincronização, envio e reprodução de mídia da conta ainda não fazem parte deste modo. Para um perfil com diretório personalizado, use o mesmo `OXIGRAM_HOME` do cliente principal.
 
+Para conferir as contagens de não lidas nas pastas sem abrir um perfil local ou usar dados do Telegram, rode a fixture sintética em memória:
+
+```sh
+cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-folder-unread
+```
+
 O banco de cache local não guarda quais mensagens estão fixadas. A barra usa a busca de mensagens fixadas do núcleo no modo conectado; no modo de cache, ela só aparece na fixture sintética abaixo.
 
 Para conferir a barra de mensagens fixadas sem abrir um perfil ou usar dados do Telegram, rode a conversa sintética em memória:

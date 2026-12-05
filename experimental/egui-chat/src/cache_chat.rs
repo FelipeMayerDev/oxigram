@@ -889,6 +889,109 @@ fn pinned_fixture_data() -> (DialogRow, Vec<MessageRow>, Pinned) {
     (dialog, messages, pinned)
 }
 
+fn folder_unread_fixture_data() -> (Vec<DialogRow>, Vec<Folder>) {
+    let dialogs = vec![
+        folder_fixture_dialog(-901, "group", "Grupo Aurora", 7, false, false, false, 1),
+        folder_fixture_dialog(-902, "group", "Projeto Boreal", 18, false, false, false, 2),
+        folder_fixture_dialog(-903, "group", "Equipe Laranja", 3, false, true, false, 3),
+        folder_fixture_dialog(901, "user", "Contato sintético", 4, false, false, true, 4),
+        folder_fixture_dialog(-904, "channel", "Canal de avisos", 75, false, false, false, 5),
+        folder_fixture_dialog(-905, "group", "Grupo arquivado", 41, true, false, false, 6),
+    ];
+    let folders = vec![
+        Folder {
+            id: 1,
+            title: "Equipe".into(),
+            emoticon: None,
+            contacts: false,
+            non_contacts: false,
+            groups: true,
+            channels: false,
+            bots: false,
+            exclude_muted: true,
+            exclude_read: false,
+            exclude_archived: true,
+            include: Vec::new(),
+            exclude: Vec::new(),
+        },
+        Folder {
+            id: 2,
+            title: "Projetos".into(),
+            emoticon: None,
+            contacts: true,
+            non_contacts: false,
+            groups: false,
+            channels: true,
+            bots: false,
+            exclude_muted: false,
+            exclude_read: false,
+            exclude_archived: true,
+            include: vec![-902],
+            exclude: Vec::new(),
+        },
+        Folder {
+            id: 3,
+            title: "Não lidas".into(),
+            emoticon: None,
+            contacts: true,
+            non_contacts: true,
+            groups: true,
+            channels: true,
+            bots: true,
+            exclude_muted: false,
+            exclude_read: true,
+            exclude_archived: false,
+            include: Vec::new(),
+            exclude: Vec::new(),
+        },
+    ];
+    (dialogs, folders)
+}
+
+fn folder_fixture_dialog(
+    id: i64,
+    kind: &str,
+    title: &str,
+    unread: i32,
+    archived: bool,
+    muted: bool,
+    contact: bool,
+    order: i64,
+) -> DialogRow {
+    DialogRow {
+        id,
+        kind: kind.into(),
+        title: title.into(),
+        last_text: "Mensagem fictícia para a prévia da conversa.".into(),
+        last_date: 1_796_400_000 + order,
+        last_outgoing: false,
+        last_id: 1,
+        unread,
+        details: Default::default(),
+        pinned: false,
+        archived,
+        photo_id: None,
+        read_outbox: 0,
+        unread_reactions: 0,
+        muted,
+        contact,
+        bot: false,
+        presence: None,
+        can_post: true,
+    }
+}
+
+fn folder_unread_count(dialogs: &[DialogRow], folder: &Folder) -> i32 {
+    dialogs
+        .iter()
+        .filter(|dialog| {
+            !dialog.archived && crate::rich_text::folder_matches(dialog, folder)
+        })
+        .fold(0_i32, |count, dialog| {
+            count.saturating_add(dialog.unread.max(0)).min(100)
+        })
+}
+
 fn document_fixture_data() -> (DialogRow, Vec<MessageRow>) {
     let peer = -73;
     let now = std::time::SystemTime::now()
@@ -3209,6 +3312,7 @@ impl CacheChat {
         autocomplete_fixture: bool,
         media_fixture: bool,
         shared_media_fixture: bool,
+        folder_unread_fixture: bool,
     ) -> Self {
         let synthetic_fixture = pinned_fixture
             || document_fixture
@@ -3218,7 +3322,8 @@ impl CacheChat {
             || global_search_fixture
             || autocomplete_fixture
             || media_fixture
-            || shared_media_fixture;
+            || shared_media_fixture
+            || folder_unread_fixture;
         let (request, updates) = if synthetic_fixture {
             let (request, _incoming) = mpsc::channel();
             let (_outgoing, updates) = mpsc::channel();
@@ -3489,6 +3594,22 @@ impl CacheChat {
             app.history_latest_id = app.history.last().map(|row| row.id);
             app.fixture_arrivals = arrivals;
             app.at_bottom = false;
+            app.filter();
+            app.more = false;
+        }
+        if folder_unread_fixture {
+            let (dialogs, folders) = folder_unread_fixture_data();
+            app.peer = None;
+            app.dialogs = dialogs;
+            app.folders = folders;
+            app.history.clear();
+            app.history_established = false;
+            app.history_latest_id = None;
+            app.pinned = Pinned::default();
+            app.active_folder = None;
+            app.archived = false;
+            app.chat_filter = ChatListFilter::All;
+            app.search.clear();
             app.filter();
             app.more = false;
         }
@@ -7056,16 +7177,40 @@ impl CacheChat {
                     let folders: Vec<_> = self
                         .folders
                         .iter()
-                        .map(|folder| (folder.id, folder.title.clone()))
-                        .collect();
-                    for (id, title) in folders {
-                        if ui
-                            .selectable_label(
-                                self.active_folder == Some(id),
-                                egui::RichText::new(title).size(theme.typography.small),
+                        .map(|folder| {
+                            (
+                                folder.id,
+                                folder.title.clone(),
+                                folder_unread_count(&self.dialogs, folder),
                             )
-                            .clicked()
-                        {
+                        })
+                        .collect();
+                    for (id, title, unread) in folders {
+                        let selected = self.active_folder == Some(id);
+                        let response = ui.selectable_label(
+                            selected,
+                            egui::RichText::new(title).size(theme.typography.small),
+                        );
+                        let badge_clicked = if unread > 0 {
+                            let width = crate::widgets::badge_width(ui.painter(), unread)
+                                .unwrap_or(19.0);
+                            let (badge_rect, badge_response) = ui.allocate_exact_size(
+                                vec2(width, 19.0),
+                                egui::Sense::click(),
+                            );
+                            crate::widgets::badge(
+                                ui.painter(),
+                                badge_rect.right(),
+                                badge_rect.center().y,
+                                unread,
+                                false,
+                                theme,
+                            );
+                            badge_response.clicked()
+                        } else {
+                            false
+                        };
+                        if response.clicked() || badge_clicked {
                             self.active_folder = Some(id);
                             self.chat_filter = ChatListFilter::All;
                             self.filter();

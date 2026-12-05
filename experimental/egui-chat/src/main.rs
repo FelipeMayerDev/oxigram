@@ -47,6 +47,7 @@ fn main() -> eframe::Result {
     let autocomplete_fixture = std::env::args().any(|arg| arg == "--fixture-autocomplete");
     let media_fixture = std::env::args().any(|arg| arg == "--fixture-media");
     let shared_media_fixture = std::env::args().any(|arg| arg == "--fixture-info-media");
+    let folder_unread_fixture = std::env::args().any(|arg| arg == "--fixture-folder-unread");
     let cached = live
         || pinned_fixture
         || document_fixture
@@ -57,6 +58,7 @@ fn main() -> eframe::Result {
         || autocomplete_fixture
         || media_fixture
         || shared_media_fixture
+        || folder_unread_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
     let title = if contacts_fixture {
@@ -124,6 +126,7 @@ fn main() -> eframe::Result {
                     autocomplete_fixture,
                     media_fixture,
                     shared_media_fixture,
+                    folder_unread_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

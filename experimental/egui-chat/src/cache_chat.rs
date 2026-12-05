@@ -4288,6 +4288,7 @@ pub struct CacheChat {
     settings_notifications: bool,
     notification_preferences: NotificationPreferences,
     notifications_fixture: bool,
+    info_notifications_fixture: bool,
     proxy_entries: Vec<ProxyConfig>,
     active_proxy: Option<usize>,
     proxy_add_open: bool,
@@ -4503,6 +4504,7 @@ impl CacheChat {
         voice_recording_fixture: bool,
         proxy_settings_fixture: bool,
         notifications_fixture: bool,
+        info_notifications_fixture: bool,
         typing_preview_fixture: bool,
         reply_preview_fixture: bool,
         viewer_filmstrip_fixture: bool,
@@ -4559,6 +4561,7 @@ impl CacheChat {
             || voice_recording_fixture
             || proxy_settings_fixture
             || notifications_fixture
+            || info_notifications_fixture
             || typing_preview_fixture
             || reply_preview_fixture
             || viewer_filmstrip_fixture
@@ -4575,6 +4578,7 @@ impl CacheChat {
             || sticker_fixture_without_isolated_home
             || proxy_settings_fixture
             || notifications_fixture
+            || info_notifications_fixture
             || typing_preview_fixture
             || reply_preview_fixture
             || shortcut_editor_fixture
@@ -4745,6 +4749,7 @@ impl CacheChat {
             settings_notifications: notifications_fixture,
             notification_preferences,
             notifications_fixture,
+            info_notifications_fixture,
             proxy_entries,
             active_proxy,
             proxy_add_open: false,
@@ -4781,7 +4786,7 @@ impl CacheChat {
             wallpaper_pattern: preferences.wallpaper_pattern,
             wallpaper_menu_open: false,
             live,
-            info_open: preferences.info_open,
+            info_open: preferences.info_open || info_notifications_fixture,
             shortcuts_open: false,
             chat_menu_open: false,
             connected: false,
@@ -4995,6 +5000,18 @@ impl CacheChat {
                     );
                 }
             }
+            app.filter();
+            app.more = false;
+        } else if info_notifications_fixture {
+            let (mut dialog, history, pinned) = pinned_fixture_data();
+            dialog.title = "Conversa de demonstração".into();
+            dialog.muted = false;
+            app.peer = Some(dialog.id);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.pinned = pinned;
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
             app.filter();
             app.more = false;
         } else if synthetic_fixture && !passcode_lock_fixture && !notifications_fixture {
@@ -11198,6 +11215,34 @@ impl CacheChat {
                     });
                     ui.add_space(12.0);
 
+                    let can_change_notifications = self.connected && !self.cache_only;
+                    let mut notifications_enabled = !dialog.muted;
+                    let mut notifications_changed = false;
+                    ui.add_enabled_ui(can_change_notifications, |ui| {
+                        notifications_changed = notification_option(
+                            ui,
+                            &mut notifications_enabled,
+                            "Notificações",
+                            "Permitir alertas para esta conversa.",
+                            colors.muted,
+                        );
+                    });
+                    if !can_change_notifications {
+                        ui.label(
+                            egui::RichText::new("Conecte-se para alterar notificações")
+                                .small()
+                                .color(colors.muted),
+                        );
+                    }
+                    if notifications_changed && can_change_notifications {
+                        let mute_until = if notifications_enabled { 0 } else { i32::MAX };
+                        let _ = self.request.send(Request::Mute {
+                            peer: dialog.id,
+                            mute_until,
+                        });
+                    }
+                    ui.separator();
+
                     if let Some(phone) = &peer_info_phone {
                         ui.label("Telefone");
                         ui.label(phone);
@@ -12595,14 +12640,20 @@ impl eframe::App for CacheChat {
         if self.contacts_open {
             self.contacts_page(ui);
         } else {
-        let columns = crate::layout::Columns::for_width(width, self.info_open, info_width);
+        let columns = if self.info_notifications_fixture {
+            crate::layout::Columns::Small
+        } else {
+            crate::layout::Columns::for_width(width, self.info_open, info_width)
+        };
         match columns {
             crate::layout::Columns::Small => {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::new().fill(theme.colors.window_bg))
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        if self.global_search_open {
+                        if self.info_notifications_fixture {
+                            self.info_panel(ui);
+                        } else if self.global_search_open {
                             self.global_search_surface(ui);
                         } else if self.peer.is_some() {
                             self.show_conversation(ui, true, false);

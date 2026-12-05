@@ -149,6 +149,15 @@ OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-
 ```
 
 No modo conectado, o botão de microfone só inicia a captura após um clique. **Parar** prepara a gravação para pré-visualização; **Enviar** usa o mesmo envio de voz do cliente nativo, e **Cancelar** descarta a captura ou a prévia.
+
+Para conferir a faixa de miniaturas e a legenda do visualizador com cache sintético isolado, use:
+
+```sh
+cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-viewer-filmstrip
+```
+
+Essa fixture usa somente arquivos locais de demonstração e não abre um perfil nem acessa a rede.
+
 ## Sessão do Telegram
 
 ```sh

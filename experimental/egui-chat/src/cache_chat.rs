@@ -1715,6 +1715,90 @@ fn media_fixture_data() -> (DialogRow, Vec<MessageRow>, Pinned) {
     (dialog, history, pinned)
 }
 
+fn viewer_filmstrip_fixture_data() -> (DialogRow, Vec<MessageRow>) {
+    let peer = -83;
+    let date = 1_796_400_000;
+    let mut intro = fixture_message(
+        peer,
+        100,
+        "Alguns momentos da trilha deste fim de semana.",
+        date - 1_500,
+    );
+    intro.sender_name = "Marina".into();
+
+    let mut history = vec![intro];
+    for (id, text, kind, width, height) in [
+        (101, "A subida começou com céu limpo.", "photo", 1280, 900),
+        (102, "Uma pausa no caminho para o mirante.", "photo", 900, 1200),
+        (103, "A bandeira se mexendo com o vento.", "gif", 640, 360),
+        (104, "A vista do vale lá de cima.", "photo", 1280, 900),
+        (105, "Chegamos bem a tempo do pôr do sol.", "photo", 1200, 800),
+    ] {
+        let mut row = fixture_message(peer, id, text, date + i64::from(id - 101) * 300);
+        row.kind = kind.into();
+        row.image_w = width;
+        row.image_h = height;
+        row.sender_name = "Marina".into();
+        history.push(row);
+    }
+
+    let last = history.last().expect("filmstrip fixture has media rows");
+    let dialog = DialogRow {
+        id: peer,
+        kind: "user".into(),
+        title: "Marina".into(),
+        last_text: last.text.clone(),
+        last_date: last.date,
+        last_outgoing: false,
+        last_id: last.id,
+        unread: 0,
+        details: Default::default(),
+        pinned: false,
+        archived: false,
+        photo_id: None,
+        read_outbox: last.id,
+        unread_reactions: 0,
+        muted: false,
+        contact: false,
+        bot: false,
+        presence: None,
+        can_post: false,
+    };
+    (dialog, history)
+}
+
+fn viewer_filmstrip_cache_root() -> PathBuf {
+    std::env::var_os("OXIGRAM_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            std::env::temp_dir().join(format!("oxigram-viewer-filmstrip-{}", std::process::id()))
+        })
+        .join("viewer-filmstrip-fixture")
+        .join("media")
+}
+
+fn seed_viewer_filmstrip_cache(root: &Path, peer: i64) -> Result<(), String> {
+    let messages = root.join("messages");
+    let files = root.join("files");
+    std::fs::create_dir_all(&messages).map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(&files).map_err(|error| error.to_string())?;
+
+    for (id, extension, bytes) in [
+        (101, "jpg", include_bytes!("../fixtures/preview.jpg").as_slice()),
+        (102, "webp", include_bytes!("../fixtures/sticker-peach.png").as_slice()),
+        (104, "webp", include_bytes!("../assets/pattern.png").as_slice()),
+        (105, "webp", include_bytes!("../fixtures/sticker-sky.png").as_slice()),
+    ] {
+        std::fs::write(messages.join(format!("{peer}_{id}.{extension}")), bytes)
+            .map_err(|error| error.to_string())?;
+    }
+    std::fs::write(
+        files.join(format!("{peer}_103.gif")),
+        include_bytes!("../fixtures/motion.gif"),
+    )
+    .map_err(|error| error.to_string())
+}
+
 fn special_media_fixture_data() -> (DialogRow, Vec<MessageRow>) {
     let peer = -73;
     let first_date = 1_765_000_000;
@@ -2144,6 +2228,27 @@ fn worker(
             if !publish(update) {
                 break;
             }
+        }
+    });
+    (requests, updates)
+}
+
+fn viewer_filmstrip_image_worker(
+    ctx: egui::Context,
+    root: PathBuf,
+) -> (mpsc::Sender<Request>, mpsc::Receiver<Update>) {
+    let (requests, incoming) = mpsc::channel();
+    let (outgoing, updates) = mpsc::channel();
+    std::thread::spawn(move || {
+        while let Ok(request) = incoming.recv() {
+            let Request::Image { key, original } = request else {
+                continue;
+            };
+            let update = Update::Image(key, thumbnail(&root, key, original));
+            if outgoing.send(update).is_err() {
+                break;
+            }
+            ctx.request_repaint();
         }
     });
     (requests, updates)
@@ -4357,6 +4462,7 @@ impl CacheChat {
         notifications_fixture: bool,
         typing_preview_fixture: bool,
         reply_preview_fixture: bool,
+        viewer_filmstrip_fixture: bool,
     ) -> Self {
         let interface_scale_preference = preferences
             .interface_scale
@@ -4389,10 +4495,13 @@ impl CacheChat {
             || proxy_settings_fixture
             || notifications_fixture
             || typing_preview_fixture
-            || reply_preview_fixture;
+            || reply_preview_fixture
+            || viewer_filmstrip_fixture;
         let sticker_fixture_without_isolated_home = sticker_history_fixture
             && std::env::var_os("OXIGRAM_HOME").is_none();
-        let local_cache_root = if read_state_menu_fixture
+        let local_cache_root = if viewer_filmstrip_fixture {
+            Some(viewer_filmstrip_cache_root())
+        } else if read_state_menu_fixture
             || passcode_lock_fixture
             || download_progress_fixture
             || voice_recording_fixture
@@ -4405,6 +4514,14 @@ impl CacheChat {
             None
         } else {
             Profile::locate().ok().map(|profile| profile.media)
+        };
+        let viewer_filmstrip_cache_error = if viewer_filmstrip_fixture {
+            local_cache_root
+                .as_deref()
+                .and_then(|root| seed_viewer_filmstrip_cache(root, -83).err())
+                .map(|error| format!("Não foi possível preparar as miniaturas sintéticas: {error}"))
+        } else {
+            None
         };
         let audio_fixture_error = if audio_fixture {
             if std::env::var_os("OXIGRAM_HOME").is_none() {
@@ -4443,7 +4560,14 @@ impl CacheChat {
             show_preview: preferences.message_preview,
             include_muted: preferences.include_muted_chats,
         };
-        let (request, updates) = if synthetic_fixture {
+        let (request, updates) = if viewer_filmstrip_fixture {
+            viewer_filmstrip_image_worker(
+                ctx.clone(),
+                local_cache_root
+                    .clone()
+                    .expect("filmstrip fixture has an isolated cache root"),
+            )
+        } else if synthetic_fixture {
             let (request, _incoming) = mpsc::channel();
             let (_outgoing, updates) = mpsc::channel();
             (request, updates)
@@ -4527,7 +4651,9 @@ impl CacheChat {
             avatars: HashMap::new(),
             avatar_order: VecDeque::new(),
             pending_avatars: Default::default(),
-            error: audio_fixture_error.or(sticker_history_fixture_error),
+            error: audio_fixture_error
+                .or(sticker_history_fixture_error)
+                .or(viewer_filmstrip_cache_error),
             locked: passcode_lock_fixture,
             passcode_enabled: passcode_lock_fixture,
             unlock_available: passcode_lock_fixture,
@@ -4881,6 +5007,19 @@ impl CacheChat {
                 }
             }
             app.media_viewer = Some((peer, 20));
+        }
+        if viewer_filmstrip_fixture {
+            let (dialog, history) = viewer_filmstrip_fixture_data();
+            let peer = dialog.id;
+            app.peer = Some(peer);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.pinned = Pinned::default();
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            app.filter();
+            app.more = false;
+            app.media_viewer = Some((peer, 103));
         }
         if shared_media_fixture {
             let (dialog, history) = shared_media_fixture_data();
@@ -7764,11 +7903,29 @@ impl CacheChat {
             return;
         };
         let image = self.pictures.get(&self.request, &row).cloned();
+        let strip_start = position.saturating_sub(2);
+        let strip_end = (position + 2).min(media.len() - 1);
+        let strip: Vec<_> = media[strip_start..=strip_end]
+            .iter()
+            .filter_map(|media_key| {
+                self.history
+                    .iter()
+                    .find(|candidate| (candidate.peer_id, candidate.id) == *media_key)
+                    .map(|candidate| {
+                        (
+                            *media_key,
+                            self.pictures.get(&self.request, candidate).cloned(),
+                        )
+                    })
+            })
+            .collect();
         let screen = ctx.content_rect();
         let max_width = (screen.width() - 64.0).clamp(320.0, 1100.0);
         let max_height = (screen.height() - 180.0).max(220.0);
         let previous = position.checked_sub(1).and_then(|index| media.get(index)).copied();
         let next = media.get(position + 1).copied();
+        let theme = crate::dev_style::current(ctx);
+        let colors = theme.colors;
 
         if self.media_viewer_transform.key != Some(key) {
             self.media_viewer_transform.reset(Some(key));
@@ -7847,7 +8004,8 @@ impl CacheChat {
 
             if let Some(image) = &image {
                 let natural = image.size_vec2().max(vec2(1.0, 1.0));
-                let available = vec2(max_width - 28.0, max_height - 128.0).max(vec2(120.0, 120.0));
+                let available = vec2(max_width - 28.0, max_height - 204.0)
+                    .max(vec2(120.0, 120.0));
                 let fit_scale = (available.x / natural.x)
                     .min(available.y / natural.y);
                 let fit_size = natural * fit_scale;
@@ -7906,14 +8064,61 @@ impl CacheChat {
                 });
                 ui.add_space(96.0);
             } else {
-                ui.add_space(96.0);
+                ui.add_space(48.0);
                 ui.vertical_centered(|ui| ui.label("Carregando mídia do histórico local…"));
-                ui.add_space(96.0);
+                ui.add_space(48.0);
+            }
+
+            if !strip.is_empty() {
+                ui.add_space(2.0);
+                egui::ScrollArea::horizontal()
+                    .id_salt("history-media-filmstrip")
+                    .max_height(64.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            for (thumbnail_key, texture) in &strip {
+                                let (tile, response) =
+                                    ui.allocate_exact_size(vec2(58.0, 58.0), egui::Sense::click());
+                                let selected = *thumbnail_key == key;
+                                ui.painter().rect_filled(tile, 7.0, colors.active_bg);
+                                if let Some(texture) = texture {
+                                    let inner = tile.shrink(4.0);
+                                    let size = texture.size_vec2().max(vec2(1.0, 1.0));
+                                    let scale = (inner.width() / size.x).min(inner.height() / size.y);
+                                    let image_rect = Rect::from_center_size(inner.center(), size * scale);
+                                    ui.painter().image(
+                                        texture.id(),
+                                        image_rect,
+                                        Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+                                        Color32::WHITE,
+                                    );
+                                }
+                                ui.painter().rect_stroke(
+                                    tile,
+                                    7.0,
+                                    egui::Stroke::new(
+                                        if selected { 2.5 } else { 1.0 },
+                                        if selected { colors.accent } else { colors.border },
+                                    ),
+                                    egui::StrokeKind::Inside,
+                                );
+                                let response = response.on_hover_text(format!(
+                                    "{} de {}",
+                                    media.iter().position(|item| item == thumbnail_key).unwrap_or(0) + 1,
+                                    media.len()
+                                ));
+                                if response.clicked() {
+                                    destination = Some(*thumbnail_key);
+                                }
+                            }
+                        });
+                    });
             }
 
             if !row.text.trim().is_empty() {
                 ui.separator();
-                ui.label(&row.text);
+                ui.add(egui::Label::new(egui::RichText::new(&row.text).color(colors.text)).wrap());
             }
             ui.horizontal(|ui| {
                 ui.label(local_time(row.date));

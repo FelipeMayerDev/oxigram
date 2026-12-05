@@ -48,6 +48,14 @@ mkdir -p "$sandbox/home" "$sandbox/data"
 OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-mute-durations
 ```
 
+Para conferir **Notificações** no painel Informações sem abrir um perfil ou conectar ao Telegram, use a fixture sintética cache-only com diretórios isolados. O controle reflete o estado de silenciamento da conversa e fica desativado até a conexão:
+
+```sh
+sandbox=$(mktemp -d)
+mkdir -p "$sandbox/home" "$sandbox/data"
+OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-info-notifications
+```
+
 Para conferir o cartão de documento com um arquivo sintético incluído no projeto, sem abrir um perfil nem usar uma conta:
 
 ```sh

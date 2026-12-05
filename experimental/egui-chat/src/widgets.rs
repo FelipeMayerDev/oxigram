@@ -9,7 +9,12 @@ use crate::dev_style::{self, Theme};
 use crate::icons::{self, Icon};
 
 /// A tdesktop popup menu: rows of icon + label, separators, hover, danger colour.
-pub fn menu<F: FnOnce(&mut Menu)>(ui: &mut Ui, response: &egui::Response, add: F) {
+pub fn menu<F: FnOnce(&mut Menu)>(
+    ui: &mut Ui,
+    response: &egui::Response,
+    force_open: bool,
+    add: F,
+) {
     let theme = dev_style::current(ui.ctx());
     let style = theme.photo_menu;
     let frame = egui::Frame::popup(&ui.ctx().global_style())
@@ -17,7 +22,13 @@ pub fn menu<F: FnOnce(&mut Menu)>(ui: &mut Ui, response: &egui::Response, add: F
         .inner_margin(egui::Margin::same(5))
         .corner_radius(style.corner_radius)
         .stroke(Stroke::new(1.0, style.border));
-    egui::Popup::context_menu(response)
+    let popup = egui::Popup::context_menu(response);
+    let popup = if force_open {
+        popup.open_memory(Some(egui::SetOpenCommand::Bool(true)))
+    } else {
+        popup
+    };
+    popup
         .width(style.width)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .frame(frame)

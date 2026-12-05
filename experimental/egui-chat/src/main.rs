@@ -50,6 +50,8 @@ fn main() -> eframe::Result {
     let voice_recording_fixture = std::env::args().any(|arg| arg == "--fixture-voice-recording");
     let viewer_filmstrip_fixture = std::env::args().any(|arg| arg == "--fixture-viewer-filmstrip");
     let read_state_menu_fixture = std::env::args().any(|arg| arg == "--fixture-read-state-menu");
+    let chat_context_actions_fixture = std::env::args()
+        .any(|arg| arg == "--fixture-chat-context-actions");
     let passcode_lock_fixture = std::env::args().any(|arg| arg == "--fixture-passcode-lock");
     let passcode_autolock_fixture = std::env::args().any(|arg| arg == "--fixture-passcode-autolock");
     let reply_preview_fixture = std::env::args().any(|arg| arg == "--fixture-reply-preview");
@@ -81,6 +83,7 @@ fn main() -> eframe::Result {
         && !sticker_history_fixture
         && !voice_recording_fixture
         && !read_state_menu_fixture
+        && !chat_context_actions_fixture
         && !passcode_lock_fixture
         && !passcode_autolock_fixture
         && !download_progress_fixture
@@ -130,6 +133,7 @@ fn main() -> eframe::Result {
         || sticker_history_fixture
         || voice_recording_fixture
         || read_state_menu_fixture
+        || chat_context_actions_fixture
         || passcode_lock_fixture
         || passcode_autolock_fixture
         || download_progress_fixture
@@ -171,6 +175,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · demonstração de gravação de voz"
     } else if read_state_menu_fixture {
         "Oxigram · egui · status de leitura de demonstração"
+    } else if chat_context_actions_fixture {
+        "Oxigram · egui · ações de conversa de demonstração"
     } else if sticker_history_fixture {
         "Oxigram · egui · stickers de demonstração"
     } else if proxy_settings_fixture {
@@ -222,6 +228,8 @@ fn main() -> eframe::Result {
         "app.oxigram.egui.voice-recording-preview"
     } else if read_state_menu_fixture {
         "app.oxigram.egui.read-state-menu-preview"
+    } else if chat_context_actions_fixture {
+        "app.oxigram.egui.chat-context-actions-preview"
     } else if sticker_history_fixture {
         "app.oxigram.egui.sticker-history-preview"
     } else if proxy_settings_fixture {
@@ -333,6 +341,7 @@ fn main() -> eframe::Result {
                     login_code_fixture,
                     login_password_fixture,
                     attachment_queue_fixture,
+                    chat_context_actions_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

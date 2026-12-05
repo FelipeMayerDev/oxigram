@@ -188,6 +188,16 @@ Para conferir um cartão de enquete com opções e resultados sintéticos, em me
 cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-poll
 ```
 
+Para pré-visualizar a criação de uma enquete no composer, use a fixture sintética com diretórios locais isolados. Ela abre o formulário com valores de exemplo; o envio permanece desativado e a fixture não se conecta à rede:
+
+```sh
+poll_composer_root=$(mktemp -d)
+mkdir -p "$poll_composer_root/home" "$poll_composer_root/data"
+OXIGRAM_HOME="$poll_composer_root/home" XDG_DATA_HOME="$poll_composer_root/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-poll-composer
+```
+
+![Formulário sintético de criação de enquete no composer](screenshots/poll-composer.png)
+
 Para abrir as configurações com esta conversa sintética, sem ler um perfil local ou usar dados do Telegram:
 
 ```sh

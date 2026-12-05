@@ -22,6 +22,10 @@ const DIALOG_PAGE: usize = 50;
 const MAX_HISTORY_PAGE: usize = 100;
 /// Telegram's limit for one text message, in UTF-16 code units.
 const MAX_MESSAGE_LEN: usize = 4096;
+/// Telegram's current regular-user poll limits.
+const MAX_POLL_QUESTION_LEN: usize = 255;
+const MAX_POLL_ANSWER_LEN: usize = 100;
+const MAX_POLL_ANSWERS: usize = 12;
 /// Telegram's fixed ID of the Archive folder.
 const ARCHIVE_FOLDER: i32 = 1;
 
@@ -330,6 +334,154 @@ pub async fn send_message(
         .next()
         .flatten()
         .ok_or_else(|| UiError::new("SEND_FAILED", "Telegram did not return the sent message"))?;
+    save_sent_message(&handles, peer_id, reply_to, sent)
+}
+
+/// Sends a regular Telegram poll through `messages.sendMedia` with
+/// `inputMediaPoll`, then stores the returned message in the local cache.
+pub async fn send_poll(
+    tg: &Telegram,
+    peer_id: i64,
+    question: &str,
+    answers: &[String],
+    anonymous: bool,
+    multiple_choice: bool,
+    reply_to: Option<i32>,
+    send_as_id: Option<i64>,
+) -> Result<MessageRow, UiError> {
+    let question = question.trim();
+    if question.is_empty() {
+        return Err(UiError::new("POLL_QUESTION_INVALID", "poll question is empty"));
+    }
+    if question.chars().count() > MAX_POLL_QUESTION_LEN {
+        return Err(UiError::new(
+            "POLL_QUESTION_INVALID",
+            "poll question exceeds 255 characters",
+        ));
+    }
+    if !(2..=MAX_POLL_ANSWERS).contains(&answers.len()) {
+        return Err(UiError::new(
+            "POLL_ANSWERS_INVALID",
+            "polls require between 2 and 12 answers",
+        ));
+    }
+    let answers = answers
+        .iter()
+        .map(|answer| answer.trim())
+        .collect::<Vec<_>>();
+    if answers.iter().any(|answer| answer.is_empty()) {
+        return Err(UiError::new("POLL_ANSWER_INVALID", "poll answers cannot be empty"));
+    }
+    if answers
+        .iter()
+        .any(|answer| answer.chars().count() > MAX_POLL_ANSWER_LEN)
+    {
+        return Err(UiError::new(
+            "POLL_ANSWER_INVALID",
+            "poll answers cannot exceed 100 characters",
+        ));
+    }
+    let mut unique_answers = std::collections::HashSet::new();
+    if answers.iter().any(|answer| !unique_answers.insert(*answer)) {
+        return Err(UiError::new(
+            "POLL_OPTION_DUPLICATE",
+            "poll answers must be unique",
+        ));
+    }
+
+    let handles = tg.handles().await?;
+    let peer = resolve_peer(&handles, peer_id).await?;
+    let poll = tl::types::Poll {
+        id: 0,
+        closed: false,
+        public_voters: !anonymous,
+        multiple_choice,
+        quiz: false,
+        open_answers: false,
+        revoting_disabled: false,
+        shuffle_answers: false,
+        hide_results_until_close: false,
+        creator: false,
+        subscribers_only: false,
+        question: tl::types::TextWithEntities {
+            text: question.to_owned(),
+            entities: Vec::new(),
+        }
+        .into(),
+        answers: answers
+            .into_iter()
+            .map(|answer| {
+                tl::types::InputPollAnswer {
+                    text: tl::types::TextWithEntities {
+                        text: answer.to_owned(),
+                        entities: Vec::new(),
+                    }
+                    .into(),
+                    media: None,
+                }
+                .into()
+            })
+            .collect(),
+        close_period: None,
+        close_date: None,
+        countries_iso2: None,
+        hash: 0,
+    };
+    let media = tl::types::InputMediaPoll {
+        poll: poll.into(),
+        correct_answers: None,
+        attached_media: None,
+        solution: None,
+        solution_entities: None,
+        solution_media: None,
+    };
+
+    if let Some(send_as_id) = send_as_id {
+        let send_as = resolve_send_as(&handles, &peer, send_as_id).await?;
+        let random_id = random_message_id()?;
+        let updates = handles
+            .client
+            .invoke(&tl::functions::messages::SendMedia {
+                silent: false,
+                background: false,
+                clear_draft: false,
+                noforwards: false,
+                update_stickersets_order: false,
+                invert_media: false,
+                allow_paid_floodskip: false,
+                peer: (&peer).into(),
+                reply_to: reply_to.map(input_reply_to),
+                media: media.into(),
+                message: String::new(),
+                random_id,
+                reply_markup: None,
+                entities: None,
+                schedule_date: None,
+                schedule_repeat_period: None,
+                send_as: Some(send_as),
+                quick_reply_shortcut: None,
+                effect: None,
+                allow_paid_stars: None,
+                suggested_post: None,
+            })
+            .await?;
+        let message_id = sent_message_id(updates, random_id)
+            .ok_or_else(|| UiError::new("SEND_FAILED", "Telegram did not return the sent poll"))?;
+        let sent = handles
+            .client
+            .get_messages_by_id(peer, &[message_id])
+            .await?
+            .into_iter()
+            .next()
+            .flatten()
+            .ok_or_else(|| UiError::new("SEND_FAILED", "Telegram did not return the sent poll"))?;
+        return save_sent_message(&handles, peer_id, reply_to, sent);
+    }
+
+    let message = grammers_client::message::InputMessage::new()
+        .media(media)
+        .reply_to(reply_to);
+    let sent = handles.client.send_message(peer, message).await?;
     save_sent_message(&handles, peer_id, reply_to, sent)
 }
 

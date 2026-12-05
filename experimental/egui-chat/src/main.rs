@@ -50,6 +50,7 @@ fn main() -> eframe::Result {
     let rendering = fastframe_text::detect();
     let document_fixture = std::env::args().any(|arg| arg == "--fixture-document");
     let poll_fixture = std::env::args().any(|arg| arg == "--fixture-poll");
+    let poll_composer_fixture = std::env::args().any(|arg| arg == "--fixture-poll-composer");
     let audio_fixture = std::env::args().any(|arg| arg == "--fixture-audio-playback");
     let autostart_settings_fixture =
         std::env::args().any(|arg| arg == "--fixture-settings-autostart");
@@ -128,6 +129,7 @@ fn main() -> eframe::Result {
         || pinned_fixture
         || document_fixture
         || poll_fixture
+        || poll_composer_fixture
         || settings_fixture
         || autostart_settings_fixture
         || new_messages_fixture
@@ -172,7 +174,9 @@ fn main() -> eframe::Result {
         || send_as_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
-    let title = if send_as_fixture {
+    let title = if poll_composer_fixture {
+        "Oxigram · egui · enquete de demonstração"
+    } else if send_as_fixture {
         "Oxigram · egui · Send as composer preview"
     } else if history_scrollbar_fixture {
         "Oxigram · egui · barra de rolagem de demonstração"
@@ -249,7 +253,9 @@ fn main() -> eframe::Result {
     } else {
         "Oxigram · egui + FastFrame · release"
     };
-    let app_id = if send_as_fixture {
+    let app_id = if poll_composer_fixture {
+        "app.oxigram.egui.poll-composer-preview"
+    } else if send_as_fixture {
         "app.oxigram.egui.send-as-preview"
     } else if history_scrollbar_fixture {
         "app.oxigram.egui.history-scrollbar-preview"
@@ -387,6 +393,7 @@ fn main() -> eframe::Result {
                     pinned_fixture,
                     document_fixture,
                     poll_fixture,
+                    poll_composer_fixture,
                     settings_fixture,
                     autostart_settings_fixture,
                     new_messages_fixture,

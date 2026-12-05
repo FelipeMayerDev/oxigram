@@ -686,8 +686,9 @@ pub async fn composer_media(tg: &Telegram, stickers: bool) -> Result<Vec<Compose
         if !seen.insert(raw.id) { return None; }
         let label = raw.attributes.iter().find_map(|attribute| match attribute {
             tl::enums::DocumentAttribute::Sticker(sticker) => Some(sticker.alt.clone()),
+            tl::enums::DocumentAttribute::Filename(file) => Some(file.file_name.clone()),
             _ => None,
-        }).unwrap_or_default();
+        }).filter(|label| !label.trim().is_empty()).unwrap_or_default();
         Some(ComposerMedia { id: raw.id, label, raw })
     }).take(72).collect())
 }

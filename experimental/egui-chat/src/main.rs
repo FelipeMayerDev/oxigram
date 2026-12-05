@@ -39,9 +39,11 @@ fn main() -> eframe::Result {
     let live = std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
+    let media_fixture = std::env::args().any(|arg| arg == "--fixture-media");
     let shared_media_fixture = std::env::args().any(|arg| arg == "--fixture-info-media");
     let cached = live
         || pinned_fixture
+        || media_fixture
         || shared_media_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
@@ -96,6 +98,7 @@ fn main() -> eframe::Result {
                     dev,
                     preferences.info_open,
                     pinned_fixture,
+                    media_fixture,
                     shared_media_fixture,
                 )))
             } else {

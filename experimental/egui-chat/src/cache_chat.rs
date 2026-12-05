@@ -762,6 +762,28 @@ fn pinned_fixture_data() -> (DialogRow, Vec<MessageRow>, Pinned) {
     (dialog, messages, pinned)
 }
 
+fn media_fixture_data() -> (DialogRow, Vec<MessageRow>, Pinned) {
+    let (mut dialog, mut history, pinned) = pinned_fixture_data();
+    let peer = dialog.id;
+    let first_date = history.last().map_or(dialog.last_date, |row| row.date) + 300;
+    for (id, text, kind, width, height) in [
+        (19, "Prévia sintética do histórico", "photo", 384, 216),
+        (20, "Animação local para conferir a navegação", "gif", 192, 108),
+        (21, "Padrão local incluído no aplicativo", "photo", 360, 360),
+    ] {
+        let mut row = fixture_message(peer, id, text, first_date + i64::from(id - 19) * 300);
+        row.kind = kind.into();
+        row.image_w = width;
+        row.image_h = height;
+        row.playable = true;
+        history.push(row);
+    }
+    dialog.last_id = 21;
+    dialog.last_text = "Padrão local incluído no aplicativo".into();
+    dialog.last_date = first_date + 600;
+    (dialog, history, pinned)
+}
+
 fn fixture_message(peer: i64, id: i32, text: &str, date: i64) -> MessageRow {
     let outgoing = id % 3 == 0;
     MessageRow {
@@ -2425,6 +2447,7 @@ pub struct CacheChat {
     attachments: HashMap<i64, PathBuf>,
     picker: PickerState,
     media_viewer: Option<MediaKey>,
+    media_viewer_transform: MediaViewerTransform,
     profile_photo_viewer: Option<(String, TextureHandle)>,
     confirm_delete: Option<(i64, Vec<i32>)>,
     forward: Option<(i64, Vec<i32>)>,
@@ -2459,6 +2482,31 @@ pub struct CacheChat {
     playing: Option<(MediaKey, crate::chat_playback::Playback)>,
 }
 
+#[derive(Clone, Copy)]
+struct MediaViewerTransform {
+    key: Option<MediaKey>,
+    zoom: f32,
+    offset: egui::Vec2,
+}
+
+impl Default for MediaViewerTransform {
+    fn default() -> Self {
+        Self {
+            key: None,
+            zoom: 1.0,
+            offset: egui::Vec2::ZERO,
+        }
+    }
+}
+
+impl MediaViewerTransform {
+    fn reset(&mut self, key: Option<MediaKey>) {
+        self.key = key;
+        self.zoom = 1.0;
+        self.offset = egui::Vec2::ZERO;
+    }
+}
+
 impl CacheChat {
     pub fn new(
         ctx: &egui::Context,
@@ -2466,9 +2514,10 @@ impl CacheChat {
         dev: bool,
         info_open: bool,
         pinned_fixture: bool,
+        media_fixture: bool,
         shared_media_fixture: bool,
     ) -> Self {
-        let synthetic_fixture = pinned_fixture || shared_media_fixture;
+        let synthetic_fixture = pinned_fixture || media_fixture || shared_media_fixture;
         let (request, updates) = if synthetic_fixture {
             let (request, _incoming) = mpsc::channel();
             let (_outgoing, updates) = mpsc::channel();
@@ -2544,6 +2593,7 @@ impl CacheChat {
             attachments: HashMap::new(),
             picker: PickerState::new(ctx),
             media_viewer: None,
+            media_viewer_transform: MediaViewerTransform::default(),
             profile_photo_viewer: None,
             confirm_delete: None,
             forward: None,
@@ -2585,6 +2635,27 @@ impl CacheChat {
             app.pinned = pinned;
             app.filter();
             app.more = false;
+        }
+        if media_fixture {
+            let (dialog, history, pinned) = media_fixture_data();
+            let peer = dialog.id;
+            app.peer = Some(peer);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.pinned = pinned;
+            app.filter();
+            app.more = false;
+            for (id, bytes) in [
+                (19, include_bytes!("../fixtures/preview.jpg").as_slice()),
+                (20, include_bytes!("../fixtures/motion.gif").as_slice()),
+                (21, include_bytes!("../assets/pattern.png").as_slice()),
+            ] {
+                if let Ok(decoded) = image::load_from_memory(bytes) {
+                    app.pictures
+                        .finish(ctx, (peer, id), Some(color_image(decoded.to_rgba8())));
+                }
+            }
+            app.media_viewer = Some((peer, 20));
         }
         if shared_media_fixture {
             let (dialog, history) = shared_media_fixture_data();
@@ -4051,11 +4122,13 @@ impl CacheChat {
             .collect();
         let Some(position) = media.iter().position(|media_key| *media_key == key) else {
             self.media_viewer = None;
+            self.media_viewer_transform.reset(None);
             return;
         };
         let Some(row) = self.history.iter().find(|row| (row.peer_id, row.id) == key).cloned()
         else {
             self.media_viewer = None;
+            self.media_viewer_transform.reset(None);
             return;
         };
         let image = self.pictures.get(&self.request, &row).cloned();
@@ -4065,8 +4138,15 @@ impl CacheChat {
         let previous = position.checked_sub(1).and_then(|index| media.get(index)).copied();
         let next = media.get(position + 1).copied();
 
+        if self.media_viewer_transform.key != Some(key) {
+            self.media_viewer_transform.reset(Some(key));
+        }
+        let mut zoom = self.media_viewer_transform.zoom;
+        let mut offset = self.media_viewer_transform.offset;
+
         if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
             self.media_viewer = None;
+            self.media_viewer_transform.reset(None);
             return;
         }
         if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft))
@@ -4107,16 +4187,76 @@ impl CacheChat {
             });
             ui.separator();
 
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(zoom > 1.0, egui::Button::new("−"))
+                    .on_hover_text("Reduzir zoom")
+                    .clicked()
+                {
+                    let new_zoom = (zoom / 1.25).max(1.0);
+                    offset *= new_zoom / zoom;
+                    zoom = new_zoom;
+                }
+                if ui
+                    .add_enabled(zoom < 6.0, egui::Button::new("+"))
+                    .on_hover_text("Ampliar imagem")
+                    .clicked()
+                {
+                    let new_zoom = (zoom * 1.25).min(6.0);
+                    offset *= new_zoom / zoom;
+                    zoom = new_zoom;
+                }
+                if ui.button("Ajustar à tela").clicked() {
+                    zoom = 1.0;
+                    offset = egui::Vec2::ZERO;
+                }
+                ui.weak(format!("{:.0}%", zoom * 100.0));
+            });
+
             if let Some(image) = &image {
                 let natural = image.size_vec2().max(vec2(1.0, 1.0));
-                let available = vec2(max_width - 28.0, max_height - 90.0).max(vec2(120.0, 120.0));
-                let scale = (available.x / natural.x)
-                    .min(available.y / natural.y)
-                    .min(1.0);
-                let size = natural * scale;
-                ui.vertical_centered(|ui| {
-                    ui.add(egui::Image::new((image.id(), size)).fit_to_exact_size(size));
-                });
+                let available = vec2(max_width - 28.0, max_height - 128.0).max(vec2(120.0, 120.0));
+                let fit_scale = (available.x / natural.x)
+                    .min(available.y / natural.y);
+                let fit_size = natural * fit_scale;
+                let (area, response) =
+                    ui.allocate_exact_size(available, egui::Sense::click_and_drag());
+
+                if response.dragged() {
+                    offset += response.drag_delta();
+                }
+                if response.hovered() {
+                    let scroll = ctx.input(|input| input.smooth_scroll_delta.y);
+                    if scroll.abs() > f32::EPSILON {
+                        let new_zoom = (zoom * (scroll * 0.004).exp()).clamp(1.0, 6.0);
+                        if let Some(pointer) = response.interact_pointer_pos() {
+                            let anchor = pointer - area.center();
+                            let ratio = new_zoom / zoom;
+                            offset = anchor - (anchor - offset) * ratio;
+                        }
+                        zoom = new_zoom;
+                    }
+                }
+
+                let scaled_size = fit_size * zoom;
+                let overflow = ((scaled_size - area.size()) * 0.5).max(egui::Vec2::ZERO);
+                offset.x = offset.x.clamp(-overflow.x, overflow.x);
+                offset.y = offset.y.clamp(-overflow.y, overflow.y);
+
+                let painter = ui.painter().with_clip_rect(area);
+                painter.rect_filled(area, 8.0, Color32::BLACK);
+                let image_rect = Rect::from_center_size(area.center() + offset, scaled_size);
+                painter.image(
+                    image.id(),
+                    image_rect,
+                    Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+                if response.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                } else if response.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                }
             } else {
                 ui.add_space(96.0);
                 ui.vertical_centered(|ui| ui.label("Carregando mídia do histórico local…"));
@@ -4130,14 +4270,19 @@ impl CacheChat {
             ui.horizontal(|ui| {
                 ui.label(local_time(row.date));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.weak("Esc fecha · ← → navegam")
+                    ui.weak("Role para ampliar · arraste para mover · Esc fecha · ← → navegam")
                 });
             });
         });
         if close || modal.should_close() {
             self.media_viewer = None;
+            self.media_viewer_transform.reset(None);
         } else if let Some(destination) = destination {
             self.media_viewer = Some(destination);
+        } else {
+            self.media_viewer_transform.key = Some(key);
+            self.media_viewer_transform.zoom = zoom;
+            self.media_viewer_transform.offset = offset;
         }
     }
 

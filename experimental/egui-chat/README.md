@@ -54,6 +54,18 @@ mkdir -p "$sandbox/home" "$sandbox/data"
 OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-unread-divider
 ```
 
+Para conferir os eventos de serviço centralizados sem abrir um perfil ou conectar à rede, use os fixtures cache-only. O primeiro mostra entrada, fixação e adição de membros em um grupo; o segundo mostra criação e fixação em um canal. Os eventos correspondem às ações que o núcleo já converte em texto:
+
+```sh
+sandbox=$(mktemp -d)
+mkdir -p "$sandbox/home" "$sandbox/data"
+OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-service-messages
+```
+
+Para conferir a variante de canal, crie outro diretório temporário e troque a opção final por `--fixture-service-channel`.
+
+![Eventos de serviço sintéticos centralizados no histórico](screenshots/service-message-cards.png)
+
 ```sh
 cargo run --release --locked --manifest-path experimental/egui-chat/Cargo.toml -- --cache
 ```

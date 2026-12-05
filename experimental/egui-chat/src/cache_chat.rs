@@ -2164,6 +2164,50 @@ fn fixture_message(peer: i64, id: i32, text: &str, date: i64) -> MessageRow {
     }
 }
 
+fn service_messages_fixture_data(channel: bool) -> (DialogRow, Vec<MessageRow>) {
+    const FIXTURE_NOW: i64 = 1_796_400_000;
+    let peer = if channel { -73 } else { -72 };
+    let (mut dialog, _, _) = pinned_fixture_data();
+    dialog.id = peer;
+    dialog.kind = if channel { "channel" } else { "group" }.into();
+    dialog.title = if channel {
+        "Aurora Updates".into()
+    } else {
+        "Projeto Aurora".into()
+    };
+    let events = if channel {
+        [
+            (1, "Channel «Aurora Updates» created", false),
+            (2, "Marina pinned a message", false),
+            (3, "You pinned a message", true),
+        ]
+    } else {
+        [
+            (1, "Marina joined the group", false),
+            (2, "You pinned a message", true),
+            (3, "Marina added members", false),
+        ]
+    };
+    let history = events
+        .into_iter()
+        .map(|(id, text, outgoing)| {
+            let mut row =
+                fixture_message(peer, id, text, FIXTURE_NOW - i64::from(3 - id) * 300);
+            row.kind = "service".into();
+            row.outgoing = outgoing;
+            row.sender_id = Some(if outgoing { 41 } else { 42 });
+            row.sender_name = if outgoing { "You" } else { "Marina" }.into();
+            row.reply_to_id = None;
+            row
+        })
+        .collect::<Vec<_>>();
+    dialog.last_text = history.last().map_or_else(String::new, |row| row.text.clone());
+    dialog.last_date = FIXTURE_NOW;
+    dialog.last_outgoing = history.last().is_some_and(|row| row.outgoing);
+    dialog.last_id = history.last().map_or(0, |row| row.id);
+    (dialog, history)
+}
+
 fn sticker_history_fixture_data() -> (DialogRow, Vec<MessageRow>) {
     const PEER: i64 = -83;
     const FIXTURE_NOW: i64 = 1_796_400_000;
@@ -5037,6 +5081,8 @@ impl CacheChat {
         chat_context_actions_fixture: bool,
         history_scrollbar_fixture: bool,
         login_qr_fixture: bool,
+        service_messages_fixture: bool,
+        service_channel_fixture: bool,
     ) -> Self {
         let mut shortcut_bindings = if shortcut_editor_fixture {
             BTreeMap::new()
@@ -5112,6 +5158,7 @@ impl CacheChat {
             || italic_entities_fixture
             || login_fixture
             || attachment_queue_fixture
+            || service_messages_fixture
             || history_scrollbar_fixture;
         let sticker_fixture_without_isolated_home = sticker_history_fixture
             && std::env::var_os("OXIGRAM_HOME").is_none();
@@ -5136,6 +5183,7 @@ impl CacheChat {
             || italic_entities_fixture
             || login_fixture
             || attachment_queue_fixture
+            || service_messages_fixture
             || history_scrollbar_fixture
         {
             None
@@ -5469,7 +5517,16 @@ impl CacheChat {
             qr_login_next_poll: None,
             qr_login_error: None,
         };
-        if unread_divider_fixture {
+        if service_messages_fixture {
+            let (dialog, history) = service_messages_fixture_data(service_channel_fixture);
+            app.peer = Some(dialog.id);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            app.filter();
+            app.more = false;
+        } else if unread_divider_fixture {
             let (dialog, history) = unread_divider_fixture_data();
             app.peer = Some(dialog.id);
             app.dialogs = vec![dialog];
@@ -13271,6 +13328,9 @@ impl CacheChat {
                 let row = &self.history[index];
                 let bounds = output.bounds;
                 let key = (row.peer_id, row.id);
+                if row.kind == "service" {
+                    continue;
+                }
                 if let Some(progress) = self.download_progress.get(&key)
                     && let Some(media_rect) = output.media_rect
                 {

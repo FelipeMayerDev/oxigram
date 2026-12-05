@@ -41,11 +41,14 @@ fn main() -> eframe::Result {
     let audio_fixture = std::env::args().any(|arg| arg == "--fixture-audio-playback");
     let read_state_menu_fixture = std::env::args().any(|arg| arg == "--fixture-read-state-menu");
     let passcode_lock_fixture = std::env::args().any(|arg| arg == "--fixture-passcode-lock");
+    let download_progress_fixture = std::env::args()
+        .any(|arg| arg == "--fixture-download-progress");
     let live = !document_fixture
         && !poll_fixture
         && !audio_fixture
         && !read_state_menu_fixture
         && !passcode_lock_fixture
+        && !download_progress_fixture
         && std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
@@ -79,6 +82,7 @@ fn main() -> eframe::Result {
         || audio_fixture
         || read_state_menu_fixture
         || passcode_lock_fixture
+        || download_progress_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
     let title = if read_state_menu_fixture {
@@ -168,6 +172,7 @@ fn main() -> eframe::Result {
                     folder_unread_fixture,
                     read_state_menu_fixture,
                     passcode_lock_fixture,
+                    download_progress_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

@@ -124,6 +124,12 @@ Para conferir o visualizador de mídia sem abrir um perfil, use a fixture sinté
 cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-media
 ```
 
+Para conferir o estado visual de um download em andamento sem iniciar um download, use a fixture sintética em memória:
+
+```sh
+cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-download-progress
+```
+
 ## Sessão do Telegram
 
 ```sh

@@ -4770,6 +4770,7 @@ pub struct CacheChat {
     notification_preferences: NotificationPreferences,
     notifications_fixture: bool,
     info_notifications_fixture: bool,
+    info_presence_fixture: bool,
     proxy_entries: Vec<ProxyConfig>,
     active_proxy: Option<usize>,
     proxy_add_open: bool,
@@ -5022,6 +5023,8 @@ impl CacheChat {
         proxy_settings_fixture: bool,
         notifications_fixture: bool,
         info_notifications_fixture: bool,
+        info_presence_fixture: bool,
+        info_presence_last_seen_fixture: bool,
         typing_preview_fixture: bool,
         reply_preview_fixture: bool,
         viewer_filmstrip_fixture: bool,
@@ -5102,6 +5105,7 @@ impl CacheChat {
             || proxy_settings_fixture
             || notifications_fixture
             || info_notifications_fixture
+            || info_presence_fixture
             || typing_preview_fixture
             || reply_preview_fixture
             || viewer_filmstrip_fixture
@@ -5127,6 +5131,7 @@ impl CacheChat {
             || proxy_settings_fixture
             || notifications_fixture
             || info_notifications_fixture
+            || info_presence_fixture
             || typing_preview_fixture
             || reply_preview_fixture
             || connection_status_fixture
@@ -5307,6 +5312,7 @@ impl CacheChat {
             notification_preferences,
             notifications_fixture,
             info_notifications_fixture,
+            info_presence_fixture,
             proxy_entries,
             active_proxy,
             proxy_add_open: false,
@@ -5343,7 +5349,7 @@ impl CacheChat {
             wallpaper_pattern: preferences.wallpaper_pattern,
             wallpaper_menu_open: false,
             live,
-            info_open: preferences.info_open || info_notifications_fixture,
+            info_open: preferences.info_open || info_notifications_fixture || info_presence_fixture,
             shortcuts_open: false,
             chat_menu_open: false,
             connected: false,
@@ -5659,6 +5665,32 @@ impl CacheChat {
             app.dialogs = vec![dialog];
             app.history = history;
             app.pinned = pinned;
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            app.filter();
+            app.more = false;
+        } else if info_presence_fixture {
+            let (mut dialog, history, _) = pinned_fixture_data();
+            let now = chrono::Utc::now().timestamp();
+            dialog.kind = "user".into();
+            dialog.title = if info_presence_last_seen_fixture {
+                "Rafa (demo)".into()
+            } else {
+                "Lia (demo)".into()
+            };
+            dialog.contact = true;
+            dialog.presence = Some(chats::Presence {
+                kind: if info_presence_last_seen_fixture { "offline" } else { "online" },
+                at: if info_presence_last_seen_fixture {
+                    now - 30 * 60
+                } else {
+                    now + 5 * 60
+                },
+            });
+            app.peer = Some(dialog.id);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.pinned = Pinned::default();
             app.history_established = true;
             app.history_latest_id = app.history.last().map(|row| row.id);
             app.filter();
@@ -12339,6 +12371,18 @@ impl CacheChat {
                                 .font(appearance::themed_font(ui.ctx(), appearance::STYLE_HEADING))
                                 .color(colors.text),
                         );
+                        if dialog.kind == "user"
+                            && let Some(presence) = dialog.presence.as_ref()
+                        {
+                            let (status, online) = crate::rich_text::format_presence(presence);
+                            if !status.is_empty() {
+                                ui.label(
+                                    egui::RichText::new(status)
+                                        .small()
+                                        .color(if online { ONLINE_GREEN } else { colors.muted }),
+                                );
+                            }
+                        }
                         ui.label(match dialog.kind.as_str() {
                             "group" => "Grupo",
                             "channel" => "Canal",
@@ -12541,11 +12585,7 @@ impl CacheChat {
                     ui.separator();
                     ui.label("Estado");
                     ui.label(if self.connected {
-                        dialog
-                            .presence
-                            .as_ref()
-                            .map(|presence| crate::rich_text::format_presence(presence).0)
-                            .unwrap_or_else(|| "Conectado".to_owned())
+                        "Conectado".to_owned()
                     } else if self.live {
                         "Histórico em cache".to_owned()
                     } else {
@@ -14773,7 +14813,7 @@ impl eframe::App for CacheChat {
         if self.contacts_open {
             self.contacts_page(ui);
         } else {
-        let columns = if self.info_notifications_fixture {
+        let columns = if self.info_notifications_fixture || self.info_presence_fixture {
             crate::layout::Columns::Small
         } else {
             crate::layout::Columns::for_width(width, self.info_open, info_width)
@@ -14784,7 +14824,7 @@ impl eframe::App for CacheChat {
                     .frame(egui::Frame::new().fill(theme.colors.window_bg))
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
-                        if self.info_notifications_fixture {
+                        if self.info_notifications_fixture || self.info_presence_fixture {
                             self.info_panel(ui);
                         } else if self.global_search_open {
                             self.global_search_surface(ui);

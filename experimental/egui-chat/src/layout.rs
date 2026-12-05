@@ -163,6 +163,7 @@ pub struct Preferences {
     pub notification_sender: bool,
     pub message_preview: bool,
     pub include_muted_chats: bool,
+    pub autostart: bool,
     pub shortcut_bindings: BTreeMap<
         crate::shortcuts::ShortcutAction,
         crate::shortcuts::ShortcutBinding,
@@ -183,6 +184,7 @@ impl Default for Preferences {
             notification_sender: true,
             message_preview: true,
             include_muted_chats: false,
+            autostart: false,
             shortcut_bindings: BTreeMap::new(),
             auto_lock_duration: AutoLockDuration::Never,
         }

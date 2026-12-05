@@ -50,7 +50,9 @@ fn main() -> eframe::Result {
         .any(|arg| arg == "--fixture-download-progress");
     let proxy_settings_fixture = std::env::args().any(|arg| arg == "--fixture-proxy-settings");
     let notifications_fixture = std::env::args().any(|arg| arg == "--fixture-notifications");
-    let live = !document_fixture
+    let typing_preview_fixture = std::env::args().any(|arg| arg == "--fixture-typing-preview");
+    let live = !typing_preview_fixture
+        && !document_fixture
         && !poll_fixture
         && !audio_fixture
         && !sticker_history_fixture
@@ -98,6 +100,7 @@ fn main() -> eframe::Result {
         || download_progress_fixture
         || proxy_settings_fixture
         || notifications_fixture
+        || typing_preview_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
     let title = if voice_recording_fixture {
@@ -110,6 +113,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · proxies de demonstração"
     } else if notifications_fixture {
         "Oxigram · egui · notificações de demonstração"
+    } else if typing_preview_fixture {
+        "Oxigram · egui · atividade de demonstração"
     } else if special_media_fixture {
         "Oxigram · egui · mídia especial de demonstração"
     } else if contacts_fixture {
@@ -222,6 +227,7 @@ fn main() -> eframe::Result {
                     voice_recording_fixture,
                     proxy_settings_fixture,
                     notifications_fixture,
+                    typing_preview_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

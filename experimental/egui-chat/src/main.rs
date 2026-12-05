@@ -21,6 +21,7 @@ mod photo_menu;
 mod rich_text;
 #[path = "../../../native/src/voice_recording.rs"]
 mod voice_recording;
+mod shortcuts;
 
 #[cfg(target_os = "linux")]
 #[allow(dead_code)]
@@ -53,6 +54,7 @@ fn main() -> eframe::Result {
     let proxy_settings_fixture = std::env::args().any(|arg| arg == "--fixture-proxy-settings");
     let notifications_fixture = std::env::args().any(|arg| arg == "--fixture-notifications");
     let typing_preview_fixture = std::env::args().any(|arg| arg == "--fixture-typing-preview");
+    let shortcut_editor_fixture = std::env::args().any(|arg| arg == "--fixture-shortcut-editor");
     let live = !typing_preview_fixture
         && !reply_preview_fixture
         && !document_fixture
@@ -66,6 +68,7 @@ fn main() -> eframe::Result {
         && !proxy_settings_fixture
         && !notifications_fixture
         && !viewer_filmstrip_fixture
+        && !shortcut_editor_fixture
         && std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
@@ -107,9 +110,12 @@ fn main() -> eframe::Result {
         || typing_preview_fixture
         || reply_preview_fixture
         || viewer_filmstrip_fixture
+        || shortcut_editor_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
-    let title = if viewer_filmstrip_fixture {
+    let title = if shortcut_editor_fixture {
+        "Oxigram · egui · keyboard shortcuts demo"
+    } else if viewer_filmstrip_fixture {
         "Oxigram · egui · visualizador de mídia de demonstração"
     } else if reply_preview_fixture {
         "Oxigram · egui · resposta de demonstração"
@@ -144,7 +150,9 @@ fn main() -> eframe::Result {
     } else {
         "Oxigram · egui + FastFrame · release"
     };
-    let app_id = if voice_recording_fixture {
+    let app_id = if shortcut_editor_fixture {
+        "app.oxigram.egui.shortcut-editor-preview"
+    } else if voice_recording_fixture {
         "app.oxigram.egui.voice-recording-preview"
     } else if read_state_menu_fixture {
         "app.oxigram.egui.read-state-menu-preview"
@@ -240,6 +248,7 @@ fn main() -> eframe::Result {
                     typing_preview_fixture,
                     reply_preview_fixture,
                     viewer_filmstrip_fixture,
+                    shortcut_editor_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

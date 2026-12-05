@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 pub const MIN_DIALOG_WIDTH: f32 = 260.0;
 pub const MIN_HISTORY_WIDTH: f32 = 380.0;
@@ -125,6 +126,10 @@ pub struct Preferences {
     pub notification_sender: bool,
     pub message_preview: bool,
     pub include_muted_chats: bool,
+    pub shortcut_bindings: BTreeMap<
+        crate::shortcuts::ShortcutAction,
+        crate::shortcuts::ShortcutBinding,
+    >,
 }
 
 impl Default for Preferences {
@@ -140,6 +145,7 @@ impl Default for Preferences {
             notification_sender: true,
             message_preview: true,
             include_muted_chats: false,
+            shortcut_bindings: BTreeMap::new(),
         }
     }
 }

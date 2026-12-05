@@ -44,6 +44,7 @@ mod update;
 mod layout_shot;
 mod video;
 mod voice;
+mod voice_recording;
 mod gifs;
 mod picker;
 mod pinned;

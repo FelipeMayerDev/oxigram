@@ -54,6 +54,43 @@ fn format_cache_size(bytes: u64) -> String {
         format!("{value:.1} {}", UNITS[unit])
     }
 }
+
+fn fixture_voice_bars() -> Vec<f32> {
+    [
+        0.18, 0.32, 0.54, 0.39, 0.72, 0.48, 0.28, 0.62, 0.86, 0.45, 0.31, 0.68, 0.52, 0.91,
+        0.57, 0.34, 0.76, 0.43, 0.63, 0.29, 0.82, 0.49, 0.36, 0.71, 0.55, 0.93, 0.44, 0.26,
+        0.65, 0.51, 0.78, 0.38, 0.59, 0.31, 0.73, 0.47, 0.88, 0.56, 0.33, 0.69, 0.42, 0.81,
+    ]
+    .to_vec()
+}
+
+fn format_voice_duration(duration: Duration) -> String {
+    let seconds = duration.as_secs();
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+fn paint_voice_waveform(ui: &mut Ui, bars: &[f32], width: f32) {
+    let theme = crate::dev_style::current(ui.ctx());
+    let (rect, _) = ui.allocate_exact_size(vec2(width, 30.0), egui::Sense::hover());
+    let Some((first, rest)) = bars.split_first() else {
+        return;
+    };
+    let count = rest.len() + 1;
+    let gap = 2.0;
+    let bar_width = ((rect.width() - gap * (count - 1) as f32) / count as f32).max(1.0);
+    for (index, value) in std::iter::once(first).chain(rest).enumerate() {
+        let height = 4.0 + value.clamp(0.0, 1.0) * 22.0;
+        let x = rect.left() + index as f32 * (bar_width + gap) + bar_width / 2.0;
+        ui.painter().line_segment(
+            [
+                pos2(x, rect.center().y - height / 2.0),
+                pos2(x, rect.center().y + height / 2.0),
+            ],
+            egui::Stroke::new(bar_width.min(2.6), theme.colors.accent),
+        );
+    }
+}
+
 const EMOJI_CATEGORIES: &[(&str, &str, &[(&str, &str)])] = &[
     (
         "Recentes",
@@ -657,6 +694,18 @@ enum Request {
         text: String,
         reply: Option<i32>,
     },
+    PrepareVoice {
+        peer: i64,
+        sequence: u64,
+        samples: Vec<f32>,
+        sample_rate: u32,
+    },
+    SendVoice {
+        peer: i64,
+        sequence: u64,
+        reply: Option<i32>,
+        voice: crate::voice_recording::Encoded,
+    },
     Edit {
         peer: i64,
         id: i32,
@@ -804,6 +853,16 @@ enum Update {
         peer: i64,
         result: Result<Option<MessageRow>, String>,
     },
+    VoicePrepared {
+        peer: i64,
+        sequence: u64,
+        result: Result<crate::voice_recording::Encoded, String>,
+    },
+    VoiceSent {
+        peer: i64,
+        sequence: u64,
+        result: Result<MessageRow, String>,
+    },
     Action(Result<(), String>),
     SignedOut(Result<(), String>),
     Locked,
@@ -817,6 +876,27 @@ impl PasscodeSecret {
     fn expose(&self) -> &str {
         &self.0
     }
+}
+
+struct VoiceDraft {
+    peer: i64,
+    sequence: u64,
+    reply: Option<i32>,
+    state: VoiceState,
+}
+
+enum VoiceState {
+    Recording(crate::voice_recording::Capture),
+    Preparing { duration: Duration },
+    Preview(VoicePreview),
+    Sending(VoicePreview),
+    Fixture(VoicePreview),
+}
+
+struct VoicePreview {
+    encoded: Option<crate::voice_recording::Encoded>,
+    duration: Duration,
+    bars: Vec<f32>,
 }
 
 impl Drop for PasscodeSecret {
@@ -1749,6 +1829,8 @@ fn worker(ctx: egui::Context, live: bool) -> (mpsc::Sender<Request>, mpsc::Recei
                 },
                 Request::Contacts
                 | Request::Send { .. }
+                | Request::PrepareVoice { .. }
+                | Request::SendVoice { .. }
                 | Request::Edit { .. }
                 | Request::Read(_)
                 | Request::Unread(_)
@@ -2041,6 +2123,53 @@ fn online_worker(
                     .map(Some)
                     .map_err(live_error),
             }),
+            Request::PrepareVoice {
+                peer,
+                sequence,
+                samples,
+                sample_rate,
+            } => {
+                let sink = sink.clone();
+                runtime.spawn(async move {
+                    let result = tokio::task::spawn_blocking(move || {
+                        crate::voice_recording::encode(samples, sample_rate)
+                    })
+                    .await
+                    .map_err(|error| error.to_string())
+                    .and_then(|result| result);
+                    sink.publish(Update::VoicePrepared {
+                        peer,
+                        sequence,
+                        result,
+                    });
+                });
+            }
+            Request::SendVoice {
+                peer,
+                sequence,
+                reply,
+                voice,
+            } => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let result = actions::send_voice(
+                        &telegram,
+                        peer,
+                        reply,
+                        voice.bytes,
+                        voice.duration,
+                        voice.waveform,
+                    )
+                    .await
+                    .map_err(live_error);
+                    sink.publish(Update::VoiceSent {
+                        peer,
+                        sequence,
+                        result,
+                    });
+                });
+            }
             Request::Edit { peer, id, text } => sink.publish(Update::Sent {
                 peer,
                 result: runtime
@@ -3730,6 +3859,8 @@ pub struct CacheChat {
     composing: Option<(i32, bool)>,
     editing_draft: ComposerDraft,
     sending: Option<i64>,
+    voice: Option<VoiceDraft>,
+    voice_sequence: u64,
     attachments: HashMap<i64, PathBuf>,
     picker: PickerState,
     media_viewer: Option<MediaKey>,
@@ -3889,6 +4020,7 @@ impl CacheChat {
         read_state_menu_fixture: bool,
         passcode_lock_fixture: bool,
         download_progress_fixture: bool,
+        voice_recording_fixture: bool,
     ) -> Self {
         let interface_scale_preference = preferences
             .interface_scale
@@ -3916,12 +4048,14 @@ impl CacheChat {
             || folder_unread_fixture
             || read_state_menu_fixture
             || passcode_lock_fixture
-            || download_progress_fixture;
+            || download_progress_fixture
+            || voice_recording_fixture;
         let sticker_fixture_without_isolated_home = sticker_history_fixture
             && std::env::var_os("OXIGRAM_HOME").is_none();
         let local_cache_root = if read_state_menu_fixture
             || passcode_lock_fixture
             || download_progress_fixture
+            || voice_recording_fixture
             || sticker_fixture_without_isolated_home
         {
             None
@@ -4078,6 +4212,8 @@ impl CacheChat {
             composing: None,
             editing_draft: ComposerDraft::default(),
             sending: None,
+            voice: None,
+            voice_sequence: 0,
             attachments: HashMap::new(),
             picker: PickerState::new(ctx),
             media_viewer: None,
@@ -4374,6 +4510,19 @@ impl CacheChat {
             app.filter();
             app.more = false;
         }
+        if voice_recording_fixture {
+            let peer = app.peer.unwrap_or(-71);
+            app.voice = Some(VoiceDraft {
+                peer,
+                sequence: app.voice_sequence,
+                reply: None,
+                state: VoiceState::Fixture(VoicePreview {
+                    encoded: None,
+                    duration: Duration::from_secs(4),
+                    bars: fixture_voice_bars(),
+                }),
+            });
+        }
         app
     }
 
@@ -4656,6 +4805,7 @@ impl CacheChat {
     }
 
     fn open(&mut self, peer: i64) {
+        self.cancel_voice();
         self.peer = Some(peer);
         self.info_media_tab = SharedMediaTab::default();
         self.reply_highlight = None;
@@ -4960,6 +5110,7 @@ impl CacheChat {
         self.folders.clear();
         self.active_folder = None;
         self.archived = false;
+        self.cancel_voice();
         self.peer = None;
         self.peer_info.clear();
         self.peer_info_requested.clear();
@@ -5337,6 +5488,11 @@ impl CacheChat {
                 Update::Connected(result) => {
                     self.connected = result.is_ok();
                     self.error = result.err();
+                    if !self.connected && self.voice.as_ref().is_some_and(|voice| {
+                        matches!(&voice.state, VoiceState::Recording(_))
+                    }) {
+                        self.cancel_voice();
+                    }
                     if self.connected
                         && self.global_search_open
                         && self.global_query.trim().chars().count() >= 2
@@ -5416,6 +5572,64 @@ impl CacheChat {
                             }
                         }
                         Err(error) => self.error = Some(error),
+                    }
+                }
+                Update::VoicePrepared { peer, sequence, result }
+                    if self.voice.as_ref().is_some_and(|voice| {
+                        voice.peer == peer
+                            && voice.sequence == sequence
+                            && matches!(&voice.state, VoiceState::Preparing { .. })
+                    }) => match result {
+                        Ok(encoded) => {
+                            if let Some(voice) = &mut self.voice {
+                                voice.state = VoiceState::Preview(VoicePreview {
+                                    duration: encoded.duration,
+                                    bars: crate::voice_recording::waveform_bars(&encoded.waveform, 42),
+                                    encoded: Some(encoded),
+                                });
+                            }
+                        }
+                        Err(error) => {
+                            self.voice = None;
+                            self.error = Some(format!("Não foi possível preparar o áudio. {error}"));
+                        }
+                    },
+                Update::VoiceSent { peer, sequence, result } => {
+                    self.sending = None;
+                    let current = self.voice.as_ref().is_some_and(|voice| {
+                        voice.peer == peer
+                            && voice.sequence == sequence
+                            && matches!(&voice.state, VoiceState::Sending(_))
+                    });
+                    let reply = self.voice.as_ref()
+                        .filter(|voice| voice.peer == peer && voice.sequence == sequence)
+                        .and_then(|voice| voice.reply);
+                    match result {
+                        Ok(row) => {
+                            if current {
+                                self.voice = None;
+                            }
+                            if self.peer == Some(peer) {
+                                self.upsert(row);
+                                self.force_latest = true;
+                                if reply.is_some_and(|id| self.composing == Some((id, false))) {
+                                    self.composing = None;
+                                }
+                            }
+                        }
+                        Err(error) => {
+                            if current {
+                                if let Some(draft) = self.voice.take() {
+                                    let VoiceDraft { peer, sequence, reply, state } = draft;
+                                    let state = match state {
+                                        VoiceState::Sending(preview) => VoiceState::Preview(preview),
+                                        state => state,
+                                    };
+                                    self.voice = Some(VoiceDraft { peer, sequence, reply, state });
+                                }
+                            }
+                            self.error = Some(error);
+                        }
                     }
                 }
                 Update::Action(result) => {
@@ -5980,6 +6194,141 @@ impl CacheChat {
         }
     }
 
+    fn cancel_voice(&mut self) {
+        self.voice_sequence = self.voice_sequence.wrapping_add(1);
+        self.voice = None;
+    }
+
+    fn start_voice(&mut self, peer: i64) {
+        if !self.live || !self.connected || self.voice.is_some() || self.sending == Some(peer) {
+            return;
+        }
+        let capture = match crate::voice_recording::Capture::start() {
+            Ok(capture) => capture,
+            Err(error) => {
+                self.error = Some(format!("Não foi possível abrir o microfone. {error}"));
+                return;
+            }
+        };
+        self.voice_sequence = self.voice_sequence.wrapping_add(1);
+        self.voice = Some(VoiceDraft {
+            peer,
+            sequence: self.voice_sequence,
+            reply: self.composing.and_then(|(id, editing)| (!editing).then_some(id)),
+            state: VoiceState::Recording(capture),
+        });
+    }
+
+    fn stop_voice(&mut self) {
+        let Some(VoiceDraft {
+            peer,
+            sequence,
+            reply,
+            state: VoiceState::Recording(capture),
+        }) = self.voice.take()
+        else {
+            return;
+        };
+        let duration = capture.elapsed();
+        let (samples, sample_rate) = capture.stop();
+        if samples.len() < sample_rate as usize / 4 {
+            self.error = Some("A gravação ficou curta demais para enviar.".into());
+            return;
+        }
+        if self.request.send(Request::PrepareVoice {
+            peer,
+            sequence,
+            samples,
+            sample_rate,
+        }).is_ok() {
+            self.voice = Some(VoiceDraft {
+                peer,
+                sequence,
+                reply,
+                state: VoiceState::Preparing { duration },
+            });
+        } else {
+            self.error = Some("Não foi possível preparar a mensagem de voz.".into());
+        }
+    }
+
+    fn send_recorded_voice(&mut self, peer: i64) {
+        let Some(draft) = self.voice.take() else { return };
+        let VoiceDraft { peer: draft_peer, sequence, reply, state } = draft;
+        if draft_peer != peer {
+            self.voice = Some(VoiceDraft { peer: draft_peer, sequence, reply, state });
+            return;
+        }
+        let preview = match state {
+            VoiceState::Preview(preview) => preview,
+            state => {
+                self.voice = Some(VoiceDraft { peer: draft_peer, sequence, reply, state });
+                return;
+            }
+        };
+        let Some(encoded) = preview.encoded.as_ref().cloned() else {
+            self.voice = Some(VoiceDraft {
+                peer: draft_peer,
+                sequence,
+                reply,
+                state: VoiceState::Preview(preview),
+            });
+            return;
+        };
+        let result = self.request.send(Request::SendVoice { peer, sequence, reply, voice: encoded });
+        let state = if result.is_ok() {
+            self.sending = Some(peer);
+            VoiceState::Sending(preview)
+        } else {
+            self.error = Some("Não foi possível enviar a mensagem de voz.".into());
+            VoiceState::Preview(preview)
+        };
+        self.voice = Some(VoiceDraft { peer: draft_peer, sequence, reply, state });
+    }
+
+    fn voice_bar(&mut self, ui: &mut Ui, peer: i64) {
+        let Some(voice) = self.voice.as_ref().filter(|voice| voice.peer == peer) else { return };
+        let theme = crate::dev_style::current(ui.ctx());
+        let mut action = None;
+        ui.horizontal_centered(|ui| match &voice.state {
+            VoiceState::Recording(capture) => {
+                ui.colored_label(theme.colors.danger, format!("● Gravando {}", format_voice_duration(capture.elapsed())));
+                if ui.button("Parar").clicked() { action = Some(1); }
+                if ui.button("Cancelar").clicked() { action = Some(2); }
+            }
+            VoiceState::Preparing { duration } => {
+                ui.spinner();
+                ui.label(format!("Preparando prévia · {}", format_voice_duration(*duration)));
+                if ui.button("Cancelar").clicked() { action = Some(2); }
+            }
+            VoiceState::Preview(preview) => {
+                ui.label("Mensagem de voz");
+                paint_voice_waveform(ui, &preview.bars, 180.0);
+                ui.label(format_voice_duration(preview.duration));
+                if ui.button("Enviar").clicked() { action = Some(3); }
+                if ui.button("Cancelar").clicked() { action = Some(2); }
+            }
+            VoiceState::Sending(preview) => {
+                paint_voice_waveform(ui, &preview.bars, 150.0);
+                ui.spinner();
+                ui.label("Enviando mensagem de voz…");
+            }
+            VoiceState::Fixture(preview) => {
+                ui.label("Prévia de mensagem de voz");
+                paint_voice_waveform(ui, &preview.bars, 180.0);
+                ui.label(format_voice_duration(preview.duration));
+                ui.add_enabled(false, egui::Button::new("Enviar"));
+                ui.add_enabled(false, egui::Button::new("Cancelar"));
+            }
+        });
+        if action == Some(1) { self.stop_voice(); }
+        else if action == Some(2) { self.cancel_voice(); }
+        else if action == Some(3) { self.send_recorded_voice(peer); }
+        if self.voice.as_ref().is_some_and(|voice| voice.peer == peer && matches!(voice.state, VoiceState::Recording(_))) {
+            ui.ctx().request_repaint_after(Duration::from_millis(200));
+        }
+    }
+
     fn composer(&mut self, ui: &mut Ui) {
         let theme = crate::dev_style::current(ui.ctx());
         let composer_height = theme.metrics.composer_height;
@@ -5991,6 +6340,28 @@ impl CacheChat {
         {
             return;
         }
+        if self.voice.as_ref().is_some_and(|voice| voice.peer != peer) {
+            self.cancel_voice();
+        }
+        let microphone_failed = self.voice.as_ref().is_some_and(|voice| {
+            matches!(&voice.state, VoiceState::Recording(capture) if capture.failed())
+        });
+        if microphone_failed {
+            self.cancel_voice();
+            self.error = Some("O microfone foi desconectado.".into());
+        }
+        let recording_reached_limit = self.voice.as_ref().is_some_and(|voice| {
+            matches!(&voice.state, VoiceState::Recording(capture)
+                if capture.elapsed().as_secs() >= u64::from(crate::voice_recording::MAX_SECONDS))
+        });
+        if recording_reached_limit {
+            if let Some(VoiceDraft { state: VoiceState::Recording(capture), .. }) = self.voice.as_ref() {
+                capture.pause();
+            }
+            self.stop_voice();
+        }
+        self.voice_bar(ui, peer);
+        let voice_active = self.voice.as_ref().is_some_and(|voice| voice.peer == peer);
         let editing = self.composing.is_some_and(|(_, edit)| edit);
         if self.live && !editing
             && let Some(dialog) = self.dialogs.iter().find(|dialog| dialog.id == peer)
@@ -6182,7 +6553,9 @@ impl CacheChat {
             });
         }
 
-        let can_attach = !matches!(self.composing, Some((_, true))) && self.sending != Some(peer);
+        let can_attach = !matches!(self.composing, Some((_, true)))
+            && self.sending != Some(peer)
+            && !voice_active;
         if can_attach
             && let Some(path) = ui.input(|input| {
                 input
@@ -6209,6 +6582,7 @@ impl CacheChat {
                 }
             });
         }
+        let mut begin_voice = false;
         ui.horizontal_centered(|ui| {
             let button_size = composer_height - 12.0;
             let (attach_rect, _) = ui.allocate_exact_size(
@@ -6251,7 +6625,7 @@ impl CacheChat {
                     "composer-emoji",
                     Icon::Emoji,
                     theme.colors.menu_icon,
-                    self.sending != Some(peer),
+                    self.sending != Some(peer) && !voice_active,
                 ),
                 "Emoji, stickers e GIFs",
             );
@@ -6274,7 +6648,7 @@ impl CacheChat {
                         &mut refocus_editor,
                     );
                 });
-            let enabled = self.sending != Some(peer);
+            let enabled = self.sending != Some(peer) && !voice_active;
             let text_width = (ui.available_width() - button_size - 8.0).max(100.0);
             let max_draft_height =
                 (ui.text_style_height(&egui::TextStyle::Body) * 6.0).max(button_size);
@@ -6500,8 +6874,35 @@ impl CacheChat {
                 vec2(button_size, button_size),
                 egui::Sense::hover(),
             );
-            let send = crate::widgets::send_button(ui, button, Icon::Send, ready);
-            if ready && (send || send_shortcut) {
+            let empty_composer = draft.text.trim().is_empty() && attachment.is_none() && !editing;
+            let can_record = self.live
+                && self.connected
+                && self.sending.is_none()
+                && !voice_active
+                && empty_composer;
+            let clicked = if empty_composer {
+                let mic = appearance::on_hover_text(
+                    icon_button(
+                        ui,
+                        Rect::from_center_size(button.center(), vec2(36.0, 36.0)),
+                        "composer-voice-record",
+                        Icon::Voice,
+                        theme.colors.menu_icon,
+                        can_record,
+                    ),
+                    if can_record {
+                        "Gravar mensagem de voz"
+                    } else {
+                        "Conecte-se para gravar uma mensagem de voz"
+                    },
+                );
+                begin_voice = can_record && mic.clicked();
+                false
+            } else {
+                let send = crate::widgets::send_button(ui, button, Icon::Send, ready);
+                ready && (send || send_shortcut)
+            };
+            if clicked {
                 let text = draft.text.clone();
                 let request = match self.composing {
                     Some((id, true)) => Request::Edit { peer, id, text },
@@ -6523,6 +6924,9 @@ impl CacheChat {
                 }
             }
         });
+        if begin_voice {
+            self.start_voice(peer);
+        }
     }
 
     fn action_windows(&mut self, ctx: &egui::Context) {
@@ -9680,6 +10084,7 @@ impl CacheChat {
                 true,
             );
             if back.clicked() {
+                self.cancel_voice();
                 self.peer = None;
                 self.composing = None;
                 self.search_open = false;
@@ -9894,8 +10299,18 @@ impl CacheChat {
             };
             let draft_rows = draft_text.matches('\n').count().saturating_add(1).clamp(1, 6);
             let line_height = ui.text_style_height(&egui::TextStyle::Body);
+            let voice_height = if self
+                .voice
+                .as_ref()
+                .is_some_and(|voice| Some(voice.peer) == self.peer)
+            {
+                42.0
+            } else {
+                0.0
+            };
             let panel_height = composer_height.max(line_height * draft_rows as f32 + 12.0)
                 + 40.0
+                + voice_height
                 + if link_open { 32.0 } else { 0.0 };
             egui::Panel::bottom("composer")
                 .exact_size(panel_height)

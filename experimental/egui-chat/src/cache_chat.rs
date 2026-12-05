@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
@@ -4270,6 +4270,10 @@ pub struct CacheChat {
     proxy_pending_selection: Option<Option<usize>>,
     proxy_pending_remove: Option<usize>,
     proxy_settings_fixture: bool,
+    settings_shortcuts: bool,
+    shortcut_bindings: BTreeMap<crate::shortcuts::ShortcutAction, crate::shortcuts::ShortcutBinding>,
+    shortcut_capture: Option<crate::shortcuts::ShortcutAction>,
+    shortcut_conflict: Option<String>,
     cache_only: bool,
     media_cache_size: Option<u64>,
     media_cache_loading: bool,
@@ -4432,6 +4436,12 @@ fn draw_download_progress(ui: &mut Ui, media: Rect, received: u64, total: Option
     });
 }
 
+enum ShortcutCaptureResult {
+    NoKey,
+    Cancel,
+    Bind(crate::shortcuts::ShortcutBinding),
+}
+
 impl CacheChat {
     pub fn new(
         ctx: &egui::Context,
@@ -4463,7 +4473,23 @@ impl CacheChat {
         typing_preview_fixture: bool,
         reply_preview_fixture: bool,
         viewer_filmstrip_fixture: bool,
+        shortcut_editor_fixture: bool,
     ) -> Self {
+        let mut shortcut_bindings = if shortcut_editor_fixture {
+            BTreeMap::new()
+        } else {
+            preferences.shortcut_bindings.clone()
+        };
+        if shortcut_editor_fixture {
+            shortcut_bindings.insert(
+                crate::shortcuts::ShortcutAction::GlobalSearch,
+                crate::shortcuts::ShortcutBinding::new("K", true, false, false),
+            );
+            shortcut_bindings.insert(
+                crate::shortcuts::ShortcutAction::ShowContacts,
+                crate::shortcuts::ShortcutBinding::new("J", true, false, true),
+            );
+        }
         let interface_scale_preference = preferences
             .interface_scale
             .filter(|scale| crate::dev_style::INTERFACE_SCALES.contains(scale));
@@ -4496,7 +4522,8 @@ impl CacheChat {
             || notifications_fixture
             || typing_preview_fixture
             || reply_preview_fixture
-            || viewer_filmstrip_fixture;
+            || viewer_filmstrip_fixture
+            || shortcut_editor_fixture;
         let sticker_fixture_without_isolated_home = sticker_history_fixture
             && std::env::var_os("OXIGRAM_HOME").is_none();
         let local_cache_root = if viewer_filmstrip_fixture {
@@ -4510,6 +4537,7 @@ impl CacheChat {
             || notifications_fixture
             || typing_preview_fixture
             || reply_preview_fixture
+            || shortcut_editor_fixture
         {
             None
         } else {
@@ -4662,7 +4690,10 @@ impl CacheChat {
             passcode_busy: false,
             passcode_lock_fixture,
             drawer_open: false,
-            settings_open: settings_fixture || proxy_settings_fixture || notifications_fixture,
+            settings_open: settings_fixture
+                || proxy_settings_fixture
+                || notifications_fixture
+                || shortcut_editor_fixture,
             settings_search: String::new(),
             settings_data_storage: settings_fixture && !notifications_fixture,
             settings_proxy: proxy_settings_fixture && !notifications_fixture,
@@ -4683,6 +4714,10 @@ impl CacheChat {
             proxy_pending_selection: None,
             proxy_pending_remove: None,
             proxy_settings_fixture,
+            settings_shortcuts: shortcut_editor_fixture,
+            shortcut_bindings,
+            shortcut_capture: None,
+            shortcut_conflict: None,
             cache_only: !live || synthetic_fixture,
             media_cache_size: (!live || synthetic_fixture).then_some(DEMO_CACHE_SIZE),
             media_cache_loading: false,
@@ -5725,6 +5760,9 @@ impl CacheChat {
         self.drawer_open = false;
         self.settings_open = false;
         self.settings_search.clear();
+        self.settings_shortcuts = false;
+        self.shortcut_capture = None;
+        self.shortcut_conflict = None;
         self.confirm_logout = false;
         self.signing_out = false;
         self.wallpaper_menu_open = false;
@@ -8187,6 +8225,103 @@ impl CacheChat {
         }
     }
 
+    fn shortcut_binding(&self, action: crate::shortcuts::ShortcutAction) -> crate::shortcuts::ShortcutBinding {
+        self.shortcut_bindings
+            .get(&action)
+            .cloned()
+            .unwrap_or_else(|| action.default_binding())
+    }
+
+    fn consume_shortcut(
+        &self,
+        ctx: &egui::Context,
+        action: crate::shortcuts::ShortcutAction,
+    ) -> bool {
+        let binding = self.shortcut_binding(action);
+        let mut modifiers = egui::Modifiers::NONE;
+        modifiers.ctrl = binding.ctrl;
+        modifiers.alt = binding.alt;
+        modifiers.shift = binding.shift;
+        ctx.input_mut(|input| {
+            let matches = |event: &egui::Event| match event {
+                egui::Event::Key {
+                    key,
+                    physical_key,
+                    modifiers: event_modifiers,
+                    pressed: true,
+                    ..
+                } => {
+                    let key_matches = format!("{key:?}") == binding.key
+                        || physical_key
+                            .is_some_and(|physical| format!("{physical:?}") == binding.key);
+                    key_matches && event_modifiers.matches_logically(modifiers)
+                }
+                _ => false,
+            };
+            let pressed = input.events.iter().any(matches);
+            if pressed {
+                input.events.retain(|event| !matches(event));
+            }
+            pressed
+        })
+    }
+
+    fn capture_shortcut_input(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.shortcut_capture else {
+            return;
+        };
+        let captured = ctx.input_mut(|input| {
+            let event_index = input.events.iter().position(|event| {
+                matches!(event, egui::Event::Key { pressed: true, .. })
+            });
+            let Some(event_index) = event_index else {
+                return ShortcutCaptureResult::NoKey;
+            };
+            let event = input.events.remove(event_index);
+            let egui::Event::Key { key, modifiers, .. } = event else {
+                return ShortcutCaptureResult::NoKey;
+            };
+            if key == egui::Key::Escape {
+                ShortcutCaptureResult::Cancel
+            } else {
+                ShortcutCaptureResult::Bind(crate::shortcuts::ShortcutBinding::new(
+                    &format!("{key:?}"),
+                    modifiers.ctrl,
+                    modifiers.alt,
+                    modifiers.shift,
+                ))
+            }
+        });
+        match captured {
+            ShortcutCaptureResult::NoKey => {}
+            ShortcutCaptureResult::Cancel => {
+                self.shortcut_capture = None;
+                self.shortcut_conflict = None;
+            }
+            ShortcutCaptureResult::Bind(binding) => {
+                self.shortcut_capture = None;
+                if let Some(conflict) = crate::shortcuts::ShortcutAction::ALL
+                    .into_iter()
+                    .filter(|candidate| *candidate != action)
+                    .find(|candidate| self.shortcut_binding(*candidate) == binding)
+                {
+                    self.shortcut_conflict = Some(format!(
+                        "{} is already assigned to {}.",
+                        binding.display_label(),
+                        conflict.label()
+                    ));
+                    return;
+                }
+                self.shortcut_conflict = None;
+                if binding == action.default_binding() {
+                    self.shortcut_bindings.remove(&action);
+                } else {
+                    self.shortcut_bindings.insert(action, binding);
+                }
+            }
+        }
+    }
+
     fn shortcuts_window(&mut self, ctx: &egui::Context) {
         if !self.shortcuts_open {
             return;
@@ -8200,42 +8335,31 @@ impl CacheChat {
         let modal = egui::Modal::new(egui::Id::unique("keyboard_shortcuts"))
             .frame(frame)
             .show(ctx, |ui| {
-                ui.set_width(360.0);
-                ui.heading("Atalhos do teclado");
+                ui.set_width(420.0);
+                ui.heading("Keyboard shortcuts");
                 ui.add_space(8.0);
-                for (keys, label) in [
-                    ("Ctrl+0", "Mensagens salvas"),
-                    ("Ctrl+1–8", "Abrir conversas fixadas"),
-                    ("Ctrl+9", "Abrir conversas arquivadas"),
-                    ("Alt+↑ / ↓", "Conversa anterior ou próxima"),
-                    ("Ctrl+PgUp / PgDn", "Conversa anterior ou próxima"),
-                    ("Ctrl+Alt+Home", "Ir para a primeira conversa"),
-                    ("Ctrl+Alt+End", "Ir para a última conversa"),
-                    ("Ctrl+Shift+↑ / ↓", "Pasta anterior ou próxima (conectado)"),
-                    ("Ctrl+J", "Mostrar pessoas e contatos"),
-                    ("Ctrl+L", "Bloquear o perfil protegido"),
-                    ("Ctrl+R", "Marcar conversa como lida"),
-                    ("Ctrl+S", "Guardar ou restaurar rascunho"),
-                    ("Ctrl+\\", "Abrir menu da conversa"),
-                    ("Ctrl+]", "Alternar painel Informações"),
-                    ("Ctrl+F", "Busca global"),
-                    ("Ctrl+M", "Minimizar a janela"),
-                    ("Ctrl+W / Ctrl+F4", "Fechar a janela"),
-                    ("Ctrl+Q", "Sair do Oxigram"),
-                ] {
-                    ui.horizontal(|ui| {
-                        ui.label(label);
-                        ui.with_layout(
-                            egui::Layout::right_to_left(egui::Align::Center),
-                            |ui| {
-                                ui.monospace(keys);
-                            },
-                        );
-                    });
-                    ui.separator();
+                egui::ScrollArea::vertical().max_height(430.0).show(ui, |ui| {
+                    for action in crate::shortcuts::ShortcutAction::ALL {
+                        ui.horizontal(|ui| {
+                            ui.label(action.label());
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.monospace(self.shortcut_binding(action).display_label());
+                                },
+                            );
+                        });
+                        ui.separator();
+                    }
+                });
+                ui.add_space(8.0);
+                if ui.button("Customize in Settings").clicked() {
+                    self.shortcuts_open = false;
+                    self.settings_open = true;
+                    self.settings_data_storage = false;
+                    self.settings_shortcuts = true;
                 }
-                ui.add_space(8.0);
-                if ui.button("Fechar").clicked() {
+                if ui.button("Close").clicked() {
                     self.shortcuts_open = false;
                 }
             });
@@ -8273,9 +8397,110 @@ impl CacheChat {
         });
     }
 
+    fn shortcut_settings_panel(&mut self, ui: &mut Ui) {
+        let theme = crate::dev_style::current(ui.ctx());
+        egui::Frame::new()
+            .fill(theme.colors.input_bg)
+            .stroke(egui::Stroke::new(1.0, theme.colors.border))
+            .corner_radius(10)
+            .inner_margin(egui::Margin::same(16))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Actions and key combinations").strong(),
+                    );
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            if ui
+                                .add_enabled(
+                                    !self.shortcut_bindings.is_empty(),
+                                    egui::Button::new("Restore defaults"),
+                                )
+                                .clicked()
+                            {
+                                self.shortcut_bindings.clear();
+                                self.shortcut_capture = None;
+                                self.shortcut_conflict = None;
+                            }
+                        },
+                    );
+                });
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Choose Change, then press the combination you want. Escape cancels.",
+                    )
+                    .small()
+                    .color(theme.colors.muted),
+                );
+                if let Some(conflict) = &self.shortcut_conflict {
+                    ui.add_space(6.0);
+                    ui.colored_label(theme.colors.danger, conflict);
+                }
+                ui.add_space(10.0);
+                ui.separator();
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        let mut actions = crate::shortcuts::ShortcutAction::ALL;
+                        actions.sort_by_key(|action| {
+                            !self.shortcut_bindings.contains_key(action)
+                        });
+                        for action in actions {
+                            let binding = self.shortcut_binding(action);
+                            let customized = binding != action.default_binding();
+                            egui::Frame::new()
+                                .inner_margin(egui::Margin::symmetric(4, 5))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.label(action.label());
+                                            if customized {
+                                                ui.label(
+                                                    egui::RichText::new("Customized")
+                                                        .small()
+                                                        .color(theme.colors.accent),
+                                                );
+                                            }
+                                        });
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                let capturing = self.shortcut_capture == Some(action);
+                                                let label = if capturing {
+                                                    "Press keys…"
+                                                } else {
+                                                    "Change"
+                                                };
+                                                if ui
+                                                    .add_sized(
+                                                        vec2(102.0, 30.0),
+                                                        egui::Button::new(label),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.shortcut_capture = Some(action);
+                                                    self.shortcut_conflict = None;
+                                                }
+                                                ui.monospace(binding.display_label());
+                                            },
+                                        );
+                                    });
+                                });
+                            ui.separator();
+                        }
+                    });
+            });
+    }
+
     fn settings_window(&mut self, ctx: &egui::Context) {
         if !self.settings_open {
             return;
+        }
+        let was_capturing_shortcut = self.shortcut_capture.is_some();
+        if was_capturing_shortcut {
+            self.capture_shortcut_input(ctx);
         }
         let theme = crate::dev_style::current(ctx);
         let screen = ctx.content_rect();
@@ -8331,12 +8556,15 @@ impl CacheChat {
                                             .contains(&query);
                                     let show_notifications = query.is_empty()
                                         || "notifications privacy".contains(&query);
+                                    let show_shortcuts = query.is_empty()
+                                        || "keyboard shortcuts".contains(&query);
                                     if show_chat {
                                         let row = egui::Button::new("Chat Settings")
                                             .selected(
                                                 !self.settings_data_storage
                                                     && !self.settings_proxy
-                                                    && !self.settings_notifications,
+                                                    && !self.settings_notifications
+                                                    && !self.settings_shortcuts,
                                             )
                                             .corner_radius(7);
                                         if ui
@@ -8346,6 +8574,7 @@ impl CacheChat {
                                             self.settings_data_storage = false;
                                             self.settings_proxy = false;
                                             self.settings_notifications = false;
+                                            self.settings_shortcuts = false;
                                             self.settings_search.clear();
                                         }
                                     }
@@ -8360,6 +8589,7 @@ impl CacheChat {
                                             self.settings_data_storage = false;
                                             self.settings_proxy = false;
                                             self.settings_notifications = true;
+                                            self.settings_shortcuts = false;
                                             self.settings_search.clear();
                                         }
                                     }
@@ -8385,10 +8615,26 @@ impl CacheChat {
                                             self.open_proxy_settings();
                                         }
                                     }
+                                    if show_shortcuts {
+                                        let row = egui::Button::new("Keyboard Shortcuts")
+                                            .selected(self.settings_shortcuts)
+                                            .corner_radius(7);
+                                        if ui
+                                            .add_sized(vec2(ui.available_width(), 38.0), row)
+                                            .clicked()
+                                        {
+                                            self.settings_data_storage = false;
+                                            self.settings_proxy = false;
+                                            self.settings_notifications = false;
+                                            self.settings_shortcuts = true;
+                                            self.settings_search.clear();
+                                        }
+                                    }
                                     if !show_chat
                                         && !show_data
                                         && !show_proxy
                                         && !show_notifications
+                                        && !show_shortcuts
                                     {
                                         ui.weak("No categories found");
                                     }
@@ -8399,6 +8645,7 @@ impl CacheChat {
                     ui.add_space(20.0);
                     ui.vertical(|ui| {
                         ui.set_width((size.x - 254.0).max(220.0));
+                        ui.set_min_height((size.y - 20.0).max(0.0));
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
                                 if self.settings_notifications {
@@ -8422,6 +8669,14 @@ impl CacheChat {
                                     ui.label(
                                         egui::RichText::new(
                                             "Choose a proxy for new Telegram connections.",
+                                        )
+                                        .color(theme.colors.muted),
+                                    );
+                                } else if self.settings_shortcuts {
+                                    ui.heading("Keyboard Shortcuts");
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Customize actions with key combinations that work for you.",
                                         )
                                         .color(theme.colors.muted),
                                     );
@@ -8599,6 +8854,8 @@ impl CacheChat {
                                     .color(theme.colors.muted),
                                 );
                             }
+                        } else if self.settings_shortcuts {
+                            self.shortcut_settings_panel(ui);
                         } else {
                         egui::Frame::new()
                             .fill(theme.colors.input_bg)
@@ -8738,9 +8995,11 @@ impl CacheChat {
                 self.notification_preferences,
             ));
         }
-        if close || modal.should_close() {
+        if close || (modal.should_close() && !was_capturing_shortcut) {
             self.settings_open = false;
             self.confirm_clear_cache = false;
+            self.settings_shortcuts = false;
+            self.shortcut_capture = None;
         }
         self.cache_confirmation_window(ctx);
     }
@@ -8749,6 +9008,7 @@ impl CacheChat {
         self.settings_data_storage = true;
         self.settings_proxy = false;
         self.settings_notifications = false;
+        self.settings_shortcuts = false;
         self.settings_search.clear();
         if !self.cache_only {
             self.refresh_media_cache_size();
@@ -8936,6 +9196,9 @@ impl CacheChat {
                                     Some("Criação de canais não está disponível nesta visualização."),
                                 );
                                 drop(response);
+                                let archived_shortcut = self
+                                    .shortcut_binding(crate::shortcuts::ShortcutAction::OpenArchivedChats)
+                                    .display_label();
                                 if drawer_row(
                                     ui,
                                     "drawer-contacts",
@@ -8982,7 +9245,7 @@ impl CacheChat {
                                     Icon::Archive,
                                     "Arquivados",
                                     can_interact,
-                                    Some("Ctrl+9"),
+                                    Some(&archived_shortcut),
                                     false,
                                     opacity,
                                     None,
@@ -11985,12 +12248,6 @@ impl eframe::App for CacheChat {
         {
             self.reply_highlight = None;
         }
-        let lock_shortcut = self.passcode_enabled
-            && !ui.ctx().text_edit_focused()
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::L));
-        if lock_shortcut {
-            self.lock_profile(ui.ctx());
-        }
         if self.locked {
             self.passcode_screen(ui);
             self.update_window_title(ui.ctx());
@@ -12001,6 +12258,9 @@ impl eframe::App for CacheChat {
             && !self.shortcuts_open
             && !self.settings_open
             && !self.drawer_open
+            && !self.chat_menu_open
+            && !self.wallpaper_menu_open
+            && !self.confirm_clear_cache
             && !self.confirm_logout
             && self.media_viewer.is_none()
             && self.profile_photo_viewer.is_none()
@@ -12008,21 +12268,29 @@ impl eframe::App for CacheChat {
             && self.confirm_delete.is_none()
             && self.forward.is_none()
             && self.selection.is_empty();
-        let stash_message = can_use_chat_shortcut
+        let can_use_global_shortcut = can_use_chat_shortcut
+            && !ui.ctx().text_edit_focused()
+            && !ui.ctx().egui_wants_keyboard_input();
+        if self.passcode_enabled
+            && can_use_global_shortcut
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::LockProfile)
+        {
+            self.lock_profile(ui.ctx());
+        }
+        let stash_message = can_use_global_shortcut
             && !self.contacts_open
             && self.can_stash_message()
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::S));
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::StashDraft);
         if stash_message {
             self.stash_message();
         }
-        let can_use_global_shortcut = can_use_chat_shortcut && !ui.ctx().text_edit_focused();
         let quit_window = can_use_global_shortcut
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::Q));
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::QuitApp);
         let minimize_window = can_use_global_shortcut
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::M));
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::MinimizeWindow);
         let close_window = can_use_global_shortcut
-            && (ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::W))
-                || ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::F4)));
+            && (self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::CloseWindow)
+                || self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::CloseWindowF4));
         if quit_window || close_window {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             return;
@@ -12035,64 +12303,30 @@ impl eframe::App for CacheChat {
         let mark_read = can_use_global_shortcut
             && !self.contacts_open
             && self.peer.is_some()
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::R));
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::MarkRead);
         if mark_read && let Some(peer) = self.peer {
             self.mark_read(peer);
         }
         let show_chat_menu = can_use_global_shortcut
             && !self.contacts_open
             && self.peer.is_some()
-            && ui.input_mut(|input| {
-                let ctrl_backslash = egui::Modifiers::CTRL;
-                if input.consume_key(ctrl_backslash, egui::Key::Backslash)
-                    || input.consume_key(ctrl_backslash, egui::Key::IntlBackslash)
-                {
-                    return true;
-                }
-
-                let is_physical_backslash = |event: &egui::Event| {
-                    matches!(
-                        event,
-                        egui::Event::Key {
-                            physical_key: Some(egui::Key::Backslash),
-                            modifiers,
-                            pressed: true,
-                            ..
-                        } if modifiers.matches_logically(ctrl_backslash)
-                    )
-                };
-                let pressed = input.events.iter().any(is_physical_backslash);
-                if pressed {
-                    input.events.retain(|event| !is_physical_backslash(event));
-                }
-                pressed
-            });
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::OpenChatMenu);
         if show_chat_menu {
             self.chat_menu_open = !self.chat_menu_open;
         }
         let show_contacts = can_use_global_shortcut
-            && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::J));
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::ShowContacts);
         if show_contacts {
             self.open_contacts();
         }
         let previous_folder = can_use_global_shortcut
             && !self.contacts_open
             && !self.folders.is_empty()
-            && ui.input_mut(|input| {
-                input.consume_key(
-                    egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
-                    egui::Key::ArrowUp,
-                )
-            });
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::PreviousFolder);
         let next_folder = can_use_global_shortcut
             && !self.contacts_open
             && !self.folders.is_empty()
-            && ui.input_mut(|input| {
-                input.consume_key(
-                    egui::Modifiers::CTRL | egui::Modifiers::SHIFT,
-                    egui::Key::ArrowDown,
-                )
-            });
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::NextFolder);
         if previous_folder {
             self.navigate_folder(-1);
         } else if next_folder {
@@ -12100,20 +12334,20 @@ impl eframe::App for CacheChat {
         }
         let number_shortcut = if can_use_global_shortcut && !self.contacts_open {
             [
-                (egui::Key::Num0, 0),
-                (egui::Key::Num1, 1),
-                (egui::Key::Num2, 2),
-                (egui::Key::Num3, 3),
-                (egui::Key::Num4, 4),
-                (egui::Key::Num5, 5),
-                (egui::Key::Num6, 6),
-                (egui::Key::Num7, 7),
-                (egui::Key::Num8, 8),
-                (egui::Key::Num9, 9),
+                (crate::shortcuts::ShortcutAction::SavedMessages, 0),
+                (crate::shortcuts::ShortcutAction::OpenPinnedChat1, 1),
+                (crate::shortcuts::ShortcutAction::OpenPinnedChat2, 2),
+                (crate::shortcuts::ShortcutAction::OpenPinnedChat3, 3),
+                (crate::shortcuts::ShortcutAction::OpenPinnedChat4, 4),
+                (crate::shortcuts::ShortcutAction::OpenPinnedChat5, 5),
+                (crate::shortcuts::ShortcutAction::OpenPinnedChat6, 6),
+                (crate::shortcuts::ShortcutAction::OpenPinnedChat7, 7),
+                (crate::shortcuts::ShortcutAction::OpenPinnedChat8, 8),
+                (crate::shortcuts::ShortcutAction::OpenArchivedChats, 9),
             ]
             .into_iter()
-            .find_map(|(key, number)| {
-                ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, key))
+            .find_map(|(action, number)| {
+                self.consume_shortcut(ui.ctx(), action)
                     .then_some(number)
             })
         } else {
@@ -12126,8 +12360,8 @@ impl eframe::App for CacheChat {
                 self.open_shortcut_chat(number);
             }
         }
-        let open_search =
-            ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::F));
+        let open_search = can_use_global_shortcut
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::GlobalSearch);
         if open_search {
             if !self.contacts_open && self.connected && self.peer.is_some() {
                 self.search_open = true;
@@ -12135,39 +12369,17 @@ impl eframe::App for CacheChat {
                 self.enter_global_search();
             }
         }
-        let can_navigate_chat = !self.contacts_open
-            && !self.search_open
-            && !self.shortcuts_open
-            && self.media_viewer.is_none()
-            && self.profile_photo_viewer.is_none()
-            && self.report.is_none()
-            && self.confirm_delete.is_none()
-            && self.forward.is_none()
-            && !ui.ctx().text_edit_focused();
+        let can_navigate_chat = can_use_global_shortcut;
         let previous_chat = can_navigate_chat
-            && (ui.input_mut(|input| input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowUp))
-                || ui.input_mut(|input| {
-                    input.consume_key(egui::Modifiers::CTRL, egui::Key::PageUp)
-                }));
+            && (self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::PreviousChatAlt)
+                || self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::PreviousChatPage));
         let next_chat = can_navigate_chat
-            && (ui.input_mut(|input| input.consume_key(egui::Modifiers::ALT, egui::Key::ArrowDown))
-                || ui.input_mut(|input| {
-                    input.consume_key(egui::Modifiers::CTRL, egui::Key::PageDown)
-                }));
+            && (self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::NextChatAlt)
+                || self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::NextChatPage));
         let first_chat = can_navigate_chat
-            && ui.input_mut(|input| {
-                input.consume_key(
-                    egui::Modifiers::CTRL | egui::Modifiers::ALT,
-                    egui::Key::Home,
-                )
-            });
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::FirstChat);
         let last_chat = can_navigate_chat
-            && ui.input_mut(|input| {
-                input.consume_key(
-                    egui::Modifiers::CTRL | egui::Modifiers::ALT,
-                    egui::Key::End,
-                )
-            });
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::LastChat);
         if first_chat {
             self.navigate_chat_to_edge(false);
         } else if last_chat {
@@ -12186,8 +12398,8 @@ impl eframe::App for CacheChat {
             .clamp(crate::layout::MIN_INFO_WIDTH, 392.0);
         let can_open_info = crate::layout::Columns::for_width(width, true, info_width)
             == crate::layout::Columns::Big;
-        let toggle_info =
-            ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::CloseBracket));
+        let toggle_info = can_use_global_shortcut
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::ToggleInfo);
         if toggle_info && !self.contacts_open && self.peer.is_some() {
             if can_open_info {
                 self.info_open = !self.info_open;
@@ -12293,6 +12505,7 @@ impl eframe::App for CacheChat {
                 notification_sender: self.notification_preferences.show_sender,
                 message_preview: self.notification_preferences.show_preview,
                 include_muted_chats: self.notification_preferences.include_muted,
+                shortcut_bindings: self.shortcut_bindings.clone(),
             },
         );
     }

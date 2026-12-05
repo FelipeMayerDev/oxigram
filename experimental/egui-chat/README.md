@@ -78,6 +78,12 @@ OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-
 
 Na página Proxy Settings, SOCKS5 e HTTP podem ser adicionados, removidos e selecionados. A lista fica nas preferências do egui; o proxy selecionado é salvo na configuração única já usada pelo núcleo. A seleção não testa a conexão. MTProto continua sem suporte no núcleo e não pode ser ativado nesta tela.
 
+Para pré-visualizar o editor de atalhos sem abrir um perfil ou uma conta, use a fixture cache-only. Ela mostra as combinações padrão e duas personalizadas e grava preferências somente no diretório de dados configurado para o processo:
+
+```sh
+OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-shortcut-editor
+```
+
 Para conferir o botão flutuante de mensagens novas sem abrir um perfil ou usar dados do Telegram, rode uma conversa sintética. Ela começa com mensagens anteriores e recebe três mensagens fictícias em sequência; a conversa também tem um total de não lidas anterior para confirmar que ele não entra na contagem nova:
 
 ```sh

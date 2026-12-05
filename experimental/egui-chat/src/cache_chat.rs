@@ -1562,6 +1562,8 @@ pub struct CacheChat {
     layout_width: f32,
     layout_scale: f32,
     layout_theme: Option<crate::dev_style::Theme>,
+    layout_message_text_size: crate::layout::MessageTextSize,
+    layout_large_emoji: bool,
     reply_highlight: Option<(MediaKey, Instant)>,
     pending_jump: Option<MediaKey>,
     scroll_to_message: Option<MediaKey>,
@@ -1579,6 +1581,10 @@ pub struct CacheChat {
     error: Option<String>,
     locked: bool,
     drawer_open: bool,
+    settings_open: bool,
+    settings_search: String,
+    message_text_size: crate::layout::MessageTextSize,
+    large_emoji: bool,
     confirm_logout: bool,
     signing_out: bool,
     wallpaper: TextureHandle,
@@ -1633,8 +1639,9 @@ impl CacheChat {
         ctx: &egui::Context,
         live: bool,
         dev: bool,
-        info_open: bool,
+        preferences: crate::layout::Preferences,
         pinned_fixture: bool,
+        settings_fixture: bool,
     ) -> Self {
         let (request, updates) = if pinned_fixture {
             let (request, _incoming) = mpsc::channel();
@@ -1674,6 +1681,8 @@ impl CacheChat {
             layout_width: 0.0,
             layout_scale: 0.0,
             layout_theme: None,
+            layout_message_text_size: crate::layout::MessageTextSize::Normal,
+            layout_large_emoji: false,
             reply_highlight: None,
             pending_jump: None,
             scroll_to_message: None,
@@ -1691,11 +1700,15 @@ impl CacheChat {
             error: None,
             locked: false,
             drawer_open: false,
+            settings_open: settings_fixture && pinned_fixture,
+            settings_search: String::new(),
+            message_text_size: preferences.message_text_size,
+            large_emoji: preferences.large_emoji,
             confirm_logout: false,
             signing_out: false,
             wallpaper: appearance::pattern(ctx),
             live,
-            info_open,
+            info_open: preferences.info_open,
             shortcuts_open: false,
             chat_menu_open: false,
             connected: false,
@@ -2778,6 +2791,7 @@ impl CacheChat {
                     true,
                     wrap_width,
                     theme.colors,
+                    1.0,
                 );
                 ui.fonts_mut(|fonts| fonts.layout_job(job))
             };
@@ -3374,6 +3388,187 @@ impl CacheChat {
         });
     }
 
+    fn settings_window(&mut self, ctx: &egui::Context) {
+        if !self.settings_open {
+            return;
+        }
+        let theme = crate::dev_style::current(ctx);
+        let screen = ctx.content_rect();
+        let size = vec2(
+            (screen.width() - 48.0).clamp(520.0, 780.0),
+            (screen.height() - 48.0).clamp(360.0, 560.0),
+        );
+        let frame = egui::Frame::popup(&ctx.global_style())
+            .fill(theme.colors.window_bg)
+            .inner_margin(egui::Margin::same(0))
+            .corner_radius(12)
+            .stroke(egui::Stroke::new(1.0, theme.colors.border));
+        let mut close = false;
+        let modal = egui::Modal::new(egui::Id::unique("telegram-settings"))
+            .frame(frame)
+            .backdrop_color(Color32::from_black_alpha(176))
+            .show(ctx, |ui| {
+                ui.set_min_size(size);
+                ui.set_max_size(size);
+                ui.horizontal(|ui| {
+                    egui::Frame::new()
+                        .fill(theme.colors.input_bg)
+                        .inner_margin(egui::Margin::same(16))
+                        .show(ui, |ui| {
+                            ui.set_width(194.0);
+                            ui.label(
+                                egui::RichText::new("SETTINGS")
+                                    .size(11.0)
+                                    .strong()
+                                    .color(theme.colors.muted),
+                            );
+                            ui.add_space(14.0);
+                            let search_width = ui.available_width();
+                            ui.add_sized(
+                                vec2(search_width, 34.0),
+                                egui::TextEdit::singleline(&mut self.settings_search)
+                                    .hint_text("Search settings"),
+                            );
+                            ui.add_space(12.0);
+                            ui.separator();
+                            ui.add_space(6.0);
+                            let query = self.settings_search.trim().to_lowercase();
+                            if query.is_empty() || "chat settings".contains(&query) {
+                                let row = egui::Button::new("Chat Settings")
+                                    .selected(true)
+                                    .corner_radius(7);
+                                if ui.add_sized(vec2(ui.available_width(), 38.0), row).clicked() {
+                                    self.settings_search.clear();
+                                }
+                            } else {
+                                ui.weak("No categories found");
+                            }
+                        });
+
+                    ui.add_space(20.0);
+                    ui.vertical(|ui| {
+                        ui.set_width((size.x - 254.0).max(220.0));
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.heading("Chat Settings");
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Customize how messages appear in chats.",
+                                    )
+                                    .color(theme.colors.muted),
+                                );
+                            });
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    close = ui
+                                        .add_sized(
+                                            vec2(34.0, 34.0),
+                                            egui::Button::new(
+                                                egui::RichText::new("×").size(23.0),
+                                            )
+                                            .fill(theme.colors.input_bg)
+                                            .corner_radius(17),
+                                        )
+                                        .clicked();
+                                },
+                            );
+                        });
+                        ui.add_space(22.0);
+                        egui::Frame::new()
+                            .fill(theme.colors.input_bg)
+                            .stroke(egui::Stroke::new(1.0, theme.colors.border))
+                            .corner_radius(10)
+                            .inner_margin(egui::Margin::same(18))
+                            .show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new("Message Text Size")
+                                        .size(15.0)
+                                        .strong(),
+                                );
+                                ui.add_space(4.0);
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Choose the size used for message text in your chats.",
+                                    )
+                                    .color(theme.colors.muted),
+                                );
+                                ui.add_space(16.0);
+                                ui.horizontal(|ui| {
+                                    for size_option in crate::layout::MessageTextSize::OPTIONS {
+                                        let selected = self.message_text_size == size_option;
+                                        let button = egui::Button::new(size_option.label())
+                                            .selected(selected)
+                                            .corner_radius(7);
+                                        if ui.add_sized(vec2(76.0, 36.0), button).clicked() {
+                                            self.message_text_size = size_option;
+                                        }
+                                    }
+                                });
+                                ui.add_space(8.0);
+                                let preview_size = self.message_text_size.scale(
+                                    theme.typography.message,
+                                ) * theme.typography.message;
+                                ui.label(
+                                    egui::RichText::new("A quick message preview")
+                                        .size(preview_size)
+                                        .color(theme.colors.text),
+                                );
+                                ui.add_space(18.0);
+                                ui.separator();
+                                ui.add_space(14.0);
+                                ui.horizontal(|ui| {
+                                    let (toggle, response) = ui.allocate_exact_size(
+                                        vec2(44.0, 24.0),
+                                        egui::Sense::click(),
+                                    );
+                                    if response.clicked() {
+                                        self.large_emoji = !self.large_emoji;
+                                    }
+                                    ui.painter().rect_filled(
+                                        toggle,
+                                        12,
+                                        if self.large_emoji {
+                                            theme.colors.accent
+                                        } else {
+                                            theme.colors.border
+                                        },
+                                    );
+                                    let thumb_x = if self.large_emoji {
+                                        toggle.right() - 12.0
+                                    } else {
+                                        toggle.left() + 12.0
+                                    };
+                                    ui.painter().circle_filled(
+                                        pos2(thumb_x, toggle.center().y),
+                                        8.0,
+                                        Color32::WHITE,
+                                    );
+                                    ui.add_space(8.0);
+                                    ui.vertical(|ui| {
+                                        ui.label(
+                                            egui::RichText::new("Large Emoji")
+                                                .size(15.0)
+                                                .strong(),
+                                        );
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "Show emoji-only messages at a larger size.",
+                                            )
+                                            .color(theme.colors.muted),
+                                        );
+                                    });
+                                });
+                            });
+                    });
+                });
+            });
+        if close || modal.should_close() {
+            self.settings_open = false;
+        }
+    }
+
     fn navigation_drawer(&mut self, ctx: &egui::Context) {
         let progress = ctx.animate_bool(
             egui::Id::unique("main-navigation-drawer"),
@@ -3575,13 +3770,17 @@ impl CacheChat {
                                     "drawer-settings",
                                     Icon::Settings,
                                     "Configurações",
-                                    false,
-                                    Some("Indisponível"),
+                                    can_interact,
+                                    None,
                                     false,
                                     opacity,
-                                    Some("Configurações não estão disponíveis nesta visualização."),
+                                    None,
                                 );
-                                drop(response);
+                                if response.clicked() {
+                                    self.drawer_open = false;
+                                    self.settings_search.clear();
+                                    self.settings_open = true;
+                                }
                                 #[cfg(target_os = "linux")]
                                 {
                                     let enabled = can_interact && self.connected;
@@ -4882,9 +5081,12 @@ impl CacheChat {
             .clamp(136.0, metrics.bubble_max_width)
             .floor();
         let scale = ui.ctx().pixels_per_point();
+        let message_scale = self.message_text_size.scale(theme.typography.message);
         let resize = self.layout_width != width
             || self.layout_scale != scale
-            || self.layout_theme != Some(theme);
+            || self.layout_theme != Some(theme)
+            || self.layout_message_text_size != self.message_text_size
+            || self.layout_large_emoji != self.large_emoji;
         let resize_anchor = if resize && !self.layout.is_empty() && !self.at_bottom {
             let index = self
                 .offsets
@@ -4905,6 +5107,8 @@ impl CacheChat {
             self.layout_width = width;
             self.layout_scale = scale;
             self.layout_theme = Some(theme);
+            self.layout_message_text_size = self.message_text_size;
+            self.layout_large_emoji = self.large_emoji;
             let revealed = &self.revealed_spoilers;
             let full_rebuild = resize || self.layout.is_empty();
             let mut rebuild_end = if full_rebuild {
@@ -4948,6 +5152,8 @@ impl CacheChat {
                         false,
                         revealed,
                         theme,
+                        message_scale,
+                        self.large_emoji,
                     );
                     measured.push(album.clone());
                     measured
@@ -4963,6 +5169,8 @@ impl CacheChat {
                         false,
                         revealed.contains(&(row.peer_id, row.id)),
                         theme,
+                        message_scale,
+                        self.large_emoji,
                     ));
                     index += 1;
                 }
@@ -5436,6 +5644,7 @@ impl eframe::App for CacheChat {
         }
         let can_use_chat_shortcut = !self.search_open
             && !self.shortcuts_open
+            && !self.settings_open
             && !self.drawer_open
             && !self.confirm_logout
             && self.media_viewer.is_none()
@@ -5666,6 +5875,7 @@ impl eframe::App for CacheChat {
         }
         self.action_windows(ui.ctx());
         self.navigation_drawer(ui.ctx());
+        self.settings_window(ui.ctx());
         self.logout_confirmation(ui.ctx());
         if let Some((message, expires)) = self.notice.as_ref() {
             if let Some(remaining) = expires.checked_duration_since(Instant::now()) {
@@ -5696,6 +5906,8 @@ impl eframe::App for CacheChat {
             crate::layout::PREFERENCES_KEY,
             &crate::layout::Preferences {
                 info_open: self.info_open,
+                message_text_size: self.message_text_size,
+                large_emoji: self.large_emoji,
             },
         );
     }

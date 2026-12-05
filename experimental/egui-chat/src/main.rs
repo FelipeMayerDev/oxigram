@@ -39,6 +39,7 @@ fn main() -> eframe::Result {
     let live = std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
+    let settings_fixture = std::env::args().any(|arg| arg == "--fixture-settings");
     let cached = live || pinned_fixture || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
     let title = if live {
@@ -90,8 +91,9 @@ fn main() -> eframe::Result {
                     ctx,
                     live,
                     dev,
-                    preferences.info_open,
+                    preferences,
                     pinned_fixture,
+                    settings_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

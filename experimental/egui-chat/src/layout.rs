@@ -83,4 +83,5 @@ impl Columns {
 #[serde(default)]
 pub struct Preferences {
     pub info_open: bool,
+    pub wallpaper_pattern: bool,
 }

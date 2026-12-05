@@ -40,8 +40,16 @@ fn main() -> eframe::Result {
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
     let global_search_fixture = std::env::args().any(|arg| arg == "--fixture-global-search");
-    let synthetic_fixture = pinned_fixture || global_search_fixture;
-    let cached = live || synthetic_fixture || std::env::args().any(|arg| arg == "--cache");
+    let autocomplete_fixture = std::env::args().any(|arg| arg == "--fixture-autocomplete");
+    let media_fixture = std::env::args().any(|arg| arg == "--fixture-media");
+    let shared_media_fixture = std::env::args().any(|arg| arg == "--fixture-info-media");
+    let cached = live
+        || pinned_fixture
+        || global_search_fixture
+        || autocomplete_fixture
+        || media_fixture
+        || shared_media_fixture
+        || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
     let title = if live {
         "Oxigram · egui + FastFrame · Telegram"
@@ -92,9 +100,12 @@ fn main() -> eframe::Result {
                     ctx,
                     live,
                     dev,
-                    preferences.info_open,
+                    preferences,
                     pinned_fixture,
                     global_search_fixture,
+                    autocomplete_fixture,
+                    media_fixture,
+                    shared_media_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

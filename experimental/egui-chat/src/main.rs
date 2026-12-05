@@ -116,6 +116,8 @@ fn main() -> eframe::Result {
     let new_messages_fixture = std::env::args().any(|arg| arg == "--fixture-new-messages");
     let history_date_pill_fixture = std::env::args()
         .any(|arg| arg == "--fixture-history-date-pill");
+    let locale_formatting_fixture = std::env::args()
+        .any(|arg| arg == "--fixture-locale-formatting");
     let contacts_fixture = std::env::args().any(|arg| arg == "--fixture-contacts");
     let global_search_fixture = std::env::args().any(|arg| arg == "--fixture-global-search");
     let autocomplete_fixture = std::env::args().any(|arg| arg == "--fixture-autocomplete");
@@ -132,6 +134,7 @@ fn main() -> eframe::Result {
         || autostart_settings_fixture
         || new_messages_fixture
         || history_date_pill_fixture
+        || locale_formatting_fixture
         || contacts_fixture
         || global_search_fixture
         || autocomplete_fixture
@@ -172,7 +175,9 @@ fn main() -> eframe::Result {
         || send_as_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
-    let title = if send_as_fixture {
+    let title = if locale_formatting_fixture {
+        "Oxigram · egui · prévia de formatação de locale"
+    } else if send_as_fixture {
         "Oxigram · egui · Send as composer preview"
     } else if history_scrollbar_fixture {
         "Oxigram · egui · barra de rolagem de demonstração"
@@ -326,6 +331,7 @@ fn main() -> eframe::Result {
             viewport: egui::ViewportBuilder::default()
                 .with_app_id(app_id)
                 .with_inner_size(match responsive_columns_variant {
+                    _ if locale_formatting_fixture => [840.0, 550.0],
                     Some("small") => [380.0, 700.0],
                     Some("medium") => [500.0, 700.0],
                     Some("large") => [760.0, 700.0],
@@ -391,6 +397,7 @@ fn main() -> eframe::Result {
                     autostart_settings_fixture,
                     new_messages_fixture,
                     history_date_pill_fixture,
+                    locale_formatting_fixture,
                     contacts_fixture,
                     global_search_fixture,
                     autocomplete_fixture,

@@ -236,6 +236,18 @@ Para conferir a data flutuante do histórico com mensagens sintéticas distribu�
 cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-history-date-pill
 ```
 
+Para conferir datas relativas, horários locais e contagens compactas, use a fixture cache-only com diretórios isolados. Ela cria mensagens de exemplo para hoje e dias anteriores, com reações e comentários sintéticos:
+
+```sh
+sandbox=$(mktemp -d)
+mkdir -p "$sandbox/home" "$sandbox/data"
+OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" LANG=C.UTF-8 cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-locale-formatting
+```
+
+Os formatos de português e inglês seguem o locale do processo. Sem locale reconhecido, incluindo `C`/`POSIX`, o fallback determinístico mantém o formato português atual. A fixture e esses helpers cobrem somente datas, horários e contagens; o restante da interface egui continua em português.
+
+![Formatação sintética de datas, horários e contagens](screenshots/locale-formatting.png)
+
 A lista de contatos também tem uma prévia sintética determinística, sem abrir um perfil local ou usar dados do Telegram:
 
 ```sh

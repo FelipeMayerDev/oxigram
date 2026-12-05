@@ -8103,7 +8103,6 @@ impl CacheChat {
             }
         }
         let editing = self.composing.is_some_and(|(_, edit)| edit);
-        let using_closed_edit_draft = !editing && self.closed_edit_drafts.contains_key(&peer);
         if self.live && !editing
             && let Some(dialog) = self.dialogs.iter().find(|dialog| dialog.id == peer)
         {
@@ -8145,6 +8144,28 @@ impl CacheChat {
             && self.autocomplete_dismissed.as_deref() != signature_before.as_deref();
         let editor_id = ui.make_persistent_id(("composer-editor", peer));
         let editor_has_focus = ui.ctx().memory(|memory| memory.focused() == Some(editor_id));
+        let latest_editable = (draft_before.text.trim().is_empty()
+            && self.composing.is_none()
+            && self
+                .attachments
+                .get(&peer)
+                .is_none_or(|attachments| attachments.is_empty())
+            && self.sending != Some(peer)
+            && !voice_active)
+            .then(|| {
+                self.history
+                    .iter()
+                    .filter(|row| {
+                        row.peer_id == peer
+                            && row.outgoing
+                            && row.kind == "text"
+                            && row.entities.is_empty()
+                    })
+                    .max_by_key(|row| row.id)
+                    .map(|row| (row.id, row.text.clone(), row.entities.clone()))
+            })
+            .flatten();
+        let mut shortcut_edit = None;
         let autocomplete_key = if editor_has_focus && autocomplete_visible_before {
             ui.input_mut(|input| {
                 use egui::{Key, Modifiers};
@@ -8172,9 +8193,29 @@ impl CacheChat {
                     None
                 }
             })
+        } else if editor_has_focus && latest_editable.is_some() {
+            if ui.input_mut(|input| {
+                use egui::{Key, Modifiers};
+                input.modifiers.matches_exact(Modifiers::NONE)
+                    && input.consume_key(Modifiers::NONE, Key::ArrowUp)
+            }) {
+                shortcut_edit = latest_editable;
+            }
+            None
         } else {
             None
         };
+        let shortcut_edit_started = shortcut_edit.is_some();
+        if let Some((id, text, entities)) = shortcut_edit {
+            self.composing = Some((id, true));
+            self.editing_draft = ComposerDraft {
+                text,
+                entities,
+                ..Default::default()
+            };
+        }
+        let editing = editing || shortcut_edit_started;
+        let using_closed_edit_draft = !editing && self.closed_edit_drafts.contains_key(&peer);
         if matches!(autocomplete_key, Some(3)) {
             self.autocomplete_index = (self.autocomplete_index + 1) % suggestions_before.len();
         } else if matches!(autocomplete_key, Some(4)) {
@@ -8194,7 +8235,7 @@ impl CacheChat {
         } else {
             self.drafts.entry(peer).or_default()
         };
-        let mut refocus_editor = fixture_focus_pending;
+        let mut refocus_editor = fixture_focus_pending || shortcut_edit_started;
 
         ui.horizontal(|ui| {
             let buttons = [
@@ -8507,6 +8548,9 @@ impl CacheChat {
                     draft.selection.0.min(char_count),
                     draft.selection.1.min(char_count),
                 );
+            } else if shortcut_edit_started {
+                let cursor = draft.text.chars().count();
+                draft.selection = (cursor, cursor);
             } else if output.response.changed() {
                 let edited_text = draft.text.clone();
                 draft.sync_text_edit(&edited_text, cursor);

@@ -63,6 +63,8 @@ fn main() -> eframe::Result {
     let unread_divider_fixture = std::env::args().any(|arg| arg == "--fixture-unread-divider");
     let connection_status_fixture =
         std::env::args().any(|arg| arg == "--fixture-connection-status");
+    let italic_entities_fixture = std::env::args()
+        .any(|arg| arg == "--fixture-italic-entities");
     let live = !typing_preview_fixture
         && !reply_preview_fixture
         && !document_fixture
@@ -82,6 +84,7 @@ fn main() -> eframe::Result {
         && !composer_counter_fixture
         && !unread_divider_fixture
         && !connection_status_fixture
+        && !italic_entities_fixture
         && std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
@@ -129,6 +132,7 @@ fn main() -> eframe::Result {
         || shortcut_editor_fixture
         || unread_divider_fixture
         || connection_status_fixture
+        || italic_entities_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
     let title = if connection_status_fixture {
@@ -137,6 +141,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · keyboard shortcuts demo"
     } else if composer_counter_fixture {
         "Oxigram · egui · contador do composer de demonstração"
+    } else if italic_entities_fixture {
+        "Oxigram · egui · italic typography demo"
     } else if viewer_filmstrip_fixture {
         "Oxigram · egui · visualizador de mídia de demonstração"
     } else if reply_preview_fixture {
@@ -182,6 +188,8 @@ fn main() -> eframe::Result {
         "app.oxigram.egui.shortcut-editor-preview"
     } else if composer_counter_fixture {
         "app.oxigram.egui.composer-counter-preview"
+    } else if italic_entities_fixture {
+        "app.oxigram.egui.italic-entities-preview"
     } else if voice_recording_fixture {
         "app.oxigram.egui.voice-recording-preview"
     } else if read_state_menu_fixture {
@@ -292,6 +300,7 @@ fn main() -> eframe::Result {
                     passcode_autolock_fixture,
                     unread_divider_fixture,
                     connection_status_fixture,
+                    italic_entities_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

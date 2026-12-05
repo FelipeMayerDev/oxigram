@@ -1223,6 +1223,69 @@ fn pinned_fixture_data() -> (DialogRow, Vec<MessageRow>, Pinned) {
     (dialog, messages, pinned)
 }
 
+fn italic_entities_fixture_data() -> (DialogRow, Vec<MessageRow>, Pinned) {
+    let (mut dialog, mut history, pinned) = pinned_fixture_data();
+    history.retain(|row| row.id >= 16);
+    let text = "🚀 Normal text, italic text, and bold italic text.";
+    let mut message = fixture_message(
+        dialog.id,
+        19,
+        text,
+        history.last().map_or(dialog.last_date, |row| row.date + 60),
+    );
+    message.sender_name = "Marina".into();
+    let italic_start = text
+        .find("italic text")
+        .expect("fixture italic text");
+    let bold_start = text
+        .find("bold italic text")
+        .expect("fixture bold italic text");
+    let nested_italic_start = text[bold_start..]
+        .find("italic text")
+        .map(|offset| bold_start + offset)
+        .expect("fixture nested italic text");
+    message.entities = vec![
+        fixture_entity(
+            text,
+            "italic",
+            italic_start,
+            italic_start + "italic text".len(),
+        ),
+        fixture_entity(
+            text,
+            "bold",
+            bold_start,
+            bold_start + "bold italic text".len(),
+        ),
+        fixture_entity(
+            text,
+            "italic",
+            nested_italic_start,
+            nested_italic_start + "italic text".len(),
+        ),
+    ];
+    message.reply_to_id = None;
+    dialog.last_text = message.text.clone();
+    dialog.last_date = message.date;
+    dialog.last_id = message.id;
+    history.push(message);
+    (dialog, history, pinned)
+}
+
+fn fixture_entity(
+    text: &str,
+    kind: &str,
+    start: usize,
+    end: usize,
+) -> oxigram_core::store::chats::Entity {
+    oxigram_core::store::chats::Entity {
+        kind: kind.into(),
+        offset: text[..start].encode_utf16().count() as i32,
+        length: text[start..end].encode_utf16().count() as i32,
+        target: None,
+    }
+}
+
 fn reply_preview_fixture_data() -> (DialogRow, Vec<MessageRow>) {
     const PEER: i64 = -86;
     const FIXTURE_NOW: i64 = 1_796_400_000;
@@ -4596,6 +4659,7 @@ impl CacheChat {
         passcode_autolock_fixture: bool,
         unread_divider_fixture: bool,
         connection_status_fixture: bool,
+        italic_entities_fixture: bool,
     ) -> Self {
         let mut shortcut_bindings = if shortcut_editor_fixture {
             BTreeMap::new()
@@ -4654,8 +4718,9 @@ impl CacheChat {
             || viewer_filmstrip_fixture
             || shortcut_editor_fixture
             || passcode_autolock_fixture
-            || connection_status_fixture;
-        let synthetic_fixture = synthetic_fixture || unread_divider_fixture;
+            || connection_status_fixture
+            || unread_divider_fixture
+            || italic_entities_fixture;
         let sticker_fixture_without_isolated_home = sticker_history_fixture
             && std::env::var_os("OXIGRAM_HOME").is_none();
         let local_cache_root = if viewer_filmstrip_fixture {
@@ -4675,6 +4740,7 @@ impl CacheChat {
             || shortcut_editor_fixture
             || passcode_autolock_fixture
             || unread_divider_fixture
+            || italic_entities_fixture
         {
             None
         } else {
@@ -5115,6 +5181,16 @@ impl CacheChat {
             let (mut dialog, history, pinned) = pinned_fixture_data();
             dialog.title = "Conversa de demonstração".into();
             dialog.muted = false;
+            app.peer = Some(dialog.id);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.pinned = pinned;
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            app.filter();
+            app.more = false;
+        } else if italic_entities_fixture {
+            let (dialog, history, pinned) = italic_entities_fixture_data();
             app.peer = Some(dialog.id);
             app.dialogs = vec![dialog];
             app.history = history;

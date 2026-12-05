@@ -42,6 +42,14 @@ Para conferir a barra de mensagens fixadas sem abrir um perfil ou usar dados do 
 cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-pinned
 ```
 
+Para conferir entidades de texto itálico e negrito no histórico cache-only, use diretórios isolados. A mensagem de demonstração inclui emoji antes dos intervalos para cobrir offsets UTF-16:
+
+```sh
+sandbox=$(mktemp -d)
+mkdir -p "$sandbox/home" "$sandbox/data"
+OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-italic-entities
+```
+
 Para conferir os rótulos de status de leitura no menu de contexto das conversas sem abrir um perfil ou usar dados do Telegram, rode a fixture sintética. Ela mostra uma conversa lida e outra com mensagens não lidas; clique com o botão direito em cada linha para ver a ação correspondente:
 
 ```sh

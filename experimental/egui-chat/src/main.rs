@@ -48,6 +48,7 @@ fn main() -> eframe::Result {
     let viewer_filmstrip_fixture = std::env::args().any(|arg| arg == "--fixture-viewer-filmstrip");
     let read_state_menu_fixture = std::env::args().any(|arg| arg == "--fixture-read-state-menu");
     let passcode_lock_fixture = std::env::args().any(|arg| arg == "--fixture-passcode-lock");
+    let passcode_autolock_fixture = std::env::args().any(|arg| arg == "--fixture-passcode-autolock");
     let reply_preview_fixture = std::env::args().any(|arg| arg == "--fixture-reply-preview");
     let download_progress_fixture = std::env::args()
         .any(|arg| arg == "--fixture-download-progress");
@@ -64,6 +65,7 @@ fn main() -> eframe::Result {
         && !voice_recording_fixture
         && !read_state_menu_fixture
         && !passcode_lock_fixture
+        && !passcode_autolock_fixture
         && !download_progress_fixture
         && !proxy_settings_fixture
         && !notifications_fixture
@@ -104,6 +106,7 @@ fn main() -> eframe::Result {
         || voice_recording_fixture
         || read_state_menu_fixture
         || passcode_lock_fixture
+        || passcode_autolock_fixture
         || download_progress_fixture
         || proxy_settings_fixture
         || notifications_fixture
@@ -137,6 +140,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · contatos de demonstração"
     } else if passcode_lock_fixture {
         "Oxigram · egui · tela de bloqueio de demonstração"
+    } else if passcode_autolock_fixture {
+        "Oxigram · egui · bloqueio automático de demonstração"
     } else if live {
         "Oxigram · egui + FastFrame · Telegram"
     } else if document_fixture {
@@ -168,6 +173,8 @@ fn main() -> eframe::Result {
         "app.oxigram.egui.contacts-preview"
     } else if passcode_lock_fixture {
         "app.oxigram.egui.passcode-preview"
+    } else if passcode_autolock_fixture {
+        "app.oxigram.egui.passcode-autolock-preview"
     } else if live {
         "app.oxigram.egui.live"
     } else if cached {
@@ -198,7 +205,9 @@ fn main() -> eframe::Result {
             ctx.set_fonts(fonts);
             ctx.all_styles_mut(|style| rendering.apply_to_visuals(&mut style.visuals));
             if cached {
-                let preferences = if notifications_fixture {
+                let preferences = if passcode_autolock_fixture {
+                    layout::Preferences::default()
+                } else if notifications_fixture {
                     layout::Preferences {
                         desktop_notifications: true,
                         notification_sender: true,
@@ -249,6 +258,7 @@ fn main() -> eframe::Result {
                     reply_preview_fixture,
                     viewer_filmstrip_fixture,
                     shortcut_editor_fixture,
+                    passcode_autolock_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

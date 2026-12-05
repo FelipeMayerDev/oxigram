@@ -118,6 +118,16 @@ O cache de conversas guarda o nome e o indicador de contato, mas não usernames,
 
 Para pré-visualizar a tela de bloqueio sem abrir um perfil local, use `cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-passcode-lock`. A fixture é somente visual e não valida um código.
 
+Em **Privacy & Security**, escolha se o perfil deve bloquear após 1 minuto, 5 minutos ou 1 hora sem atividade, ou nunca bloquear automaticamente. O contador considera entrada real de teclado, ponteiro e toque; repinturas da interface não reiniciam o período. A preferência fica salva neste cliente.
+
+Para conferir o seletor e o estado de proteção com dados sintéticos, sem abrir um perfil local ou usar uma conta, rode:
+
+```sh
+cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-passcode-autolock
+```
+
+A fixture seleciona 5 minutos para a prévia e nunca bloqueia a janela.
+
 Para conferir as abas de mídia compartilhada com dados sintéticos (incluindo uma mensagem de voz padrão) e a imagem de exemplo incluída no repositório, rode:
 
 ```sh

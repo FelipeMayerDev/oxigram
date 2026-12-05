@@ -59,6 +59,35 @@ fn format_cache_size(bytes: u64) -> String {
     }
 }
 
+#[allow(deprecated)]
+fn meaningful_user_input(event: &egui::Event) -> bool {
+    match event {
+        egui::Event::Copy | egui::Event::Cut | egui::Event::PasteImage(_) => true,
+        egui::Event::Paste(text) | egui::Event::Text(text) => !text.is_empty(),
+        egui::Event::MiddleClickPaste { text, .. } => !text.is_empty(),
+        egui::Event::Key { pressed, .. } => *pressed,
+        egui::Event::PointerMoved(_) | egui::Event::MouseMoved(_) => true,
+        egui::Event::PointerButton { pressed, .. } => *pressed,
+        egui::Event::Zoom(scale) => (*scale - 1.0).abs() > f32::EPSILON,
+        egui::Event::Rotate(radians) => radians.abs() > f32::EPSILON,
+        egui::Event::Touch { phase, .. } => {
+            matches!(phase, egui::TouchPhase::Start | egui::TouchPhase::Move)
+        }
+        egui::Event::MouseWheel { delta, .. } => *delta != egui::Vec2::ZERO,
+        egui::Event::Ime(egui::ImeEvent::Commit(text))
+        | egui::Event::Ime(egui::ImeEvent::Preedit { text, .. }) => !text.is_empty(),
+        egui::Event::Ime(egui::ImeEvent::DeleteSurrounding {
+            before_chars,
+            after_chars,
+        }) => *before_chars > 0 || *after_chars > 0,
+        egui::Event::AccessKitActionRequest(_) => true,
+        egui::Event::ModifiersChanged(_)
+        | egui::Event::PointerGone
+        | egui::Event::Ime(egui::ImeEvent::Enabled | egui::ImeEvent::Disabled)
+        | egui::Event::WindowFocused(_) => false,
+    }
+}
+
 fn notification_option(
     ui: &mut Ui,
     enabled: &mut bool,
@@ -4248,10 +4277,13 @@ pub struct CacheChat {
     passcode_error: Option<String>,
     passcode_busy: bool,
     passcode_lock_fixture: bool,
+    passcode_autolock_fixture: bool,
+    last_user_activity: Instant,
     drawer_open: bool,
     settings_open: bool,
     settings_search: String,
     settings_data_storage: bool,
+    settings_security: bool,
     settings_proxy: bool,
     settings_notifications: bool,
     notification_preferences: NotificationPreferences,
@@ -4280,6 +4312,7 @@ pub struct CacheChat {
     media_cache_clearing: bool,
     confirm_clear_cache: bool,
     message_text_size: crate::layout::MessageTextSize,
+    auto_lock_duration: crate::layout::AutoLockDuration,
     interface_scale: u32,
     interface_scale_preference: Option<u32>,
     large_emoji: bool,
@@ -4474,6 +4507,7 @@ impl CacheChat {
         reply_preview_fixture: bool,
         viewer_filmstrip_fixture: bool,
         shortcut_editor_fixture: bool,
+        passcode_autolock_fixture: bool,
     ) -> Self {
         let mut shortcut_bindings = if shortcut_editor_fixture {
             BTreeMap::new()
@@ -4495,6 +4529,11 @@ impl CacheChat {
             .filter(|scale| crate::dev_style::INTERFACE_SCALES.contains(scale));
         let interface_scale = interface_scale_preference
             .unwrap_or_else(|| crate::dev_style::current(ctx).metrics.interface_scale);
+        let auto_lock_duration = if passcode_autolock_fixture {
+            crate::layout::AutoLockDuration::FiveMinutes
+        } else {
+            preferences.auto_lock_duration
+        };
         if let Some(scale) = interface_scale_preference {
             crate::dev_style::set_user_interface_scale(ctx, scale);
         }
@@ -4523,7 +4562,8 @@ impl CacheChat {
             || typing_preview_fixture
             || reply_preview_fixture
             || viewer_filmstrip_fixture
-            || shortcut_editor_fixture;
+            || shortcut_editor_fixture
+            || passcode_autolock_fixture;
         let sticker_fixture_without_isolated_home = sticker_history_fixture
             && std::env::var_os("OXIGRAM_HOME").is_none();
         let local_cache_root = if viewer_filmstrip_fixture {
@@ -4538,6 +4578,7 @@ impl CacheChat {
             || typing_preview_fixture
             || reply_preview_fixture
             || shortcut_editor_fixture
+            || passcode_autolock_fixture
         {
             None
         } else {
@@ -4683,19 +4724,23 @@ impl CacheChat {
                 .or(sticker_history_fixture_error)
                 .or(viewer_filmstrip_cache_error),
             locked: passcode_lock_fixture,
-            passcode_enabled: passcode_lock_fixture,
-            unlock_available: passcode_lock_fixture,
+            passcode_enabled: passcode_lock_fixture || passcode_autolock_fixture,
+            unlock_available: passcode_lock_fixture || passcode_autolock_fixture,
             passcode_input: String::new(),
             passcode_error: passcode_lock_fixture.then(|| "Código incorreto. Tente novamente.".into()),
             passcode_busy: false,
             passcode_lock_fixture,
+            passcode_autolock_fixture,
+            last_user_activity: Instant::now(),
             drawer_open: false,
             settings_open: settings_fixture
                 || proxy_settings_fixture
                 || notifications_fixture
-                || shortcut_editor_fixture,
+                || shortcut_editor_fixture
+                || passcode_autolock_fixture,
             settings_search: String::new(),
             settings_data_storage: settings_fixture && !notifications_fixture,
+            settings_security: passcode_autolock_fixture,
             settings_proxy: proxy_settings_fixture && !notifications_fixture,
             settings_notifications: notifications_fixture,
             notification_preferences,
@@ -4724,6 +4769,7 @@ impl CacheChat {
             media_cache_clearing: false,
             confirm_clear_cache: false,
             message_text_size: preferences.message_text_size,
+            auto_lock_duration,
             interface_scale,
             interface_scale_preference,
             large_emoji: preferences.large_emoji,
@@ -5760,6 +5806,7 @@ impl CacheChat {
         self.drawer_open = false;
         self.settings_open = false;
         self.settings_search.clear();
+        self.settings_security = false;
         self.settings_shortcuts = false;
         self.shortcut_capture = None;
         self.shortcut_conflict = None;
@@ -5864,10 +5911,37 @@ impl CacheChat {
         ctx.request_repaint();
     }
 
-    fn lock_profile(&mut self, ctx: &egui::Context) {
-        if !self.passcode_enabled || self.passcode_lock_fixture || self.locked {
+    fn update_auto_lock(&mut self, ctx: &egui::Context) {
+        if self.locked || self.passcode_lock_fixture || self.passcode_autolock_fixture {
             return;
         }
+        if !self.passcode_enabled {
+            return;
+        }
+        let Some(duration) = self.auto_lock_duration.duration() else {
+            return;
+        };
+        if self.last_user_activity.elapsed() >= duration {
+            self.lock_profile(ctx);
+            return;
+        }
+        let user_activity = ctx.input(|input| input.events.iter().any(meaningful_user_input));
+        if user_activity {
+            self.last_user_activity = Instant::now();
+        }
+        let remaining = duration.saturating_sub(self.last_user_activity.elapsed());
+        ctx.request_repaint_after(remaining);
+    }
+
+    fn lock_profile(&mut self, ctx: &egui::Context) {
+        if !self.passcode_enabled
+            || self.passcode_lock_fixture
+            || self.passcode_autolock_fixture
+            || self.locked
+        {
+            return;
+        }
+        self.last_user_activity = Instant::now();
         self.locked = true;
         self.unlock_available = true;
         self.passcode_error = None;
@@ -5902,6 +5976,7 @@ impl CacheChat {
                     self.passcode_busy = false;
                     self.passcode_error = None;
                     self.locked = false;
+                    self.last_user_activity = Instant::now();
                     self.clear_passcode_input(ctx);
                     let _ = self.request.send(Request::Dialogs);
                 }
@@ -8357,6 +8432,7 @@ impl CacheChat {
                     self.shortcuts_open = false;
                     self.settings_open = true;
                     self.settings_data_storage = false;
+                    self.settings_security = false;
                     self.settings_shortcuts = true;
                 }
                 if ui.button("Close").clicked() {
@@ -8558,10 +8634,13 @@ impl CacheChat {
                                         || "notifications privacy".contains(&query);
                                     let show_shortcuts = query.is_empty()
                                         || "keyboard shortcuts".contains(&query);
+                                    let show_security = query.is_empty()
+                                        || "privacy security passcode auto-lock".contains(&query);
                                     if show_chat {
                                         let row = egui::Button::new("Chat Settings")
                                             .selected(
                                                 !self.settings_data_storage
+                                                    && !self.settings_security
                                                     && !self.settings_proxy
                                                     && !self.settings_notifications
                                                     && !self.settings_shortcuts,
@@ -8572,6 +8651,7 @@ impl CacheChat {
                                             .clicked()
                                         {
                                             self.settings_data_storage = false;
+                                            self.settings_security = false;
                                             self.settings_proxy = false;
                                             self.settings_notifications = false;
                                             self.settings_shortcuts = false;
@@ -8587,6 +8667,7 @@ impl CacheChat {
                                             .clicked()
                                         {
                                             self.settings_data_storage = false;
+                                            self.settings_security = false;
                                             self.settings_proxy = false;
                                             self.settings_notifications = true;
                                             self.settings_shortcuts = false;
@@ -8613,6 +8694,23 @@ impl CacheChat {
                                             .clicked()
                                         {
                                             self.open_proxy_settings();
+                                            self.settings_security = false;
+                                        }
+                                    }
+                                    if show_security {
+                                        let row = egui::Button::new("Privacy & Security")
+                                            .selected(self.settings_security)
+                                            .corner_radius(7);
+                                        if ui
+                                            .add_sized(vec2(ui.available_width(), 38.0), row)
+                                            .clicked()
+                                        {
+                                            self.settings_data_storage = false;
+                                            self.settings_security = true;
+                                            self.settings_proxy = false;
+                                            self.settings_notifications = false;
+                                            self.settings_shortcuts = false;
+                                            self.settings_search.clear();
                                         }
                                     }
                                     if show_shortcuts {
@@ -8624,6 +8722,7 @@ impl CacheChat {
                                             .clicked()
                                         {
                                             self.settings_data_storage = false;
+                                            self.settings_security = false;
                                             self.settings_proxy = false;
                                             self.settings_notifications = false;
                                             self.settings_shortcuts = true;
@@ -8635,6 +8734,7 @@ impl CacheChat {
                                         && !show_proxy
                                         && !show_notifications
                                         && !show_shortcuts
+                                        && !show_security
                                     {
                                         ui.weak("No categories found");
                                     }
@@ -8648,7 +8748,15 @@ impl CacheChat {
                         ui.set_min_height((size.y - 20.0).max(0.0));
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
-                                if self.settings_notifications {
+                                if self.settings_security {
+                                    ui.heading("Privacy & Security");
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Choose when this profile locks after inactivity.",
+                                        )
+                                        .color(theme.colors.muted),
+                                    );
+                                } else if self.settings_notifications {
                                     ui.heading("Notifications");
                                     ui.label(
                                         egui::RichText::new(
@@ -8707,7 +8815,82 @@ impl CacheChat {
                             );
                         });
                         ui.add_space(22.0);
-                        if self.settings_data_storage {
+                        if self.settings_security {
+                            egui::Frame::new()
+                                .fill(theme.colors.input_bg)
+                                .stroke(egui::Stroke::new(1.0, theme.colors.border))
+                                .corner_radius(10)
+                                .inner_margin(egui::Margin::same(18))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        egui::RichText::new("Automatic Lock")
+                                            .size(15.0)
+                                            .strong(),
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Lock this profile after a period without keyboard, mouse, or touch input.",
+                                        )
+                                        .color(theme.colors.muted),
+                                    );
+                                    ui.add_space(14.0);
+                                    ui.horizontal(|ui| {
+                                        for duration in crate::layout::AutoLockDuration::OPTIONS {
+                                            let button = egui::Button::new(duration.label())
+                                                .selected(self.auto_lock_duration == duration)
+                                                .corner_radius(7);
+                                            if ui.add(button).clicked() {
+                                                self.auto_lock_duration = duration;
+                                                self.last_user_activity = Instant::now();
+                                            }
+                                        }
+                                    });
+                                    ui.add_space(16.0);
+                                    ui.separator();
+                                    ui.add_space(12.0);
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new("Passcode protection")
+                                                .strong(),
+                                        );
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                ui.colored_label(
+                                                    if self.passcode_enabled {
+                                                        theme.colors.accent
+                                                    } else {
+                                                        theme.colors.muted
+                                                    },
+                                                    if self.passcode_enabled {
+                                                        "Enabled"
+                                                    } else {
+                                                        "Not set"
+                                                    },
+                                                );
+                                            },
+                                        );
+                                    });
+                                    ui.add_space(5.0);
+                                    let description = match (
+                                        self.passcode_enabled,
+                                        self.auto_lock_duration.duration(),
+                                    ) {
+                                        (false, _) => {
+                                            "Set a passcode in Oxigram to use automatic locking."
+                                        }
+                                        (true, None) => {
+                                            "This profile stays unlocked until you lock it with Ctrl+L."
+                                        }
+                                        (true, Some(_)) => "Your profile locks after the selected period without input.",
+                                    };
+                                    ui.label(
+                                        egui::RichText::new(description)
+                                            .color(theme.colors.muted),
+                                    );
+                                });
+                        } else if self.settings_data_storage {
                             egui::Frame::new()
                                 .fill(theme.colors.input_bg)
                                 .stroke(egui::Stroke::new(1.0, theme.colors.border))
@@ -9006,6 +9189,7 @@ impl CacheChat {
 
     fn open_data_storage(&mut self) {
         self.settings_data_storage = true;
+        self.settings_security = false;
         self.settings_proxy = false;
         self.settings_notifications = false;
         self.settings_shortcuts = false;
@@ -12241,6 +12425,7 @@ impl eframe::App for CacheChat {
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         self.receive(ui.ctx());
+        self.update_auto_lock(ui.ctx());
         self.advance_fixture_arrivals(ui.ctx());
         if self
             .reply_highlight
@@ -12506,6 +12691,7 @@ impl eframe::App for CacheChat {
                 message_preview: self.notification_preferences.show_preview,
                 include_muted_chats: self.notification_preferences.include_muted,
                 shortcut_bindings: self.shortcut_bindings.clone(),
+                auto_lock_duration: self.auto_lock_duration,
             },
         );
     }

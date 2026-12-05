@@ -28,7 +28,7 @@ Para conferir a barra de mensagens fixadas sem abrir um perfil ou usar dados do 
 cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-pinned
 ```
 
-Para conferir as abas de mídia compartilhada com dados sintéticos e a imagem de exemplo incluída no repositório, rode:
+Para conferir as abas de mídia compartilhada com dados sintéticos (incluindo uma mensagem de voz padrão) e a imagem de exemplo incluída no repositório, rode:
 
 ```sh
 cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-info-media

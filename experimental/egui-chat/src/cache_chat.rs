@@ -568,9 +568,8 @@ fn shared_media_fixture_data() -> (DialogRow, Vec<MessageRow>) {
     music.duration = 96;
     rows.push(music);
 
-    let mut voice = fixture_message(peer, 5, "Mensagem de voz", now - 600);
-    voice.kind = "voice".into();
-    voice.duration = 12;
+    let voice = standard_voice_fixture(peer, 5, now - 600);
+    debug_assert!(SharedMediaTab::Voice.includes(&voice));
     rows.push(voice);
 
     let mut gif = fixture_message(peer, 6, "Animação de exemplo", now - 300);
@@ -613,6 +612,14 @@ fn shared_media_fixture_data() -> (DialogRow, Vec<MessageRow>) {
         can_post: true,
     };
     (dialog, rows)
+}
+
+/// A regular voice note; round video notes use a distinct message kind.
+fn standard_voice_fixture(peer: i64, id: i32, date: i64) -> MessageRow {
+    let mut voice = fixture_message(peer, id, "Mensagem de voz", date);
+    voice.kind = "voice".into();
+    voice.duration = 12;
+    voice
 }
 
 fn worker(ctx: egui::Context, live: bool) -> (mpsc::Sender<Request>, mpsc::Receiver<Update>) {

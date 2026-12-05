@@ -3103,6 +3103,8 @@ pub struct CacheChat {
     settings_open: bool,
     settings_search: String,
     message_text_size: crate::layout::MessageTextSize,
+    interface_scale: u32,
+    interface_scale_preference: Option<u32>,
     large_emoji: bool,
     confirm_logout: bool,
     signing_out: bool,
@@ -3210,6 +3212,14 @@ impl CacheChat {
         media_fixture: bool,
         shared_media_fixture: bool,
     ) -> Self {
+        let interface_scale_preference = preferences
+            .interface_scale
+            .filter(|scale| crate::dev_style::INTERFACE_SCALES.contains(scale));
+        let interface_scale = interface_scale_preference
+            .unwrap_or_else(|| crate::dev_style::current(ctx).metrics.interface_scale);
+        if let Some(scale) = interface_scale_preference {
+            crate::dev_style::set_user_interface_scale(ctx, scale);
+        }
         let synthetic_fixture = pinned_fixture
             || document_fixture
             || settings_fixture
@@ -3301,9 +3311,11 @@ impl CacheChat {
             error: None,
             locked: false,
             drawer_open: false,
-            settings_open: settings_fixture && pinned_fixture,
+            settings_open: settings_fixture,
             settings_search: String::new(),
             message_text_size: preferences.message_text_size,
+            interface_scale,
+            interface_scale_preference,
             large_emoji: preferences.large_emoji,
             confirm_logout: false,
             signing_out: false,
@@ -5919,6 +5931,49 @@ impl CacheChat {
                             .corner_radius(10)
                             .inner_margin(egui::Margin::same(18))
                             .show(ui, |ui| {
+                                ui.label(
+                                    egui::RichText::new("Interface Scale")
+                                        .size(15.0)
+                                        .strong(),
+                                );
+                                ui.add_space(4.0);
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Choose the size of controls and other interface elements.",
+                                    )
+                                    .color(theme.colors.muted),
+                                );
+                                ui.add_space(12.0);
+                                egui::Grid::new("interface-scale-options")
+                                    .num_columns(6)
+                                    .spacing(vec2(6.0, 6.0))
+                                    .show(ui, |ui| {
+                                        for (index, scale) in crate::dev_style::INTERFACE_SCALES
+                                            .into_iter()
+                                            .enumerate()
+                                        {
+                                            let button = egui::Button::new(format!("{scale}%"))
+                                                .selected(self.interface_scale == scale)
+                                                .corner_radius(7);
+                                            if ui
+                                                .add_sized(vec2(55.0, 34.0), button)
+                                                .clicked()
+                                            {
+                                                self.interface_scale = scale;
+                                                self.interface_scale_preference = Some(scale);
+                                                crate::dev_style::set_user_interface_scale(
+                                                    ui.ctx(),
+                                                    scale,
+                                                );
+                                            }
+                                            if index % 6 == 5 {
+                                                ui.end_row();
+                                            }
+                                        }
+                                    });
+                                ui.add_space(16.0);
+                                ui.separator();
+                                ui.add_space(14.0);
                                 ui.label(
                                     egui::RichText::new("Message Text Size")
                                         .size(15.0)
@@ -8902,6 +8957,9 @@ impl eframe::App for CacheChat {
         if let Some(watcher) = &mut self.dev_style {
             watcher.poll(ctx);
         }
+        if self.interface_scale_preference.is_none() {
+            self.interface_scale = crate::dev_style::current(ctx).metrics.interface_scale;
+        }
     }
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
@@ -9209,6 +9267,7 @@ impl eframe::App for CacheChat {
                 message_text_size: self.message_text_size,
                 large_emoji: self.large_emoji,
                 wallpaper_pattern: self.wallpaper_pattern,
+                interface_scale: self.interface_scale_preference,
             },
         );
     }

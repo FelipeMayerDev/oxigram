@@ -34,7 +34,13 @@ Para conferir o cartão de documento com um arquivo sintético incluído no proj
 cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-document
 ```
 
-Acrescente `--fixture-settings` para abrir esta mesma conversa sintética diretamente na página Chat Settings.
+Para abrir as configurações com esta conversa sintética, sem ler um perfil local ou usar dados do Telegram:
+
+```sh
+cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-settings
+```
+
+A página Chat Settings contém controles separados para a escala da interface e o tamanho do texto das mensagens. A escala da interface oferece as opções do Telegram Desktop, de 75% a 300%.
 
 Para conferir o botão flutuante de mensagens novas sem abrir um perfil ou usar dados do Telegram, rode uma conversa sintética. Ela começa com mensagens anteriores e recebe três mensagens fictícias em sequência; a conversa também tem um total de não lidas anterior para confirmar que ele não entra na contagem nova:
 

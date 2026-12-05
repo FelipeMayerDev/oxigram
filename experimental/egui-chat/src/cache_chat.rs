@@ -19,6 +19,7 @@ use rusqlite::{Connection, OpenFlags};
 use crate::appearance::{self, FolderAvatar, Icon, icon_button};
 use crate::bubble::Bubble;
 use crate::color_image;
+use crate::composer_format::{Draft as ComposerDraft, Format as ComposerFormat};
 use crate::photo_menu;
 
 const PAGE_SIZE: usize = 80;
@@ -1146,14 +1147,14 @@ fn local_time(unix: i64) -> String {
 
 #[derive(Default)]
 struct MessageStash {
-    text: String,
+    draft: ComposerDraft,
     composing: Option<(i32, bool)>,
     attachment: Option<PathBuf>,
 }
 
 impl MessageStash {
     fn has_content(&self) -> bool {
-        !self.text.is_empty() || self.composing.is_some() || self.attachment.is_some()
+        self.draft.has_content() || self.composing.is_some() || self.attachment.is_some()
     }
 }
 
@@ -1202,10 +1203,10 @@ pub struct CacheChat {
     shortcuts_open: bool,
     chat_menu_open: bool,
     connected: bool,
-    drafts: HashMap<i64, String>,
+    drafts: HashMap<i64, ComposerDraft>,
     draft_stashes: HashMap<i64, MessageStash>,
     composing: Option<(i32, bool)>,
-    editing_text: String,
+    editing_draft: ComposerDraft,
     sending: Option<i64>,
     attachments: HashMap<i64, PathBuf>,
     media_viewer: Option<MediaKey>,
@@ -1291,7 +1292,7 @@ impl CacheChat {
             drafts: HashMap::new(),
             draft_stashes: HashMap::new(),
             composing: None,
-            editing_text: String::new(),
+            editing_draft: ComposerDraft::default(),
             sending: None,
             attachments: HashMap::new(),
             media_viewer: None,
@@ -1802,7 +1803,7 @@ impl CacheChat {
             || self
                 .drafts
                 .get(&peer)
-                .is_some_and(|draft| !draft.is_empty())
+                .is_some_and(ComposerDraft::has_content)
             || self.composing.is_some()
             || self.attachments.contains_key(&peer)
     }
@@ -1812,7 +1813,7 @@ impl CacheChat {
             return;
         };
         let current = MessageStash {
-            text: self.drafts.get(&peer).cloned().unwrap_or_default(),
+            draft: self.drafts.get(&peer).cloned().unwrap_or_default(),
             composing: self.composing,
             attachment: self.attachments.get(&peer).cloned(),
         };
@@ -1826,8 +1827,8 @@ impl CacheChat {
         self.attachments.remove(&peer);
 
         if let Some(stashed) = stashed {
-            if !stashed.text.is_empty() {
-                self.drafts.insert(peer, stashed.text);
+            if stashed.draft.has_content() {
+                self.drafts.insert(peer, stashed.draft);
             }
             self.composing = stashed.composing;
             if let Some(attachment) = stashed.attachment {
@@ -1908,7 +1909,11 @@ impl CacheChat {
             Action::Reply => self.composing = Some((row.id, false)),
             Action::Edit => {
                 self.composing = Some((row.id, true));
-                self.editing_text.clone_from(&row.text);
+                self.editing_draft = ComposerDraft {
+                    text: row.text.clone(),
+                    entities: row.entities.clone(),
+                    ..Default::default()
+                };
             }
             Action::Pin => {
                 let _ = self.request.send(Request::PinMessage {
@@ -2017,6 +2022,13 @@ impl CacheChat {
         {
             return;
         }
+        let editing = self.composing.is_some_and(|(_, edit)| edit);
+        let draft = if editing {
+            &mut self.editing_draft
+        } else {
+            self.drafts.entry(peer).or_default()
+        };
+        let mut refocus_editor = false;
         if let Some((id, edit)) = self.composing {
             ui.horizontal(|ui| {
                 ui.label(if edit {
@@ -2029,6 +2041,97 @@ impl CacheChat {
                 }
             });
         }
+
+        ui.horizontal(|ui| {
+            let buttons = [
+                (ComposerFormat::Bold, "B", "Negrito · Ctrl+B"),
+                (ComposerFormat::Italic, "I", "Itálico · Ctrl+I"),
+                (ComposerFormat::Underline, "U", "Sublinhado · Ctrl+U"),
+                (ComposerFormat::Strike, "S", "Tachado · Ctrl+Shift+X"),
+                (ComposerFormat::Code, "</>", "Código · Ctrl+Shift+M"),
+            ];
+            for (format, label, hint) in buttons {
+                let text = match format {
+                    ComposerFormat::Bold => egui::RichText::new(label).strong(),
+                    ComposerFormat::Italic => egui::RichText::new(label).italics(),
+                    ComposerFormat::Underline => egui::RichText::new(label).underline(),
+                    ComposerFormat::Strike => egui::RichText::new(label).strikethrough(),
+                    _ => egui::RichText::new(label),
+                };
+                let fill = if draft.is_active(format) {
+                    theme.colors.active_bg
+                } else {
+                    Color32::TRANSPARENT
+                };
+                if ui
+                    .add_sized(
+                        [32.0, 27.0],
+                        egui::Button::new(text)
+                            .fill(fill)
+                            .corner_radius(6.0),
+                    )
+                    .on_hover_text(hint)
+                    .clicked()
+                {
+                    draft.toggle(format);
+                    refocus_editor = true;
+                }
+            }
+            ui.separator();
+            let fill = if draft.is_active(ComposerFormat::Link) {
+                theme.colors.active_bg
+            } else {
+                Color32::TRANSPARENT
+            };
+            if ui
+                .add_sized(
+                    [32.0, 27.0],
+                    egui::Button::new("🔗")
+                        .fill(fill)
+                        .corner_radius(6.0),
+                )
+                .on_hover_text("Inserir link · Ctrl+K")
+                .clicked()
+            {
+                draft.link_selection = draft.selection;
+                draft.link_url = draft.link_url_for_selection().unwrap_or_default();
+                draft.link_open = !draft.link_open;
+                draft.link_focus_pending = draft.link_open;
+            }
+        });
+
+        if draft.link_open {
+            ui.horizontal(|ui| {
+                ui.label("Link");
+                let url = ui.add_sized(
+                    [240.0, 27.0],
+                    egui::TextEdit::singleline(&mut draft.link_url)
+                        .hint_text("https://exemplo.com")
+                        .desired_width(240.0),
+                );
+                if draft.link_focus_pending {
+                    url.request_focus();
+                    draft.link_focus_pending = false;
+                }
+                let apply = ui.button("Aplicar").clicked();
+                let enter = url.lost_focus()
+                    && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                if apply || enter {
+                    let link = draft.link_url.clone();
+                    let selection = draft.link_selection;
+                    draft.apply_link(&link, selection);
+                    draft.link_open = false;
+                    draft.link_focus_pending = false;
+                    refocus_editor = true;
+                }
+                if ui.button("Cancelar").clicked() {
+                    draft.link_open = false;
+                    draft.link_focus_pending = false;
+                    refocus_editor = true;
+                }
+            });
+        }
+
         let can_attach = !matches!(self.composing, Some((_, true))) && self.sending != Some(peer);
         if can_attach
             && let Some(path) = ui.input(|input| {
@@ -2134,36 +2237,103 @@ impl CacheChat {
                     picked
                 })
                 .and_then(|popup| popup.inner);
-            let draft = if matches!(self.composing, Some((_, true))) {
-                &mut self.editing_text
-            } else {
-                self.drafts.entry(peer).or_default()
-            };
             if let Some(emoji) = picked_emoji {
-                draft.push_str(emoji);
+                draft.insert_at_selection(emoji);
+                refocus_editor = true;
             }
             let enabled = self.sending != Some(peer);
             let text_width = (ui.available_width() - button_size - 8.0).max(100.0);
             let max_draft_height =
                 (ui.text_style_height(&egui::TextStyle::Body) * 6.0).max(button_size);
-            let response = egui::ScrollArea::vertical()
+            let entities = draft.entities.clone();
+            let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
+                let (job, _, _) = crate::rich_text::build_message_job_with_theme(
+                    ui.ctx(),
+                    buffer.as_str(),
+                    &entities,
+                    true,
+                    true,
+                    wrap_width,
+                    theme.colors,
+                );
+                ui.fonts_mut(|fonts| fonts.layout_job(job))
+            };
+            let output = egui::ScrollArea::vertical()
                 .id_salt(("composer-draft", peer))
                 .max_width(text_width)
                 .max_height(max_draft_height)
                 .show(ui, |ui| {
-                    ui.add_enabled(
-                        enabled,
-                        egui::TextEdit::multiline(draft)
-                            .hint_text("Escreva uma mensagem…")
-                            .frame(egui::Frame::NONE)
-                            .align(Align2::LEFT_CENTER)
-                            .desired_rows(1)
-                            .min_size(vec2(0.0, composer_height - 12.0))
-                            .desired_width(text_width),
-                    )
+                    egui::TextEdit::multiline(&mut draft.text)
+                        .interactive(enabled)
+                        .layouter(&mut layouter)
+                        .hint_text("Escreva uma mensagem…")
+                        .frame(egui::Frame::NONE)
+                        .align(Align2::LEFT_CENTER)
+                        .desired_rows(1)
+                        .min_size(vec2(0.0, composer_height - 12.0))
+                        .desired_width(text_width)
+                        .show(ui)
                 })
                 .inner;
-            let send_shortcut = response.has_focus()
+            let cursor = output.cursor_range.map_or(draft.selection, |range| {
+                (range.secondary.index.into(), range.primary.index.into())
+            });
+            if output.response.changed() {
+                let edited_text = draft.text.clone();
+                draft.sync_text_edit(&edited_text, cursor);
+            } else {
+                draft.selection = cursor;
+            }
+            if refocus_editor {
+                let mut state = output.state;
+                state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                    egui::text::CCursor::new(draft.selection.0),
+                    egui::text::CCursor::new(draft.selection.1),
+                )));
+                state.store(ui.ctx(), output.response.id);
+                output.response.request_focus();
+            }
+
+            let formatting_shortcut = if output.response.has_focus() {
+                ui.input_mut(|input| {
+                    use egui::{Key, Modifiers};
+                    let plain = input.modifiers.matches_exact(Modifiers::CTRL);
+                    let shifted = input
+                        .modifiers
+                        .matches_exact(Modifiers::CTRL | Modifiers::SHIFT);
+                    if shifted && input.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::X) {
+                        Some(Some(ComposerFormat::Strike))
+                    } else if shifted
+                        && input.consume_key(Modifiers::CTRL | Modifiers::SHIFT, Key::M)
+                    {
+                        Some(Some(ComposerFormat::Code))
+                    } else if plain && input.consume_key(Modifiers::CTRL, Key::B) {
+                        Some(Some(ComposerFormat::Bold))
+                    } else if plain && input.consume_key(Modifiers::CTRL, Key::I) {
+                        Some(Some(ComposerFormat::Italic))
+                    } else if plain && input.consume_key(Modifiers::CTRL, Key::U) {
+                        Some(Some(ComposerFormat::Underline))
+                    } else if plain && input.consume_key(Modifiers::CTRL, Key::K) {
+                        Some(None)
+                    } else {
+                        None
+                    }
+                })
+            } else {
+                None
+            };
+            if let Some(shortcut) = formatting_shortcut {
+                if let Some(format) = shortcut {
+                    draft.toggle(format);
+                } else {
+                    draft.link_selection = draft.selection;
+                    draft.link_url = draft.link_url_for_selection().unwrap_or_default();
+                    draft.link_open = true;
+                    draft.link_focus_pending = true;
+                }
+            }
+
+            let send_shortcut = output.response.has_focus()
                 && ui.input_mut(|input| {
                     input.modifiers.matches_exact(egui::Modifiers::CTRL)
                         && input.consume_key(egui::Modifiers::CTRL, egui::Key::Enter)
@@ -2176,14 +2346,14 @@ impl CacheChat {
             let ready = self.connected
                 && enabled
                 && self.sending.is_none()
-                && (!draft.trim().is_empty() || attachment.is_some());
+                && (!draft.text.trim().is_empty() || attachment.is_some());
             let (button, _) = ui.allocate_exact_size(
                 vec2(button_size, button_size),
                 egui::Sense::hover(),
             );
             let send = crate::widgets::send_button(ui, button, Icon::Send, ready);
             if ready && (send || send_shortcut) {
-                let text = draft.clone();
+                let text = draft.text.clone();
                 let request = match self.composing {
                     Some((id, true)) => Request::Edit { peer, id, text },
                     reply => {
@@ -3687,17 +3857,23 @@ impl CacheChat {
         }
         if self.peer.is_some() {
             let composer_height = crate::dev_style::current(ui.ctx()).metrics.composer_height;
-            let draft = if self.composing.is_some_and(|(_, editing)| editing) {
-                self.editing_text.as_str()
+            let composing_edit = self.composing.is_some_and(|(_, editing)| editing);
+            let (draft_text, link_open) = if composing_edit {
+                (self.editing_draft.text.as_str(), self.editing_draft.link_open)
             } else {
-                self.peer
+                let draft = self.peer
                     .and_then(|peer| self.drafts.get(&peer))
-                    .map(String::as_str)
-                    .unwrap_or_default()
+                    ;
+                (
+                    draft.map_or("", |draft| draft.text.as_str()),
+                    draft.is_some_and(|draft| draft.link_open),
+                )
             };
-            let draft_rows = draft.matches('\n').count().saturating_add(1).clamp(1, 6);
+            let draft_rows = draft_text.matches('\n').count().saturating_add(1).clamp(1, 6);
             let line_height = ui.text_style_height(&egui::TextStyle::Body);
-            let panel_height = composer_height.max(line_height * draft_rows as f32 + 12.0);
+            let panel_height = composer_height.max(line_height * draft_rows as f32 + 12.0)
+                + 40.0
+                + if link_open { 32.0 } else { 0.0 };
             egui::Panel::bottom("composer")
                 .exact_size(panel_height)
                 .frame(egui::Frame::new().fill(colors.window_bg).inner_margin(6))

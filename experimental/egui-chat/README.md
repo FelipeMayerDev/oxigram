@@ -20,6 +20,18 @@ mkdir -p "$fixture_root/home" "$fixture_root/data"
 OXIGRAM_HOME="$fixture_root/home" XDG_DATA_HOME="$fixture_root/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-login
 ```
 
+As próximas telas também têm fixtures visuais independentes. Elas preenchem somente valores de exemplo e mantêm os botões de autenticação inativos:
+
+```sh
+fixture_code_root=$(mktemp -d)
+mkdir -p "$fixture_code_root/home" "$fixture_code_root/data"
+OXIGRAM_HOME="$fixture_code_root/home" XDG_DATA_HOME="$fixture_code_root/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-login-code
+
+fixture_password_root=$(mktemp -d)
+mkdir -p "$fixture_password_root/home" "$fixture_password_root/data"
+OXIGRAM_HOME="$fixture_password_root/home" XDG_DATA_HOME="$fixture_password_root/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-login-password
+```
+
 ## Histórico local
 
 Para conferir o divisor antes da primeira mensagem recebida não lida, rode a conversa fictícia em cache-only. Ela usa um limite de leitura sintético e não abre um perfil nem se conecta à rede:

@@ -731,6 +731,9 @@ enum Request {
     NotificationPreferences(NotificationPreferences),
     ActiveChat(Option<i64>),
     RequestCode(String),
+    SubmitLoginCode(String),
+    SubmitLoginPassword(String),
+    BackToPhone(PhoneLoginStage),
     Dialogs,
     CacheSize,
     ClearCache,
@@ -863,8 +866,17 @@ enum Update {
     PasscodeAvailable(bool),
     PhoneRequired,
     LoginNeedsKeys,
-    CodeSent { phone: String, via: String },
-    LoginError(String),
+    CodeSent {
+        phone: String,
+        via: String,
+        length: Option<usize>,
+    },
+    LoginNeedsPassword(Option<String>),
+    LoginAuthenticated,
+    LoginError {
+        message: String,
+        stage: PhoneLoginStage,
+    },
     Unlock(Result<(), String>),
     ProxyUpdated(Result<(), String>),
     LockFailed(String),
@@ -2357,6 +2369,9 @@ fn worker(
                 | Request::NotificationPreferences(_)
                 | Request::ActiveChat(_)
                 | Request::RequestCode(_)
+                | Request::SubmitLoginCode(_)
+                | Request::SubmitLoginPassword(_)
+                | Request::BackToPhone(_)
                 | Request::Send { .. }
                 | Request::PrepareVoice { .. }
                 | Request::SendVoice { .. }
@@ -2461,6 +2476,35 @@ fn live_error(error: oxigram_core::error::UiError) -> String {
     }
 }
 
+fn login_error_text(error: oxigram_core::error::UiError) -> String {
+    let code = error.code.clone();
+    match code.as_str() {
+        "PHONE_NUMBER_INVALID" => "Enter a valid phone number.".into(),
+        "PHONE_CODE_INVALID" => "That login code is incorrect. Try again.".into(),
+        "PHONE_CODE_EXPIRED" => "That login code has expired. Request a new one.".into(),
+        "PASSWORD_INVALID" => "That two-step verification password is incorrect.".into(),
+        "NETWORK" => "Could not connect to Telegram. Try again.".into(),
+        _ => live_error(error),
+    }
+}
+
+fn publish_login_ready(
+    telegram: &Arc<Telegram>,
+    runtime: &tokio::runtime::Runtime,
+    sink: &LiveSink,
+    me: oxigram_core::tg::Me,
+) {
+    sink.publish(Update::LoginAuthenticated);
+    let folders_telegram = Arc::clone(telegram);
+    let folders_sink = sink.clone();
+    runtime.spawn(async move {
+        let folders = online::folders(&folders_telegram, me.id)
+            .await
+            .map_err(live_error);
+        folders_sink.publish(Update::Folders(folders));
+    });
+}
+
 fn passcode_error(error: &oxigram_core::error::UiError) -> String {
     match error.code.as_str() {
         "PASSCODE_WRONG" => "Código incorreto. Tente novamente.".into(),
@@ -2537,12 +2581,111 @@ fn online_worker(
                     Ok(UiState::NeedCode { sent }) => sink.publish(Update::CodeSent {
                         phone: sent.phone,
                         via: sent.via,
+                        length: sent.length.and_then(|length| usize::try_from(length).ok()),
                     }),
                     Ok(UiState::NeedKeys) => sink.publish(Update::LoginNeedsKeys),
-                    Ok(_) => sink.publish(Update::LoginError(
-                        "The phone sign-in step is not available in the current state.".into(),
-                    )),
-                    Err(error) => sink.publish(Update::LoginError(live_error(error))),
+                    Ok(UiState::NeedPhone) => sink.publish(Update::PhoneRequired),
+                    Ok(_) => sink.publish(Update::LoginError {
+                        message: "The phone sign-in step is not available in the current state."
+                            .into(),
+                        stage: PhoneLoginStage::EnterPhone,
+                    }),
+                    Err(error) => sink.publish(Update::LoginError {
+                        message: login_error_text(error),
+                        stage: PhoneLoginStage::EnterPhone,
+                    }),
+                }
+                continue;
+            }
+            Request::SubmitLoginCode(mut code) => {
+                let result = runtime.block_on(telegram.submit_code(&code));
+                code.zeroize();
+                match result {
+                    Ok(UiState::NeedPassword { hint }) => {
+                        sink.publish(Update::LoginNeedsPassword(hint));
+                    }
+                    Ok(UiState::Ready { me }) => {
+                        connected = true;
+                        publish_login_ready(&telegram, &runtime, &sink, me);
+                    }
+                    Ok(UiState::NeedPhone) => sink.publish(Update::PhoneRequired),
+                    Ok(UiState::NeedKeys) => sink.publish(Update::LoginNeedsKeys),
+                    Ok(_) => sink.publish(Update::LoginError {
+                        message: "The code sign-in step is not available in the current state."
+                            .into(),
+                        stage: PhoneLoginStage::EnterCode,
+                    }),
+                    Err(error) => {
+                        let expired = error.code == "PHONE_CODE_EXPIRED";
+                        let message = login_error_text(error);
+                        let stage = if expired {
+                            let _ = runtime.block_on(telegram.back_to_phone());
+                            PhoneLoginStage::EnterPhone
+                        } else {
+                            PhoneLoginStage::EnterCode
+                        };
+                        sink.publish(Update::LoginError { message, stage });
+                    }
+                }
+                continue;
+            }
+            Request::SubmitLoginPassword(mut password) => {
+                let result = runtime.block_on(telegram.submit_password(&password));
+                password.zeroize();
+                match result {
+                    Ok(UiState::Ready { me }) => {
+                        connected = true;
+                        publish_login_ready(&telegram, &runtime, &sink, me);
+                    }
+                    Ok(UiState::NeedPhone) => sink.publish(Update::PhoneRequired),
+                    Ok(UiState::NeedKeys) => sink.publish(Update::LoginNeedsKeys),
+                    Ok(UiState::NeedPassword { hint }) => {
+                        sink.publish(Update::LoginNeedsPassword(hint));
+                    }
+                    Ok(_) => sink.publish(Update::LoginError {
+                        message: "The password sign-in step is not available in the current state."
+                            .into(),
+                        stage: PhoneLoginStage::EnterPassword,
+                    }),
+                    Err(error) => {
+                        let retryable = error.code == "PASSWORD_INVALID";
+                        let message = login_error_text(error);
+                        let stage = if retryable {
+                            PhoneLoginStage::EnterPassword
+                        } else {
+                            let _ = runtime.block_on(telegram.back_to_phone());
+                            PhoneLoginStage::EnterPhone
+                        };
+                        sink.publish(Update::LoginError { message, stage });
+                    }
+                }
+                continue;
+            }
+            Request::BackToPhone(stage) => {
+                match runtime.block_on(telegram.back_to_phone()) {
+                    Ok(UiState::NeedPhone) => sink.publish(Update::PhoneRequired),
+                    Ok(UiState::NeedKeys) => sink.publish(Update::LoginNeedsKeys),
+                    Ok(UiState::NeedCode { sent }) => sink.publish(Update::CodeSent {
+                        phone: sent.phone,
+                        via: sent.via,
+                        length: sent.length.and_then(|length| usize::try_from(length).ok()),
+                    }),
+                    Ok(UiState::NeedPassword { hint }) => {
+                        sink.publish(Update::LoginNeedsPassword(hint));
+                    }
+                    Ok(UiState::Ready { me }) => {
+                        connected = true;
+                        publish_login_ready(&telegram, &runtime, &sink, me);
+                    }
+                    Ok(UiState::Locked) => sink.publish(Update::Locked),
+                    Ok(_) => sink.publish(Update::LoginError {
+                        message: "Could not return to phone entry.".into(),
+                        stage,
+                    }),
+                    Err(error) => sink.publish(Update::LoginError {
+                        message: login_error_text(error),
+                        stage,
+                    }),
                 }
                 continue;
             }
@@ -3165,7 +3308,10 @@ fn online_worker(
             | Request::SetProxy(_)
             | Request::NotificationPreferences(_)
             | Request::ActiveChat(_)
-            | Request::RequestCode(_) => {
+            | Request::RequestCode(_)
+            | Request::SubmitLoginCode(_)
+            | Request::SubmitLoginPassword(_)
+            | Request::BackToPhone(_) => {
                 unreachable!("handled before connection setup")
             }
         }
@@ -4560,7 +4706,11 @@ pub struct CacheChat {
     phone_country_iso: String,
     phone_country_search: String,
     phone_number: String,
-    phone_request_pending: bool,
+    phone_code: String,
+    phone_code_length: Option<usize>,
+    phone_password: String,
+    phone_password_hint: Option<String>,
+    login_request_pending: bool,
     phone_error: Option<String>,
     phone_sent: Option<(String, String)>,
 }
@@ -4657,7 +4807,8 @@ enum ShortcutCaptureResult {
 enum PhoneLoginStage {
     EnterPhone,
     NeedsKeys,
-    CodeSent,
+    EnterCode,
+    EnterPassword,
 }
 
 impl CacheChat {
@@ -4699,6 +4850,8 @@ impl CacheChat {
         connection_status_fixture: bool,
         italic_entities_fixture: bool,
         login_fixture: bool,
+        login_code_fixture: bool,
+        login_password_fixture: bool,
     ) -> Self {
         let mut shortcut_bindings = if shortcut_editor_fixture {
             BTreeMap::new()
@@ -5081,7 +5234,13 @@ impl CacheChat {
             audio_playing: None,
             #[cfg(target_os = "linux")]
             failed_audio: None,
-            phone_login_stage: login_fixture.then_some(PhoneLoginStage::EnterPhone),
+            phone_login_stage: if login_password_fixture {
+                Some(PhoneLoginStage::EnterPassword)
+            } else if login_code_fixture {
+                Some(PhoneLoginStage::EnterCode)
+            } else {
+                login_fixture.then_some(PhoneLoginStage::EnterPhone)
+            },
             phone_login_fixture: login_fixture,
             phone_country_iso,
             phone_country_search: String::new(),
@@ -5090,9 +5249,22 @@ impl CacheChat {
             } else {
                 String::new()
             },
-            phone_request_pending: false,
+            phone_code: if login_code_fixture || login_password_fixture {
+                "48391".into()
+            } else {
+                String::new()
+            },
+            phone_code_length: (login_code_fixture || login_password_fixture).then_some(5),
+            phone_password: if login_password_fixture {
+                "sample-password".into()
+            } else {
+                String::new()
+            },
+            phone_password_hint: login_password_fixture.then(|| "Sample hint only".into()),
+            login_request_pending: false,
             phone_error: None,
-            phone_sent: None,
+            phone_sent: (login_code_fixture || login_password_fixture)
+                .then(|| ("+1 202 555 0147".into(), "Telegram".into())),
         };
         if unread_divider_fixture {
             let (dialog, history) = unread_divider_fixture_data();
@@ -6270,22 +6442,64 @@ impl CacheChat {
                 }
                 Update::PhoneRequired => {
                     self.phone_login_stage = Some(PhoneLoginStage::EnterPhone);
-                    self.phone_request_pending = false;
+                    self.login_request_pending = false;
                     self.phone_error = None;
+                    self.phone_code.zeroize();
+                    self.phone_code_length = None;
+                    self.phone_password.zeroize();
+                    self.phone_password_hint = None;
+                    self.phone_sent = None;
                 }
                 Update::LoginNeedsKeys => {
                     self.phone_login_stage = Some(PhoneLoginStage::NeedsKeys);
-                    self.phone_request_pending = false;
+                    self.login_request_pending = false;
                 }
-                Update::CodeSent { phone, via } => {
-                    self.phone_login_stage = Some(PhoneLoginStage::CodeSent);
-                    self.phone_request_pending = false;
+                Update::CodeSent {
+                    phone,
+                    via,
+                    length,
+                } => {
+                    self.phone_login_stage = Some(PhoneLoginStage::EnterCode);
+                    self.login_request_pending = false;
                     self.phone_error = None;
                     self.phone_sent = Some((phone, via));
+                    self.phone_code_length = length;
+                    self.phone_code.clear();
+                    self.phone_password.zeroize();
+                    self.phone_password_hint = None;
                 }
-                Update::LoginError(error) => {
-                    self.phone_request_pending = false;
-                    self.phone_error = Some(error);
+                Update::LoginNeedsPassword(hint) => {
+                    self.phone_login_stage = Some(PhoneLoginStage::EnterPassword);
+                    self.login_request_pending = false;
+                    self.phone_error = None;
+                    self.phone_code.zeroize();
+                    self.phone_password.zeroize();
+                    self.phone_password_hint = hint;
+                }
+                Update::LoginAuthenticated => {
+                    self.phone_login_stage = None;
+                    self.login_request_pending = false;
+                    self.phone_error = None;
+                    self.connected = true;
+                    self.phone_code.zeroize();
+                    self.phone_password.zeroize();
+                    self.phone_password_hint = None;
+                    self.phone_sent = None;
+                    let _ = self.request.send(Request::Dialogs);
+                }
+                Update::LoginError { message, stage } => {
+                    self.phone_login_stage = Some(stage);
+                    self.login_request_pending = false;
+                    self.phone_error = Some(message);
+                    if stage == PhoneLoginStage::EnterPhone {
+                        self.phone_code.zeroize();
+                        self.phone_code_length = None;
+                        self.phone_password.zeroize();
+                        self.phone_password_hint = None;
+                        self.phone_sent = None;
+                    } else if stage == PhoneLoginStage::EnterPassword {
+                        self.phone_password.zeroize();
+                    }
                 }
                 Update::Unlock(Ok(())) => {
                     self.passcode_busy = false;
@@ -12781,7 +12995,7 @@ fn visible(offsets: &[f32], top: f32, bottom: f32) -> std::ops::Range<usize> {
 impl CacheChat {
     fn request_phone_code(&mut self) {
         if self.phone_login_fixture
-            || self.phone_request_pending
+            || self.login_request_pending
             || self.phone_login_stage != Some(PhoneLoginStage::EnterPhone)
         {
             return;
@@ -12806,14 +13020,100 @@ impl CacheChat {
 
         self.phone_error = None;
         self.phone_sent = None;
-        self.phone_request_pending = true;
+        self.login_request_pending = true;
         if self.request.send(Request::RequestCode(phone)).is_err() {
-            self.phone_request_pending = false;
+            self.login_request_pending = false;
+            self.phone_error = Some("The sign-in service is unavailable.".into());
+        }
+    }
+
+    fn submit_login_code(&mut self) {
+        if self.phone_login_fixture
+            || self.login_request_pending
+            || self.phone_login_stage != Some(PhoneLoginStage::EnterCode)
+        {
+            return;
+        }
+        let code = self.phone_code.trim();
+        if code.is_empty() {
+            self.phone_error = Some("Enter the login code.".into());
+            return;
+        }
+        if let Some(length) = self.phone_code_length
+            && (code.len() != length || !code.bytes().all(|byte| byte.is_ascii_digit()))
+        {
+            self.phone_error = Some(format!("Enter the {length}-digit login code."));
+            return;
+        }
+
+        self.phone_error = None;
+        self.login_request_pending = true;
+        if self
+            .request
+            .send(Request::SubmitLoginCode(code.to_owned()))
+            .is_err()
+        {
+            self.login_request_pending = false;
+            self.phone_error = Some("The sign-in service is unavailable.".into());
+        }
+    }
+
+    fn submit_login_password(&mut self) {
+        if self.phone_login_fixture
+            || self.login_request_pending
+            || self.phone_login_stage != Some(PhoneLoginStage::EnterPassword)
+        {
+            return;
+        }
+        if self.phone_password.trim().is_empty() {
+            self.phone_error = Some("Enter your two-step verification password.".into());
+            return;
+        }
+
+        self.phone_error = None;
+        self.login_request_pending = true;
+        if self
+            .request
+            .send(Request::SubmitLoginPassword(self.phone_password.clone()))
+            .is_err()
+        {
+            self.login_request_pending = false;
+            self.phone_error = Some("The sign-in service is unavailable.".into());
+        }
+    }
+
+    fn return_to_phone_entry(&mut self) {
+        if self.phone_login_fixture || self.login_request_pending {
+            return;
+        }
+        let Some(stage @ (PhoneLoginStage::EnterCode | PhoneLoginStage::EnterPassword)) =
+            self.phone_login_stage
+        else {
+            return;
+        };
+        self.phone_error = None;
+        self.login_request_pending = true;
+        if self.request.send(Request::BackToPhone(stage)).is_err() {
+            self.login_request_pending = false;
             self.phone_error = Some("The sign-in service is unavailable.".into());
         }
     }
 
     fn phone_login_screen(&mut self, ui: &mut Ui) {
+        match self.phone_login_stage {
+            Some(PhoneLoginStage::EnterCode) => {
+                self.login_code_screen(ui);
+                return;
+            }
+            Some(PhoneLoginStage::EnterPassword) => {
+                self.login_password_screen(ui);
+                return;
+            }
+            _ => self.phone_entry_screen(ui),
+        }
+    }
+
+    fn phone_entry_screen(&mut self, ui: &mut Ui) {
         let theme = crate::dev_style::current(ui.ctx());
         let available = ui.available_size();
         let card_width = available.x.min(440.0).max(300.0);
@@ -12999,28 +13299,18 @@ impl CacheChat {
                                                 "API keys are not configured for this profile.",
                                             );
                                         }
-                                        if self.phone_request_pending {
+                                        if self.login_request_pending {
                                             ui.add_space(12.0);
                                             ui.horizontal(|ui| {
                                                 ui.spinner();
                                                 ui.label("Requesting login code…");
                                             });
                                         }
-                                        if self.phone_login_stage
-                                            == Some(PhoneLoginStage::CodeSent)
-                                        {
-                                            ui.add_space(12.0);
-                                            if let Some((phone, via)) = &self.phone_sent {
-                                                ui.label(format!(
-                                                    "Code request sent to {phone} ({via})."
-                                                ));
-                                            }
-                                        }
                                         ui.add_space(22.0);
                                         let can_request = !self.phone_login_fixture
                                             && self.phone_login_stage
                                                 == Some(PhoneLoginStage::EnterPhone)
-                                            && !self.phone_request_pending
+                                            && !self.login_request_pending
                                             && !self.phone_number.is_empty();
                                         let next = ui.add_enabled(
                                             can_request,
@@ -13036,6 +13326,244 @@ impl CacheChat {
                                             ui.label(
                                                 egui::RichText::new(
                                                     "This preview is inert. No login request will be sent.",
+                                                )
+                                                .small()
+                                                .color(theme.colors.muted),
+                                            );
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                });
+            });
+    }
+
+    fn login_code_screen(&mut self, ui: &mut Ui) {
+        let theme = crate::dev_style::current(ui.ctx());
+        let available = ui.available_size();
+        let card_width = available.x.min(440.0).max(300.0);
+        let top_space = ((available.y - 500.0) * 0.5).max(20.0);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(theme.colors.window_bg))
+            .show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(top_space);
+                    egui::Frame::new()
+                        .fill(theme.colors.input_bg)
+                        .stroke(egui::Stroke::new(1.0, theme.colors.border))
+                        .corner_radius(18)
+                        .inner_margin(egui::Margin::same(30))
+                        .show(ui, |ui| {
+                            ui.set_width(card_width - 60.0);
+                            ui.vertical_centered(|ui| {
+                                ui.label(
+                                    egui::RichText::new("✉")
+                                        .size(38.0)
+                                        .color(theme.colors.accent),
+                                );
+                                ui.add_space(8.0);
+                                ui.heading("Enter login code");
+                                ui.add_space(6.0);
+                                let sent_to = self.phone_sent.as_ref().map_or_else(
+                                    || "Enter the code sent to your phone.".to_owned(),
+                                    |(phone, via)| {
+                                        format!("We sent a code to {phone} via {via}.")
+                                    },
+                                );
+                                ui.label(
+                                    egui::RichText::new(sent_to)
+                                        .color(theme.colors.muted),
+                                );
+                                if self.phone_login_fixture {
+                                    ui.add_space(12.0);
+                                    ui.label(
+                                        egui::RichText::new("PREVIEW · SYNTHETIC SAMPLE ONLY")
+                                            .small()
+                                            .strong()
+                                            .color(theme.colors.accent),
+                                    );
+                                }
+                                ui.add_space(26.0);
+                                ui.with_layout(
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        ui.label(
+                                            egui::RichText::new("Login code")
+                                                .small()
+                                                .color(theme.colors.muted),
+                                        );
+                                        let code_edit = ui.add_sized(
+                                            vec2(ui.available_width(), 46.0),
+                                            egui::TextEdit::singleline(&mut self.phone_code)
+                                                .hint_text("Code")
+                                                .char_limit(12)
+                                                .font(FontId::proportional(20.0)),
+                                        );
+                                        if code_edit.changed() {
+                                            self.phone_error = None;
+                                        }
+                                        ui.add_space(8.0);
+                                        ui.label(
+                                            egui::RichText::new("Check your Telegram messages.")
+                                                .small()
+                                                .color(theme.colors.muted),
+                                        );
+                                        if let Some(error) = &self.phone_error {
+                                            ui.add_space(10.0);
+                                            ui.colored_label(theme.colors.danger, error);
+                                        }
+                                        if self.login_request_pending {
+                                            ui.add_space(12.0);
+                                            ui.horizontal(|ui| {
+                                                ui.spinner();
+                                                ui.label("Checking code…");
+                                            });
+                                        }
+                                        ui.add_space(22.0);
+                                        let can_submit = !self.phone_login_fixture
+                                            && !self.login_request_pending;
+                                        let submit = ui.add_enabled(
+                                            can_submit,
+                                            egui::Button::new("Continue")
+                                                .fill(theme.colors.active_button)
+                                                .min_size(vec2(ui.available_width(), 46.0)),
+                                        );
+                                        if submit.clicked() {
+                                            self.submit_login_code();
+                                        }
+                                        ui.add_space(8.0);
+                                        let back = ui.add_enabled(
+                                            !self.phone_login_fixture
+                                                && !self.login_request_pending,
+                                            egui::Button::new("Change phone number")
+                                                .min_size(vec2(ui.available_width(), 40.0)),
+                                        );
+                                        if back.clicked() {
+                                            self.return_to_phone_entry();
+                                        }
+                                        if self.phone_login_fixture {
+                                            ui.add_space(12.0);
+                                            ui.label(
+                                                egui::RichText::new(
+                                                    "This preview is inert. No code will be submitted.",
+                                                )
+                                                .small()
+                                                .color(theme.colors.muted),
+                                            );
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                });
+            });
+    }
+
+    fn login_password_screen(&mut self, ui: &mut Ui) {
+        let theme = crate::dev_style::current(ui.ctx());
+        let available = ui.available_size();
+        let card_width = available.x.min(440.0).max(300.0);
+        let top_space = ((available.y - 500.0) * 0.5).max(20.0);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(theme.colors.window_bg))
+            .show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(top_space);
+                    egui::Frame::new()
+                        .fill(theme.colors.input_bg)
+                        .stroke(egui::Stroke::new(1.0, theme.colors.border))
+                        .corner_radius(18)
+                        .inner_margin(egui::Margin::same(30))
+                        .show(ui, |ui| {
+                            ui.set_width(card_width - 60.0);
+                            ui.vertical_centered(|ui| {
+                                ui.label(
+                                    egui::RichText::new("🔒")
+                                        .size(38.0)
+                                        .color(theme.colors.accent),
+                                );
+                                ui.add_space(8.0);
+                                ui.heading("Two-Step Verification");
+                                ui.add_space(6.0);
+                                ui.label(
+                                    egui::RichText::new("Enter your cloud password")
+                                        .color(theme.colors.muted),
+                                );
+                                if self.phone_login_fixture {
+                                    ui.add_space(12.0);
+                                    ui.label(
+                                        egui::RichText::new("PREVIEW · SYNTHETIC SAMPLE ONLY")
+                                            .small()
+                                            .strong()
+                                            .color(theme.colors.accent),
+                                    );
+                                }
+                                ui.add_space(26.0);
+                                ui.with_layout(
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        if let Some(hint) = &self.phone_password_hint {
+                                            ui.label(
+                                                egui::RichText::new(format!("Hint: {hint}"))
+                                                    .small()
+                                                    .color(theme.colors.muted),
+                                            );
+                                            ui.add_space(10.0);
+                                        }
+                                        ui.label(
+                                            egui::RichText::new("Password")
+                                                .small()
+                                                .color(theme.colors.muted),
+                                        );
+                                        let password_edit = ui.add_sized(
+                                            vec2(ui.available_width(), 46.0),
+                                            egui::TextEdit::singleline(&mut self.phone_password)
+                                                .hint_text("Cloud password")
+                                                .password(true)
+                                                .font(FontId::proportional(18.0)),
+                                        );
+                                        if password_edit.changed() {
+                                            self.phone_error = None;
+                                        }
+                                        if let Some(error) = &self.phone_error {
+                                            ui.add_space(10.0);
+                                            ui.colored_label(theme.colors.danger, error);
+                                        }
+                                        if self.login_request_pending {
+                                            ui.add_space(12.0);
+                                            ui.horizontal(|ui| {
+                                                ui.spinner();
+                                                ui.label("Checking password…");
+                                            });
+                                        }
+                                        ui.add_space(22.0);
+                                        let can_submit = !self.phone_login_fixture
+                                            && !self.login_request_pending;
+                                        let submit = ui.add_enabled(
+                                            can_submit,
+                                            egui::Button::new("Continue")
+                                                .fill(theme.colors.active_button)
+                                                .min_size(vec2(ui.available_width(), 46.0)),
+                                        );
+                                        if submit.clicked() {
+                                            self.submit_login_password();
+                                        }
+                                        ui.add_space(8.0);
+                                        let back = ui.add_enabled(
+                                            !self.phone_login_fixture
+                                                && !self.login_request_pending,
+                                            egui::Button::new("Return to phone entry")
+                                                .min_size(vec2(ui.available_width(), 40.0)),
+                                        );
+                                        if back.clicked() {
+                                            self.return_to_phone_entry();
+                                        }
+                                        if self.phone_login_fixture {
+                                            ui.add_space(12.0);
+                                            ui.label(
+                                                egui::RichText::new(
+                                                    "This preview is inert. No password will be submitted.",
                                                 )
                                                 .small()
                                                 .color(theme.colors.muted),

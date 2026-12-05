@@ -68,7 +68,10 @@ fn main() -> eframe::Result {
         std::env::args().any(|arg| arg == "--fixture-connection-status");
     let italic_entities_fixture = std::env::args()
         .any(|arg| arg == "--fixture-italic-entities");
-    let login_fixture = std::env::args().any(|arg| arg == "--fixture-login");
+    let login_phone_fixture = std::env::args().any(|arg| arg == "--fixture-login");
+    let login_code_fixture = std::env::args().any(|arg| arg == "--fixture-login-code");
+    let login_password_fixture = std::env::args().any(|arg| arg == "--fixture-login-password");
+    let login_fixture = login_phone_fixture || login_code_fixture || login_password_fixture;
     let live = !typing_preview_fixture
         && !reply_preview_fixture
         && !document_fixture
@@ -143,6 +146,10 @@ fn main() -> eframe::Result {
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
     let title = if connection_status_fixture {
         "Oxigram · egui · status de conexão de demonstração"
+    } else if login_password_fixture {
+        "Oxigram · egui · two-step verification preview"
+    } else if login_code_fixture {
+        "Oxigram · egui · login code preview"
     } else if login_fixture {
         "Oxigram · egui · phone sign-in preview"
     } else if shortcut_editor_fixture {
@@ -192,6 +199,10 @@ fn main() -> eframe::Result {
     };
     let app_id = if connection_status_fixture {
         "app.oxigram.egui.connection-status-preview"
+    } else if login_password_fixture {
+        "app.oxigram.egui.login-password-preview"
+    } else if login_code_fixture {
+        "app.oxigram.egui.login-code-preview"
     } else if login_fixture {
         "app.oxigram.egui.phone-login-preview"
     } else if shortcut_editor_fixture {
@@ -312,6 +323,8 @@ fn main() -> eframe::Result {
                     connection_status_fixture,
                     italic_entities_fixture,
                     login_fixture,
+                    login_code_fixture,
+                    login_password_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

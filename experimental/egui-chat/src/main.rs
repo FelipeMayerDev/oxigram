@@ -47,6 +47,7 @@ fn main() -> eframe::Result {
     let passcode_lock_fixture = std::env::args().any(|arg| arg == "--fixture-passcode-lock");
     let download_progress_fixture = std::env::args()
         .any(|arg| arg == "--fixture-download-progress");
+    let proxy_settings_fixture = std::env::args().any(|arg| arg == "--fixture-proxy-settings");
     let live = !document_fixture
         && !poll_fixture
         && !audio_fixture
@@ -55,6 +56,7 @@ fn main() -> eframe::Result {
         && !read_state_menu_fixture
         && !passcode_lock_fixture
         && !download_progress_fixture
+        && !proxy_settings_fixture
         && std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
@@ -91,6 +93,7 @@ fn main() -> eframe::Result {
         || read_state_menu_fixture
         || passcode_lock_fixture
         || download_progress_fixture
+        || proxy_settings_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
     let title = if voice_recording_fixture {
@@ -99,6 +102,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · status de leitura de demonstração"
     } else if sticker_history_fixture {
         "Oxigram · egui · stickers de demonstração"
+    } else if proxy_settings_fixture {
+        "Oxigram · egui · proxies de demonstração"
     } else if special_media_fixture {
         "Oxigram · egui · mídia especial de demonstração"
     } else if contacts_fixture {
@@ -124,6 +129,8 @@ fn main() -> eframe::Result {
         "app.oxigram.egui.read-state-menu-preview"
     } else if sticker_history_fixture {
         "app.oxigram.egui.sticker-history-preview"
+    } else if proxy_settings_fixture {
+        "app.oxigram.egui.proxy-settings-preview"
     } else if special_media_fixture {
         "app.oxigram.egui.special-media-preview"
     } else if contacts_fixture {
@@ -160,12 +167,18 @@ fn main() -> eframe::Result {
             ctx.set_fonts(fonts);
             ctx.all_styles_mut(|style| rendering.apply_to_visuals(&mut style.visuals));
             if cached {
-                let preferences = cc
-                    .storage
-                    .and_then(|storage| {
-                        eframe::get_value::<layout::Preferences>(storage, layout::PREFERENCES_KEY)
-                    })
-                    .unwrap_or_default();
+                let preferences = if proxy_settings_fixture {
+                    layout::Preferences::default()
+                } else {
+                    cc.storage
+                        .and_then(|storage| {
+                            eframe::get_value::<layout::Preferences>(
+                                storage,
+                                layout::PREFERENCES_KEY,
+                            )
+                        })
+                        .unwrap_or_default()
+                };
                 Ok(Box::new(cache_chat::CacheChat::new(
                     ctx,
                     live,
@@ -191,6 +204,7 @@ fn main() -> eframe::Result {
                     passcode_lock_fixture,
                     download_progress_fixture,
                     voice_recording_fixture,
+                    proxy_settings_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

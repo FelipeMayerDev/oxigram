@@ -12,6 +12,7 @@ use oxigram_core::chats::Folder;
 use oxigram_core::store::chats::{self, DialogRow, MessageRow};
 use oxigram_core::{
     actions, chats as online,
+    proxy::ProxyConfig,
     tg::{Telegram, UiState},
     updates::{EventSink, UiEvent},
 };
@@ -23,6 +24,8 @@ use crate::bubble::Bubble;
 use crate::color_image;
 use crate::composer_format::{Draft as ComposerDraft, Format as ComposerFormat};
 use crate::photo_menu;
+
+mod proxy_settings_ui;
 
 const PAGE_SIZE: usize = 80;
 const THUMB_LIMIT: usize = 48;
@@ -670,6 +673,7 @@ impl Profile {
 enum Request {
     Lock,
     Unlock(PasscodeSecret),
+    SetProxy(ProxyConfig),
     Dialogs,
     CacheSize,
     ClearCache,
@@ -801,6 +805,7 @@ enum Request {
 enum Update {
     PasscodeAvailable(bool),
     Unlock(Result<(), String>),
+    ProxyUpdated(Result<(), String>),
     LockFailed(String),
     LockUnavailable(String),
     Dialogs(Result<Vec<DialogRow>, String>),
@@ -1859,6 +1864,7 @@ fn worker(ctx: egui::Context, live: bool) -> (mpsc::Sender<Request>, mpsc::Recei
                 | Request::BotCommands(_)
                 | Request::Lock
                 | Request::Unlock(_)
+                | Request::SetProxy(_)
                 | Request::SignOut => continue,
                 Request::Image { key, original } => Update::Image(
                     key,
@@ -1989,6 +1995,19 @@ fn online_worker(
                 sink.publish(Update::Unlock(result));
                 // `passcode` is zeroized on drop after the core attempt.
                 drop(passcode);
+                continue;
+            }
+            Request::SetProxy(config) => {
+                let result = runtime
+                    .block_on(telegram.set_proxy(config))
+                    .map_err(live_error);
+                if result.is_ok() {
+                    connected = false;
+                    sink.publish(Update::Connected(Err(
+                        "Proxy settings saved. Reconnect to use the new route.".into(),
+                    )));
+                }
+                sink.publish(Update::ProxyUpdated(result));
                 continue;
             }
             request => request,
@@ -2565,7 +2584,9 @@ fn online_worker(
                     sink.publish(Update::Clip(key, result));
                 });
             }
-            Request::Lock | Request::Unlock(_) => unreachable!("handled before connection setup"),
+            Request::Lock | Request::Unlock(_) | Request::SetProxy(_) => {
+                unreachable!("handled before connection setup")
+            }
         }
     }
 }
@@ -3835,6 +3856,21 @@ pub struct CacheChat {
     settings_open: bool,
     settings_search: String,
     settings_data_storage: bool,
+    settings_proxy: bool,
+    proxy_entries: Vec<ProxyConfig>,
+    active_proxy: Option<usize>,
+    proxy_add_open: bool,
+    proxy_draft_kind: String,
+    proxy_draft_host: String,
+    proxy_draft_port: String,
+    proxy_draft_username: String,
+    proxy_draft_password: String,
+    proxy_validation_error: Option<String>,
+    proxy_message: Option<(String, bool)>,
+    proxy_apply_pending: bool,
+    proxy_pending_selection: Option<Option<usize>>,
+    proxy_pending_remove: Option<usize>,
+    proxy_settings_fixture: bool,
     cache_only: bool,
     media_cache_size: Option<u64>,
     media_cache_loading: bool,
@@ -4021,6 +4057,7 @@ impl CacheChat {
         passcode_lock_fixture: bool,
         download_progress_fixture: bool,
         voice_recording_fixture: bool,
+        proxy_settings_fixture: bool,
     ) -> Self {
         let interface_scale_preference = preferences
             .interface_scale
@@ -4049,7 +4086,8 @@ impl CacheChat {
             || read_state_menu_fixture
             || passcode_lock_fixture
             || download_progress_fixture
-            || voice_recording_fixture;
+            || voice_recording_fixture
+            || proxy_settings_fixture;
         let sticker_fixture_without_isolated_home = sticker_history_fixture
             && std::env::var_os("OXIGRAM_HOME").is_none();
         let local_cache_root = if read_state_menu_fixture
@@ -4057,6 +4095,7 @@ impl CacheChat {
             || download_progress_fixture
             || voice_recording_fixture
             || sticker_fixture_without_isolated_home
+            || proxy_settings_fixture
         {
             None
         } else {
@@ -4103,6 +4142,8 @@ impl CacheChat {
         if !synthetic_fixture {
             let _ = request.send(Request::Dialogs);
         }
+        let (proxy_entries, active_proxy) =
+            proxy_settings_ui::initial_proxy_settings(&preferences, proxy_settings_fixture);
         let mut app = Self {
             window_position_checked: false,
             dev_style: dev.then(crate::dev_style::Watcher::new),
@@ -4183,9 +4224,24 @@ impl CacheChat {
             passcode_busy: false,
             passcode_lock_fixture,
             drawer_open: false,
-            settings_open: settings_fixture,
+            settings_open: settings_fixture || proxy_settings_fixture,
             settings_search: String::new(),
             settings_data_storage: settings_fixture,
+            settings_proxy: proxy_settings_fixture,
+            proxy_entries,
+            active_proxy,
+            proxy_add_open: false,
+            proxy_draft_kind: "socks5".into(),
+            proxy_draft_host: String::new(),
+            proxy_draft_port: String::new(),
+            proxy_draft_username: String::new(),
+            proxy_draft_password: String::new(),
+            proxy_validation_error: None,
+            proxy_message: None,
+            proxy_apply_pending: false,
+            proxy_pending_selection: None,
+            proxy_pending_remove: None,
+            proxy_settings_fixture,
             cache_only: !live || synthetic_fixture,
             media_cache_size: (!live || synthetic_fixture).then_some(DEMO_CACHE_SIZE),
             media_cache_loading: false,
@@ -5295,6 +5351,31 @@ impl CacheChat {
                     self.passcode_busy = false;
                     self.clear_passcode_input(ctx);
                     self.passcode_error = Some(error);
+                }
+                Update::ProxyUpdated(result) => {
+                    self.proxy_apply_pending = false;
+                    if let Some(selection) = self.proxy_pending_selection.take() {
+                        let remove = self.proxy_pending_remove.take();
+                        match result {
+                            Ok(()) => {
+                                self.finish_proxy_change(selection, remove);
+                                self.proxy_message = Some((
+                                    if selection.is_some() {
+                                        "Saved. Reconnect to use the selected route; connection was not checked.".into()
+                                    } else {
+                                        "Proxy disabled. Connection was not checked.".into()
+                                    },
+                                    true,
+                                ));
+                            }
+                            Err(error) => {
+                                self.proxy_message = Some((
+                                    format!("Could not save proxy settings: {error}"),
+                                    false,
+                                ));
+                            }
+                        }
+                    }
                 }
                 Update::LockFailed(error) => {
                     self.locked = false;
@@ -7522,46 +7603,77 @@ impl CacheChat {
                         .fill(theme.colors.input_bg)
                         .inner_margin(egui::Margin::same(16))
                         .show(ui, |ui| {
-                            ui.set_width(194.0);
-                            ui.label(
-                                egui::RichText::new("SETTINGS")
-                                    .size(11.0)
-                                    .strong()
-                                    .color(theme.colors.muted),
+                            ui.with_layout(
+                                egui::Layout::top_down(egui::Align::Min),
+                                |ui| {
+                                    ui.set_width(194.0);
+                                    ui.label(
+                                        egui::RichText::new("SETTINGS")
+                                            .size(11.0)
+                                            .strong()
+                                            .color(theme.colors.muted),
+                                    );
+                                    ui.add_space(14.0);
+                                    let search_width = ui.available_width();
+                                    ui.add_sized(
+                                        vec2(search_width, 34.0),
+                                        egui::TextEdit::singleline(&mut self.settings_search)
+                                            .hint_text("Search settings"),
+                                    );
+                                    ui.add_space(12.0);
+                                    ui.separator();
+                                    ui.add_space(6.0);
+                                    let query = self.settings_search.trim().to_lowercase();
+                                    let show_chat =
+                                        query.is_empty() || "chat settings".contains(&query);
+                                    let show_data =
+                                        query.is_empty() || "data and storage".contains(&query);
+                                    let show_proxy = query.is_empty()
+                                        || "proxy settings proxies socks5 http mtproto"
+                                            .contains(&query);
+                                    if show_chat {
+                                        let row = egui::Button::new("Chat Settings")
+                                            .selected(
+                                                !self.settings_data_storage
+                                                    && !self.settings_proxy,
+                                            )
+                                            .corner_radius(7);
+                                        if ui
+                                            .add_sized(vec2(ui.available_width(), 38.0), row)
+                                            .clicked()
+                                        {
+                                            self.settings_data_storage = false;
+                                            self.settings_proxy = false;
+                                            self.settings_search.clear();
+                                        }
+                                    }
+                                    if show_data {
+                                        let row = egui::Button::new("Data and Storage")
+                                            .selected(self.settings_data_storage)
+                                            .corner_radius(7);
+                                        if ui
+                                            .add_sized(vec2(ui.available_width(), 38.0), row)
+                                            .clicked()
+                                        {
+                                            self.open_data_storage();
+                                        }
+                                    }
+                                    if show_proxy {
+                                        let row = egui::Button::new("Proxy Settings")
+                                            .selected(self.settings_proxy)
+                                            .corner_radius(7);
+                                        if ui
+                                            .add_sized(vec2(ui.available_width(), 38.0), row)
+                                            .clicked()
+                                        {
+                                            self.open_proxy_settings();
+                                        }
+                                    }
+                                    if !show_chat && !show_data && !show_proxy {
+                                        ui.weak("No categories found");
+                                    }
+                                },
                             );
-                            ui.add_space(14.0);
-                            let search_width = ui.available_width();
-                            ui.add_sized(
-                                vec2(search_width, 34.0),
-                                egui::TextEdit::singleline(&mut self.settings_search)
-                                    .hint_text("Search settings"),
-                            );
-                            ui.add_space(12.0);
-                            ui.separator();
-                            ui.add_space(6.0);
-                            let query = self.settings_search.trim().to_lowercase();
-                            let show_chat = query.is_empty() || "chat settings".contains(&query);
-                            let show_data = query.is_empty() || "data and storage".contains(&query);
-                            if show_chat {
-                                let row = egui::Button::new("Chat Settings")
-                                    .selected(!self.settings_data_storage)
-                                    .corner_radius(7);
-                                if ui.add_sized(vec2(ui.available_width(), 38.0), row).clicked() {
-                                    self.settings_data_storage = false;
-                                    self.settings_search.clear();
-                                }
-                            }
-                            if show_data {
-                                let row = egui::Button::new("Data and Storage")
-                                    .selected(self.settings_data_storage)
-                                    .corner_radius(7);
-                                if ui.add_sized(vec2(ui.available_width(), 38.0), row).clicked() {
-                                    self.open_data_storage();
-                                }
-                            }
-                            if !show_chat && !show_data {
-                                ui.weak("No categories found");
-                            }
                         });
 
                     ui.add_space(20.0);
@@ -7574,6 +7686,14 @@ impl CacheChat {
                                     ui.label(
                                         egui::RichText::new(
                                             "Manage downloaded media stored on this device.",
+                                        )
+                                        .color(theme.colors.muted),
+                                    );
+                                } else if self.settings_proxy {
+                                    ui.heading("Proxy Settings");
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Choose a proxy for new Telegram connections.",
                                         )
                                         .color(theme.colors.muted),
                                     );
@@ -7700,6 +7820,8 @@ impl CacheChat {
                                         .color(theme.colors.muted),
                                     );
                                 });
+                        } else if self.settings_proxy {
+                            self.proxy_settings_contents(ui);
                         } else {
                         egui::Frame::new()
                             .fill(theme.colors.input_bg)
@@ -7843,6 +7965,7 @@ impl CacheChat {
 
     fn open_data_storage(&mut self) {
         self.settings_data_storage = true;
+        self.settings_proxy = false;
         self.settings_search.clear();
         if !self.cache_only {
             self.refresh_media_cache_size();
@@ -11357,6 +11480,9 @@ impl eframe::App for CacheChat {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if self.proxy_settings_fixture {
+            return;
+        }
         eframe::set_value(
             storage,
             crate::layout::PREFERENCES_KEY,
@@ -11366,6 +11492,7 @@ impl eframe::App for CacheChat {
                 large_emoji: self.large_emoji,
                 wallpaper_pattern: self.wallpaper_pattern,
                 interface_scale: self.interface_scale_preference,
+                proxies: self.proxy_entries.clone(),
             },
         );
     }

@@ -17,6 +17,7 @@ Telegram Desktop defines the default dialog row in `dialogs.style`; the values b
 | Main top bar | 54 | 40.0 (measured 39.4) | `top_bar_height` |
 | Composer | 46 | 34.0 (measured 33) | `composer_height` |
 | Search field | 35 | 25.9 (measured 24) | `search_height` |
+| History scrollbar, hovered / idle | 10 / 3 | 10 / 3 | `history_scrollbar_width`, `history_scrollbar_idle_width` |
 
 `window.style` sets the left column bounds to 260–540 px, the main column minimum to 380 px, and the Info column bounds to 292–392 px. The current defaults (`sidebar_default_width = 473`, `info_panel_width = 322`) sit inside those ranges; adaptive column behavior belongs to the layout issue.
 
@@ -51,6 +52,7 @@ Message deletion uses a centered modal with the shared dark surface, border, com
 | `bubble_in`, `bubble_out`, `bubble_selected` | `msgInBg`, `msgOutBg`, `msgInBgSelected` / `msgOutBgSelected` |
 | `reply_in_bg`, `reply_out_bg`, `reply_in_bar`, `reply_out_bar` | incoming/outgoing reply preview and bar colors |
 | `date_in`, `date_out`, `link_in`, `link_out`, `mono_in`, `mono_out` | message metadata and rich-text colors for each bubble direction |
+| `history_scrollbar_handle`, `history_scrollbar_track` | floating history scrollbar handle (`#2E343C`) and track (`history_bg`) |
 
 The full working palette is editable in `theme.json`; fields can be added as new UI components use additional Telegram roles. Icons remain vector-drawn in Rust in this prototype, so the SVG asset migration remains open.
 

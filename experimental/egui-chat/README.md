@@ -64,6 +64,14 @@ Para conferir a barra de mensagens fixadas sem abrir um perfil ou usar dados do 
 cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-pinned
 ```
 
+Para conferir a barra de rolagem do histórico com conteúdo sintético, use a fixture cache-only. Ela mostra 60 mensagens de exemplo e não abre um perfil nem se conecta ao Telegram:
+
+```sh
+sandbox=$(mktemp -d)
+mkdir -p "$sandbox/home" "$sandbox/data"
+OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-history-scrollbar
+```
+
 Para conferir entidades de texto itálico e negrito no histórico cache-only, use diretórios isolados. A mensagem de demonstração inclui emoji antes dos intervalos para cobrir offsets UTF-16:
 
 ```sh

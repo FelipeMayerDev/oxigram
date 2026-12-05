@@ -37,6 +37,10 @@ pub struct Palette {
     #[serde(deserialize_with = "color")]
     pub history_bg: Color32,
     #[serde(deserialize_with = "color")]
+    pub history_scrollbar_handle: Color32,
+    #[serde(deserialize_with = "color")]
+    pub history_scrollbar_track: Color32,
+    #[serde(deserialize_with = "color")]
     pub input_bg: Color32,
     #[serde(deserialize_with = "color")]
     pub hover_bg: Color32,
@@ -164,6 +168,10 @@ pub struct Metrics {
     pub style_scale: f32,
     /// User-facing Telegram Desktop scale percentage.
     pub interface_scale: u32,
+    /// Full history scrollbar width when hovered, in logical points.
+    pub history_scrollbar_width: f32,
+    /// Narrow overlay width while the history is hovered, in logical points.
+    pub history_scrollbar_idle_width: f32,
 }
 
 impl Default for Metrics {
@@ -275,6 +283,8 @@ pub const DEFAULT_THEME: Theme = Theme {
     colors: Palette {
         window_bg: Color32::from_rgb(0x17, 0x21, 0x2B),
         history_bg: Color32::from_rgb(0x0E, 0x16, 0x21),
+        history_scrollbar_handle: Color32::from_rgb(0x2E, 0x34, 0x3C),
+        history_scrollbar_track: Color32::from_rgb(0x0E, 0x16, 0x21),
         input_bg: Color32::from_rgb(0x24, 0x2F, 0x3D),
         hover_bg: Color32::from_rgb(0x20, 0x2B, 0x36),
         active_bg: Color32::from_rgb(0x2B, 0x52, 0x78),
@@ -347,6 +357,8 @@ pub const DEFAULT_THEME: Theme = Theme {
         info_panel_width: 322.0,
         style_scale: 0.74,
         interface_scale: 150,
+        history_scrollbar_width: 10.0,
+        history_scrollbar_idle_width: 3.0,
     },
     typography: Typography {
         small: 12.0,

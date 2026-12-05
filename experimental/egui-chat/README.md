@@ -198,6 +198,16 @@ Quando uma mensagem recém-carregada inclui nome do contato, dados do local ou r
 
 Quando uma conversa aceita mensagens, o modo de cache mostra o composer como prévia local: o campo e o seletor de anexo funcionam, mas o envio fica desativado. No modo conectado, o clipe oferece seleção de foto/vídeo ou arquivo e mostra o anexo escolhido antes do envio.
 
+Para conferir a fila de anexos com dois arquivos e uma legenda compartilhada sem abrir um perfil ou enviar mensagens, use a fixture cache-only. Os arquivos e o texto são sintéticos; o botão de envio fica desativado:
+
+```sh
+sandbox=$(mktemp -d)
+mkdir -p "$sandbox/home" "$sandbox/data"
+OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-attachment-queue
+```
+
+No modo conectado, o seletor pode adicionar vários arquivos de uma vez, e arquivos também podem ser arrastados para a fila. Cada item pode ser removido separadamente. Uma seleção única continua usando o envio de arquivo existente; de 2 a 10 itens são enviados como um álbum com a legenda do composer aplicada ao primeiro item.
+
 Para conferir o visualizador de mídia sem abrir um perfil, use a fixture sintética com imagens incluídas no repositório:
 
 ```sh

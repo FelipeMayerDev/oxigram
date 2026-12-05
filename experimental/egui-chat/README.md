@@ -12,6 +12,14 @@ Use **Medir rolagem** ou acrescente `-- --benchmark` para percorrer 40.000 ponto
 
 ## Histórico local
 
+Para conferir o divisor antes da primeira mensagem recebida não lida, rode a conversa fictícia em cache-only. Ela usa um limite de leitura sintético e não abre um perfil nem se conecta à rede:
+
+```sh
+sandbox=$(mktemp -d)
+mkdir -p "$sandbox/home" "$sandbox/data"
+OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-unread-divider
+```
+
 ```sh
 cargo run --release --locked --manifest-path experimental/egui-chat/Cargo.toml -- --cache
 ```

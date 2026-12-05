@@ -1206,6 +1206,7 @@ fn pinned_fixture_data() -> (DialogRow, Vec<MessageRow>, Pinned) {
         last_outgoing: false,
         last_id: 18,
         unread: 0,
+        read_inbox: Some(0),
         details: Default::default(),
         pinned: false,
         archived: false,
@@ -1265,6 +1266,7 @@ fn reply_preview_fixture_data() -> (DialogRow, Vec<MessageRow>) {
         last_outgoing: false,
         last_id: last.id,
         unread: 0,
+        read_inbox: Some(0),
         details: Default::default(),
         pinned: false,
         archived: false,
@@ -1337,6 +1339,7 @@ fn poll_fixture_data() -> (DialogRow, Vec<MessageRow>) {
         last_outgoing: false,
         last_id: 2,
         unread: 0,
+        read_inbox: Some(0),
         details: Default::default(),
         pinned: false,
         archived: false,
@@ -1430,6 +1433,7 @@ fn folder_fixture_dialog(
         last_outgoing: false,
         last_id: 1,
         unread,
+        read_inbox: None,
         details: Default::default(),
         pinned: false,
         archived,
@@ -1514,6 +1518,7 @@ fn document_fixture_data() -> (DialogRow, Vec<MessageRow>) {
         last_outgoing: false,
         last_id: message.id,
         unread: 0,
+        read_inbox: Some(0),
         details: Default::default(),
         pinned: false,
         archived: false,
@@ -1586,6 +1591,7 @@ fn new_messages_fixture_data() -> (DialogRow, Vec<MessageRow>, VecDeque<(Duratio
         last_outgoing: history.last().is_some_and(|row| row.outgoing),
         last_id: 60,
         unread: 8,
+        read_inbox: Some(52),
         details: Default::default(),
         pinned: false,
         archived: false,
@@ -1641,6 +1647,7 @@ fn history_date_pill_fixture_data() -> (DialogRow, Vec<MessageRow>) {
         last_outgoing: history.last().is_some_and(|row| row.outgoing),
         last_id: 30,
         unread: 0,
+        read_inbox: Some(0),
         details: Default::default(),
         pinned: false,
         archived: false,
@@ -1654,6 +1661,64 @@ fn history_date_pill_fixture_data() -> (DialogRow, Vec<MessageRow>) {
         can_post: true,
     };
     (dialog, history)
+}
+
+fn unread_divider_fixture_data() -> (DialogRow, Vec<MessageRow>) {
+    const PEER: i64 = -84;
+    const FIXTURE_NOW: i64 = 1_796_400_000;
+    let messages = [
+        (1, false, "Bom dia! A tela nova está pronta."),
+        (2, true, "Legal. Como ficou a revisão?"),
+        (3, false, "A composição ficou mais simples."),
+        (4, true, "Ótimo, vou conferir."),
+        (5, false, "Também ajustei o contraste."),
+        (6, true, "Esse espaçamento ficou bom."),
+        (7, false, "A navegação já está revisada."),
+        (8, true, "Perfeito, obrigado."),
+        (9, false, "Separei os últimos detalhes."),
+        (10, false, "A próxima mensagem inicia as não lidas."),
+        (11, true, "Vou revisar esse trecho também."),
+        (12, false, "A captura está pronta para conferência."),
+        (13, false, "Os dados desta conversa são fictícios."),
+    ]
+    .into_iter()
+    .map(|(id, outgoing, text)| {
+        let mut message = fixture_message(
+            PEER,
+            id,
+            text,
+            FIXTURE_NOW - i64::from(13 - id) * 300,
+        );
+        message.outgoing = outgoing;
+        message.sender_id = Some(if outgoing { -840 } else { -841 });
+        message.sender_name = if outgoing { "Você" } else { "Marina" }.into();
+        message
+    })
+    .collect::<Vec<_>>();
+    let last = messages.last().expect("fixture includes conversation messages");
+    let dialog = DialogRow {
+        id: PEER,
+        kind: "user".into(),
+        title: "Marina Costa · demonstração".into(),
+        last_text: last.text.clone(),
+        last_date: last.date,
+        last_outgoing: last.outgoing,
+        last_id: last.id,
+        unread: 3,
+        read_inbox: Some(9),
+        details: Default::default(),
+        pinned: false,
+        archived: false,
+        photo_id: None,
+        read_outbox: 11,
+        unread_reactions: 0,
+        muted: false,
+        contact: true,
+        bot: false,
+        presence: None,
+        can_post: true,
+    };
+    (dialog, messages)
 }
 
 fn contacts_fixture_data() -> Vec<actions::Contact> {
@@ -1710,6 +1775,7 @@ fn contact_dialog(contact: &actions::Contact) -> DialogRow {
         last_outgoing: false,
         last_id: 0,
         unread: 0,
+        read_inbox: Some(0),
         details: Default::default(),
         pinned: false,
         archived: false,
@@ -1783,6 +1849,7 @@ fn viewer_filmstrip_fixture_data() -> (DialogRow, Vec<MessageRow>) {
         last_outgoing: false,
         last_id: last.id,
         unread: 0,
+        read_inbox: Some(0),
         details: Default::default(),
         pinned: false,
         archived: false,
@@ -1861,6 +1928,7 @@ fn special_media_fixture_data() -> (DialogRow, Vec<MessageRow>) {
         last_outgoing: false,
         last_id: last.id,
         unread: 0,
+        read_inbox: Some(0),
         details: Default::default(),
         pinned: false,
         archived: false,
@@ -1904,6 +1972,7 @@ fn download_progress_fixture_data() -> (DialogRow, Vec<MessageRow>) {
         last_outgoing: false,
         last_id: video.id,
         unread: 0,
+        read_inbox: Some(0),
         details: Default::default(),
         pinned: false,
         archived: false,
@@ -1974,6 +2043,7 @@ fn sticker_history_fixture_data() -> (DialogRow, Vec<MessageRow>) {
         last_outgoing: false,
         last_id: sticker.id,
         unread: 0,
+        read_inbox: Some(0),
         details: Default::default(),
         pinned: false,
         archived: false,
@@ -2056,6 +2126,7 @@ fn shared_media_fixture_data() -> (DialogRow, Vec<MessageRow>) {
         last_outgoing: false,
         last_id: 7,
         unread: 0,
+        read_inbox: Some(0),
         details: Default::default(),
         pinned: false,
         archived: false,
@@ -2113,6 +2184,7 @@ fn audio_playback_fixture_data() -> (DialogRow, Vec<MessageRow>) {
         last_outgoing: false,
         last_id: audio.id,
         unread: 0,
+        read_inbox: Some(0),
         details: Default::default(),
         pinned: false,
         archived: false,
@@ -4245,6 +4317,7 @@ pub struct CacheChat {
     layout: Vec<Bubble>,
     offsets: Vec<f32>,
     layout_width: f32,
+    layout_unread_index: Option<usize>,
     layout_scale: f32,
     layout_theme: Option<crate::dev_style::Theme>,
     layout_message_text_size: crate::layout::MessageTextSize,
@@ -4513,6 +4586,7 @@ impl CacheChat {
         viewer_filmstrip_fixture: bool,
         shortcut_editor_fixture: bool,
         passcode_autolock_fixture: bool,
+        unread_divider_fixture: bool,
     ) -> Self {
         let mut shortcut_bindings = if shortcut_editor_fixture {
             BTreeMap::new()
@@ -4571,6 +4645,7 @@ impl CacheChat {
             || viewer_filmstrip_fixture
             || shortcut_editor_fixture
             || passcode_autolock_fixture;
+        let synthetic_fixture = synthetic_fixture || unread_divider_fixture;
         let sticker_fixture_without_isolated_home = sticker_history_fixture
             && std::env::var_os("OXIGRAM_HOME").is_none();
         let local_cache_root = if viewer_filmstrip_fixture {
@@ -4588,6 +4663,7 @@ impl CacheChat {
             || reply_preview_fixture
             || shortcut_editor_fixture
             || passcode_autolock_fixture
+            || unread_divider_fixture
         {
             None
         } else {
@@ -4703,6 +4779,7 @@ impl CacheChat {
             layout: Vec::new(),
             offsets: vec![0.0],
             layout_width: 0.0,
+            layout_unread_index: None,
             layout_scale: 0.0,
             layout_theme: None,
             layout_message_text_size: crate::layout::MessageTextSize::Normal,
@@ -4869,7 +4946,16 @@ impl CacheChat {
             #[cfg(target_os = "linux")]
             failed_audio: None,
         };
-        if reply_preview_fixture {
+        if unread_divider_fixture {
+            let (dialog, history) = unread_divider_fixture_data();
+            app.peer = Some(dialog.id);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            app.filter();
+            app.more = false;
+        } else if reply_preview_fixture {
             let (dialog, history) = reply_preview_fixture_data();
             let peer = dialog.id;
             app.peer = Some(peer);
@@ -5351,6 +5437,7 @@ impl CacheChat {
             last_outgoing: false,
             last_id,
             unread: 0,
+            read_inbox: Some(0),
             details: Default::default(),
             pinned: false,
             archived: false,
@@ -6626,9 +6713,16 @@ impl CacheChat {
                     dialog.read_outbox = dialog.read_outbox.max(max_id);
                 }
             }
-            UiEvent::ReadInbox { peer_id, unread } => {
+            UiEvent::ReadInbox { peer_id, unread, max_id } => {
+                let mut boundary_changed = false;
                 if let Some(dialog) = self.dialogs.iter_mut().find(|row| row.id == peer_id) {
                     dialog.unread = unread;
+                    let next_boundary = Some(dialog.read_inbox.map_or(max_id, |id| id.max(max_id)));
+                    boundary_changed = dialog.read_inbox != next_boundary;
+                    dialog.read_inbox = next_boundary;
+                }
+                if boundary_changed && self.peer == Some(peer_id) {
+                    self.layout.clear();
                 }
             }
             UiEvent::Reactions {
@@ -11791,6 +11885,37 @@ impl CacheChat {
         }
 
         let dialog = self.dialogs.iter().find(|row| Some(row.id) == self.peer);
+        let read_inbox = dialog.and_then(|row| row.read_inbox);
+        let history_oldest_id = self.history.first().map(|row| row.id);
+        let unread_history_is_complete = read_inbox.is_some_and(|boundary| {
+            !self.more || history_oldest_id.is_some_and(|oldest_id| oldest_id <= boundary)
+        });
+        let has_unread = dialog.is_some_and(|row| row.unread > 0);
+        let unread_index = if has_unread && unread_history_is_complete {
+            read_inbox.and_then(|boundary| {
+                self.history
+                    .iter()
+                    .position(|row| !row.outgoing && row.id > boundary)
+            })
+        } else {
+            None
+        };
+        if has_unread && read_inbox.is_none() {
+            ui.colored_label(
+                colors.muted,
+                "Limite de leitura indisponível; não é possível localizar mensagens não lidas no cache.",
+            );
+        } else if has_unread && !unread_history_is_complete {
+            ui.colored_label(
+                colors.muted,
+                "Carregue mensagens anteriores para localizar a primeira mensagem não lida.",
+            );
+        } else if has_unread && unread_index.is_none() {
+            ui.colored_label(
+                colors.muted,
+                "O limite de leitura está carregado, mas não há mensagem recebida não lida no histórico.",
+            );
+        }
         let group = dialog.is_some_and(|row| row.kind == "group");
         let read_outbox = dialog.map_or(0, |row| row.read_outbox);
         let can_post = dialog.is_none_or(|row| row.can_post);
@@ -11800,6 +11925,10 @@ impl CacheChat {
             .floor();
         let scale = ui.ctx().pixels_per_point();
         let message_scale = self.message_text_size.scale(theme.typography.message);
+        if self.layout_unread_index != unread_index {
+            self.layout.clear();
+            self.layout_unread_index = unread_index;
+        }
         let resize = self.layout_width != width
             || self.layout_scale != scale
             || self.layout_theme != Some(theme)
@@ -11828,7 +11957,7 @@ impl CacheChat {
             self.layout_message_text_size = self.message_text_size;
             self.layout_large_emoji = self.large_emoji;
             let revealed = &self.revealed_spoilers;
-            let full_rebuild = resize || self.layout.is_empty();
+            let full_rebuild = resize || self.layout.is_empty() || unread_index.is_some();
             let mut rebuild_end = if full_rebuild {
                 self.history.len()
             } else {
@@ -11858,7 +11987,13 @@ impl CacheChat {
             let mut index = 0;
             while index < rebuild_end {
                 let row = &self.history[index];
-                let end = album_end(&self.history, index);
+                let mut end = album_end(&self.history, index);
+                if let Some(unread_index) = unread_index
+                    && index < unread_index
+                    && unread_index < end
+                {
+                    end = unread_index;
+                }
                 if end > index + 1 {
                     let album = Bubble::measure_album(
                         ui,
@@ -11872,6 +12007,7 @@ impl CacheChat {
                         theme,
                         message_scale,
                         self.large_emoji,
+                        unread_index,
                     );
                     measured.push(album.clone());
                     measured
@@ -11889,6 +12025,7 @@ impl CacheChat {
                         theme,
                         message_scale,
                         self.large_emoji,
+                        unread_index,
                     ));
                     index += 1;
                 }

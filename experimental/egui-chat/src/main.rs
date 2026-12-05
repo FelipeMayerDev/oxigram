@@ -60,6 +60,7 @@ fn main() -> eframe::Result {
     let shortcut_editor_fixture = std::env::args().any(|arg| arg == "--fixture-shortcut-editor");
     let composer_counter_fixture =
         std::env::args().any(|arg| arg == "--fixture-composer-counter");
+    let unread_divider_fixture = std::env::args().any(|arg| arg == "--fixture-unread-divider");
     let live = !typing_preview_fixture
         && !reply_preview_fixture
         && !document_fixture
@@ -77,6 +78,7 @@ fn main() -> eframe::Result {
         && !viewer_filmstrip_fixture
         && !shortcut_editor_fixture
         && !composer_counter_fixture
+        && !unread_divider_fixture
         && std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
@@ -122,6 +124,7 @@ fn main() -> eframe::Result {
         || reply_preview_fixture
         || viewer_filmstrip_fixture
         || shortcut_editor_fixture
+        || unread_divider_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
     let title = if shortcut_editor_fixture {
@@ -279,6 +282,7 @@ fn main() -> eframe::Result {
                     viewer_filmstrip_fixture,
                     shortcut_editor_fixture,
                     passcode_autolock_fixture,
+                    unread_divider_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

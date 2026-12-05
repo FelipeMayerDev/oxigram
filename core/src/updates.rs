@@ -53,6 +53,7 @@ pub enum UiEvent {
     ReadInbox {
         peer_id: i64,
         unread: i32,
+        max_id: i32,
     },
     /// "Отметить как (не)прочитанное", on any device.
     UnreadMark {
@@ -403,11 +404,11 @@ fn raw_event(db: &Db, ui: &UiSink, update: tl::enums::Update) -> Option<UiEvent>
         // Threads of forums keep their own counters.
         U::ReadHistoryInbox(read) if read.top_msg_id.is_none() => {
             let peer_id = chats::dialog_id(PeerId::from(read.peer));
-            read_inbox(db, peer_id, read.still_unread_count)
+            read_inbox(db, peer_id, read.still_unread_count, read.max_id)
         }
         U::ReadChannelInbox(read) => {
             let peer_id = chats::dialog_id(PeerId::channel(read.channel_id)?);
-            read_inbox(db, peer_id, read.still_unread_count)
+            read_inbox(db, peer_id, read.still_unread_count, read.max_id)
         }
         U::DialogUnreadMark(mark) if mark.saved_peer_id.is_none() => {
             let tl::enums::DialogPeer::Peer(dialog) = mark.peer else { return None };
@@ -477,10 +478,17 @@ fn typing_action(action: &tl::enums::SendMessageAction) -> &'static str {
     }
 }
 
-fn read_inbox(db: &Db, peer_id: i64, unread: i32) -> Option<UiEvent> {
+fn read_inbox(db: &Db, peer_id: i64, unread: i32, max_id: i32) -> Option<UiEvent> {
     let unread = unread.max(0);
-    store(db, |conn| cache::set_unread(conn, peer_id, unread));
-    Some(UiEvent::ReadInbox { peer_id, unread })
+    store(db, |conn| {
+        cache::set_unread(conn, peer_id, unread)?;
+        cache::set_read_inbox(conn, peer_id, max_id)
+    });
+    Some(UiEvent::ReadInbox {
+        peer_id,
+        unread,
+        max_id,
+    })
 }
 
 fn read_outbox(db: &Db, peer_id: i64, max_id: i32) -> Option<UiEvent> {

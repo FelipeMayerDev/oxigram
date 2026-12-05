@@ -12,6 +12,8 @@ use crate::dev_style::Theme;
 use crate::rich_text::{self, LinkSpan};
 use crate::{appearance::Icon, icons};
 
+pub const UNREAD_DIVIDER_HEIGHT: f32 = 30.0;
+
 #[derive(Clone)]
 pub struct Bubble {
     pub width: f32,
@@ -35,6 +37,7 @@ pub struct Bubble {
     pub media: f32,
     standalone_media: bool,
     pub day: Option<String>,
+    unread_divider: bool,
     attached_top: bool,
     pub tail: bool,
     pub avatar: bool,
@@ -647,6 +650,7 @@ impl Bubble {
         theme: Theme,
         message_scale: f32,
         large_emoji: bool,
+        unread_index: Option<usize>,
     ) -> Self {
         let row = &rows[index];
         let colors = theme.colors;
@@ -669,8 +673,9 @@ impl Bubble {
                 && b.date.saturating_sub(a.date) < 900
                 && local_date(a.date) == local_date(b.date)
         };
-        let attached_top = previous.is_some_and(|p| joins(p, row));
-        let tail = next.is_none_or(|n| !joins(row, n));
+        let unread_divider = unread_index == Some(index);
+        let attached_top = !unread_divider && previous.is_some_and(|p| joins(p, row));
+        let tail = unread_index != Some(index + 1) && next.is_none_or(|n| !joins(row, n));
         let left_aligned = !row.outgoing || left_align_out;
         let show_sender = group
             && (!row.outgoing || left_align_out)
@@ -1126,6 +1131,7 @@ impl Bubble {
             media,
             standalone_media,
             day,
+            unread_divider,
             attached_top,
             tail,
             avatar,
@@ -1151,6 +1157,7 @@ impl Bubble {
         theme: Theme,
         message_scale: f32,
         large_emoji: bool,
+        unread_index: Option<usize>,
     ) -> Self {
         let count = end - start;
         let columns = if count <= 4 { 2 } else { 3 };
@@ -1181,6 +1188,7 @@ impl Bubble {
             theme,
             message_scale,
             large_emoji,
+            unread_index,
         );
         if caption_index != start {
             let caption = Self::measure(
@@ -1194,6 +1202,7 @@ impl Bubble {
                 theme,
                 message_scale,
                 large_emoji,
+                unread_index,
             );
             bubble.body = caption.body;
             bubble.links = caption.links;
@@ -1216,6 +1225,7 @@ impl Bubble {
             theme,
             message_scale,
             large_emoji,
+            unread_index,
         );
         bubble.tail = last.tail;
         bubble.avatar = last.avatar;
@@ -1311,6 +1321,7 @@ impl Bubble {
         self.height
             + self.buttons_height
             + if self.day.is_some() { 38.0 } else { 0.0 }
+            + if self.unread_divider { UNREAD_DIVIDER_HEIGHT } else { 0.0 }
             + self.gap_below
     }
 
@@ -1337,6 +1348,10 @@ impl Bubble {
         if let Some(day) = &self.day {
             paint_date_pill(p, history.center().x, top + 16.0, day, theme);
             top += 38.0;
+        }
+        if self.unread_divider {
+            paint_unread_divider(p, history, top + UNREAD_DIVIDER_HEIGHT * 0.5, theme);
+            top += UNREAD_DIVIDER_HEIGHT;
         }
 
         let avatar_space = if self.group {
@@ -1864,6 +1879,41 @@ pub fn paint_date_pill(
         rect.center() - galley.size() * 0.5,
         galley,
         theme.colors.text,
+    );
+}
+
+fn paint_unread_divider(p: &egui::Painter, history: Rect, center_y: f32, theme: Theme) {
+    let color = theme.colors.accent;
+    let label = p.layout_no_wrap(
+        "Mensagens não lidas".to_owned(),
+        appearance::themed_font(p.ctx(), appearance::STYLE_CAPTION_STRONG),
+        color,
+    );
+    let gap = 10.0;
+    let half_label = label.size().x * 0.5;
+    let center_x = history.center().x;
+    let line_color = color.gamma_multiply(0.52);
+    let y = center_y.floor() + 0.5;
+    let left_end = center_x - half_label - gap;
+    let right_start = center_x + half_label + gap;
+    let left_start = history.left() + 18.0;
+    let right_end = history.right() - 18.0;
+    if left_end > left_start {
+        p.line_segment(
+            [pos2(left_start, y), pos2(left_end, y)],
+            Stroke::new(1.0, line_color),
+        );
+    }
+    if right_end > right_start {
+        p.line_segment(
+            [pos2(right_start, y), pos2(right_end, y)],
+            Stroke::new(1.0, line_color),
+        );
+    }
+    p.galley(
+        pos2(center_x - half_label, center_y - label.size().y * 0.5),
+        label,
+        color,
     );
 }
 

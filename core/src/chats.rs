@@ -1010,9 +1010,10 @@ pub fn peer_summary(peer: Option<&Peer>) -> PeerSummary {
 }
 
 fn dialog_row(dialog: &Dialog) -> DialogRow {
-    let (unread, pinned, archived, read_outbox, unread_reactions, unread_mentions, muted) = match &dialog.raw {
+    let (unread, read_inbox, pinned, archived, read_outbox, unread_reactions, unread_mentions, muted) = match &dialog.raw {
         tl::enums::Dialog::Dialog(raw) => (
             raw.unread_count,
+            Some(raw.read_inbox_max_id),
             raw.pinned,
             raw.folder_id == Some(ARCHIVE_FOLDER),
             raw.read_outbox_max_id,
@@ -1020,7 +1021,7 @@ fn dialog_row(dialog: &Dialog) -> DialogRow {
             raw.unread_mentions_count,
             is_muted(&raw.notify_settings),
         ),
-        _ => (0, false, false, 0, 0, 0, false),
+        _ => (0, None, false, false, 0, 0, 0, false),
     };
     let (contact, bot) = match dialog.peer() {
         Peer::User(user) => match &user.raw {
@@ -1058,6 +1059,7 @@ fn dialog_row(dialog: &Dialog) -> DialogRow {
         last_outgoing: last.is_some_and(Message::outgoing),
         last_id: last.map(Message::id).unwrap_or_default(),
         unread,
+        read_inbox,
         details,
         pinned,
         archived,

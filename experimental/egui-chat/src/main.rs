@@ -8,6 +8,7 @@ use eframe::egui::{
 use image::AnimationDecoder;
 
 mod appearance;
+mod about_dialog;
 mod bubble;
 mod cache_chat;
 mod composer_format;
@@ -108,6 +109,7 @@ fn main() -> eframe::Result {
     let service_channel_fixture = std::env::args().any(|arg| arg == "--fixture-service-channel");
     let tray_menu_fixture = std::env::args().any(|arg| arg == "--fixture-tray-menu");
     let send_as_fixture = std::env::args().any(|arg| arg == "--fixture-send-as");
+    let about_fixture = std::env::args().any(|arg| arg == "--fixture-about");
     let live = !std::env::args().any(|arg| arg.starts_with("--fixture-"))
         && std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");
@@ -170,9 +172,12 @@ fn main() -> eframe::Result {
         || history_scrollbar_fixture
         || responsive_columns_fixture
         || send_as_fixture
+        || about_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
-    let title = if send_as_fixture {
+    let title = if about_fixture {
+        "Oxigram · egui · About preview"
+    } else if send_as_fixture {
         "Oxigram · egui · Send as composer preview"
     } else if history_scrollbar_fixture {
         "Oxigram · egui · barra de rolagem de demonstração"
@@ -249,7 +254,9 @@ fn main() -> eframe::Result {
     } else {
         "Oxigram · egui + FastFrame · release"
     };
-    let app_id = if send_as_fixture {
+    let app_id = if about_fixture {
+        "app.oxigram.egui.about-preview"
+    } else if send_as_fixture {
         "app.oxigram.egui.send-as-preview"
     } else if history_scrollbar_fixture {
         "app.oxigram.egui.history-scrollbar-preview"
@@ -352,7 +359,10 @@ fn main() -> eframe::Result {
             ctx.set_fonts(fonts);
             ctx.all_styles_mut(|style| rendering.apply_to_visuals(&mut style.visuals));
             if cached {
-                let preferences = if passcode_autolock_fixture || responsive_columns_fixture {
+                let preferences = if about_fixture
+                    || passcode_autolock_fixture
+                    || responsive_columns_fixture
+                {
                     layout::Preferences::default()
                 } else if autostart_settings_fixture
                     || info_notifications_fixture
@@ -433,6 +443,7 @@ fn main() -> eframe::Result {
                     tray_menu_fixture,
                     responsive_columns_fixture,
                     send_as_fixture,
+                    about_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

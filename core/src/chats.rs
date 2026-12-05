@@ -1,7 +1,7 @@
 //! Dialog list, message history, sending and pictures: network calls plus
 //! the cache.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use grammers_client::message::Message;
 use grammers_client::peer::{Dialog, Peer};
@@ -444,11 +444,8 @@ pub async fn message_file(
         [const { tokio::sync::Mutex::const_new(()) }; 64];
     let key = (peer_id.rotate_left(17) ^ i64::from(message_id)) as usize;
     let _lock = FILE_LOCKS[key % FILE_LOCKS.len()].lock().await;
-    for ext in ["mp4", "webm", "ogg", "mp3", "m4a", "jpg", "png", "webp", "gif"] {
-        let path = dir.join(format!("{peer_id}_{message_id}.{ext}"));
-        if path.is_file() {
-            return Ok(path_string(path));
-        }
+    if let Some(path) = cached_message_file(&tg.cache_dir, peer_id, message_id) {
+        return Ok(path_string(path));
     }
 
     let handles = tg.handles().await?;
@@ -474,6 +471,21 @@ pub async fn message_file(
     guard.0 = None;
     trim_cache(&dir, FILE_CACHE_LIMIT, &path);
     Ok(path_string(path))
+}
+
+/// Finds a complete message file already present in the local cache without
+/// contacting Telegram. `cache_dir` is the root passed to [`Telegram::new`].
+pub fn cached_message_file(cache_dir: &Path, peer_id: i64, message_id: i32) -> Option<PathBuf> {
+    [
+        "mp4", "webm", "ogg", "mp3", "m4a", "wav", "jpg", "png", "webp", "gif",
+    ]
+        .into_iter()
+        .map(|ext| {
+            cache_dir
+                .join("files")
+                .join(format!("{peer_id}_{message_id}.{ext}"))
+        })
+        .find(|path| path.is_file())
 }
 
 /// The discussion group of a channel post: the chat and the message in it

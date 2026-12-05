@@ -36,6 +36,7 @@ const PICKER_STICKER: &[u8] = include_bytes!("../fixtures/sticker-sun.png");
 const PICKER_STICKER_PEACH: &[u8] = include_bytes!("../fixtures/sticker-peach.png");
 const PICKER_STICKER_SKY: &[u8] = include_bytes!("../fixtures/sticker-sky.png");
 const PICKER_GIF: &[u8] = include_bytes!("../fixtures/motion.gif");
+const AUDIO_SAMPLE: &[u8] = include_bytes!("../fixtures/history-audio.wav");
 const EMOJI_CATEGORIES: &[(&str, &str, &[(&str, &str)])] = &[
     (
         "Recentes",
@@ -1318,6 +1319,55 @@ fn standard_voice_fixture(peer: i64, id: i32, date: i64) -> MessageRow {
     voice
 }
 
+fn audio_playback_fixture_data() -> (DialogRow, Vec<MessageRow>) {
+    const PEER: i64 = -82;
+    const FIXTURE_NOW: i64 = 1_797_000_000;
+
+    let mut voice = fixture_message(
+        PEER,
+        1,
+        "Mensagem de voz de demonstração",
+        FIXTURE_NOW - 120,
+    );
+    voice.kind = "voice".into();
+    voice.file_name = "voice-demo.wav".into();
+    voice.file_size = AUDIO_SAMPLE.len() as i64;
+    voice.playable = true;
+    voice.duration = 4;
+    voice.waveform = vec![0x42, 0xA1, 0x5C, 0xE3, 0x39, 0x87, 0xD2, 0x4A, 0xBC, 0x51];
+
+    let mut audio = fixture_message(PEER, 2, "Áudio sintético", FIXTURE_NOW);
+    audio.kind = "audio".into();
+    audio.file_name = "tone-demo.wav".into();
+    audio.track = "Sinal de demonstração".into();
+    audio.file_size = AUDIO_SAMPLE.len() as i64;
+    audio.playable = true;
+    audio.duration = 4;
+
+    let dialog = DialogRow {
+        id: PEER,
+        kind: "group".into(),
+        title: "Estúdio de amostra".into(),
+        last_text: audio.text.clone(),
+        last_date: FIXTURE_NOW,
+        last_outgoing: false,
+        last_id: audio.id,
+        unread: 0,
+        details: Default::default(),
+        pinned: false,
+        archived: false,
+        photo_id: None,
+        read_outbox: audio.id,
+        unread_reactions: 0,
+        muted: false,
+        contact: false,
+        bot: false,
+        presence: None,
+        can_post: false,
+    };
+    (dialog, vec![voice, audio])
+}
+
 fn worker(ctx: egui::Context, live: bool) -> (mpsc::Sender<Request>, mpsc::Receiver<Update>) {
     let (requests, incoming) = mpsc::channel();
     let (outgoing, updates) = mpsc::channel();
@@ -2282,6 +2332,59 @@ fn draw_video_controls(
     start_playback
 }
 
+#[cfg(target_os = "linux")]
+fn draw_audio_controls(
+    ui: &mut Ui,
+    key: MediaKey,
+    output: &crate::bubble::PaintOutput,
+    selected_speed: f64,
+) -> (bool, Option<f64>, Option<f64>) {
+    let toggle = output.audio_play_rect.is_some_and(|rect| {
+        ui.interact(rect, ui.scope_id().with((key, "audio-play")), egui::Sense::click())
+            .on_hover_text("Reproduzir ou pausar")
+            .clicked()
+    });
+    let seek = output.audio_seek_rect.and_then(|rect| {
+        let response = ui.interact(
+            rect,
+            ui.scope_id().with((key, "audio-seek")),
+            egui::Sense::click_and_drag(),
+        );
+        if !(response.clicked() || response.dragged()) {
+            return None;
+        }
+        let pointer = response.interact_pointer_pos()?;
+        Some(((pointer.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0) as f64)
+    });
+    let mut speed = None;
+    if let Some(rect) = output.audio_speed_rect {
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(rect)
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            |ui| {
+                egui::ComboBox::from_id_salt(("audio-speed", key))
+                    .width(42.0)
+                    .selected_text(format!("{selected_speed}×"))
+                    .show_ui(ui, |ui| {
+                        for rate in VIDEO_SPEEDS {
+                            if ui
+                                .selectable_label(
+                                    (selected_speed - rate).abs() < f64::EPSILON,
+                                    format!("{rate}×"),
+                                )
+                                .clicked()
+                            {
+                                speed = Some(rate);
+                            }
+                        }
+                    });
+            },
+        );
+    }
+    (toggle, seek, speed)
+}
+
 struct Pictures {
     entries: HashMap<MediaKey, Option<TextureHandle>>,
     order: VecDeque<MediaKey>,
@@ -3204,6 +3307,7 @@ pub struct CacheChat {
     fixture_arrivals: VecDeque<(Duration, MessageRow)>,
     fixture_started: Option<Instant>,
     pictures: Pictures,
+    local_cache_root: Option<PathBuf>,
     avatars: HashMap<(i64, i64), Option<TextureHandle>>,
     avatar_order: VecDeque<(i64, i64)>,
     pending_avatars: std::collections::HashSet<(i64, i64)>,
@@ -3280,6 +3384,12 @@ pub struct CacheChat {
     failed_clip: Option<MediaKey>,
     #[cfg(target_os = "linux")]
     playing: Option<(MediaKey, crate::chat_playback::Playback)>,
+    #[cfg(target_os = "linux")]
+    audio_speed: f64,
+    #[cfg(target_os = "linux")]
+    audio_playing: Option<(MediaKey, crate::chat_playback::Playback)>,
+    #[cfg(target_os = "linux")]
+    failed_audio: Option<MediaKey>,
 }
 
 #[derive(Clone, Copy)]
@@ -3325,6 +3435,7 @@ impl CacheChat {
         shared_media_fixture: bool,
         special_media_fixture: bool,
         mute_durations_fixture: bool,
+        audio_fixture: bool,
     ) -> Self {
         let interface_scale_preference = preferences
             .interface_scale
@@ -3345,7 +3456,25 @@ impl CacheChat {
             || media_fixture
             || shared_media_fixture
             || special_media_fixture
-            || mute_durations_fixture;
+            || mute_durations_fixture
+            || audio_fixture;
+        let local_cache_root = Profile::locate().ok().map(|profile| profile.media);
+        let audio_fixture_error = if audio_fixture {
+            if std::env::var_os("OXIGRAM_HOME").is_none() {
+                Some("Defina OXIGRAM_HOME isolado para preparar o áudio sintético.".to_owned())
+            } else if let Some(root) = &local_cache_root {
+                let files = root.join("files");
+                std::fs::create_dir_all(&files)
+                    .and_then(|()| std::fs::write(files.join("-82_1.wav"), AUDIO_SAMPLE))
+                    .and_then(|()| std::fs::write(files.join("-82_2.wav"), AUDIO_SAMPLE))
+                    .err()
+                    .map(|error| format!("Não foi possível preparar o áudio sintético: {error}"))
+            } else {
+                Some("Não foi possível localizar o cache sintético do áudio.".to_owned())
+            }
+        } else {
+            None
+        };
         let (request, updates) = if synthetic_fixture {
             let (request, _incoming) = mpsc::channel();
             let (_outgoing, updates) = mpsc::channel();
@@ -3422,10 +3551,11 @@ impl CacheChat {
             fixture_arrivals: VecDeque::new(),
             fixture_started: None,
             pictures: Pictures::new(),
+            local_cache_root,
             avatars: HashMap::new(),
             avatar_order: VecDeque::new(),
             pending_avatars: Default::default(),
-            error: None,
+            error: audio_fixture_error,
             locked: false,
             drawer_open: false,
             settings_open: settings_fixture,
@@ -3508,12 +3638,27 @@ impl CacheChat {
             failed_clip: None,
             #[cfg(target_os = "linux")]
             playing: None,
+            #[cfg(target_os = "linux")]
+            audio_speed: 1.0,
+            #[cfg(target_os = "linux")]
+            audio_playing: None,
+            #[cfg(target_os = "linux")]
+            failed_audio: None,
         };
         if document_fixture {
             let (dialog, history) = document_fixture_data();
             app.peer = Some(dialog.id);
             app.dialogs = vec![dialog];
             app.history = history;
+            app.filter();
+            app.more = false;
+        } else if audio_fixture {
+            let (dialog, history) = audio_playback_fixture_data();
+            app.peer = Some(dialog.id);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
             app.filter();
             app.more = false;
         } else if synthetic_fixture {
@@ -4855,7 +5000,124 @@ impl CacheChat {
     }
 
     #[cfg(target_os = "linux")]
+    fn cached_audio_path(&self, row: &MessageRow) -> Option<PathBuf> {
+        if !row.playable || !matches!(row.kind.as_str(), "voice" | "audio") {
+            return None;
+        }
+        let path = oxigram_core::chats::cached_message_file(
+            self.local_cache_root.as_deref()?,
+            row.peer_id,
+            row.id,
+        )?;
+        path.extension()
+            .and_then(|extension| extension.to_str())
+            .filter(|extension| {
+                matches!(
+                    extension.to_ascii_lowercase().as_str(),
+                    "ogg" | "mp3" | "m4a" | "wav"
+                )
+            })?;
+        Some(path)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn audio_display(&self, row: &MessageRow) -> crate::bubble::AudioDisplay {
+        let key = (row.peer_id, row.id);
+        let player = self
+            .audio_playing
+            .as_ref()
+            .filter(|(playing, _)| *playing == key)
+            .map(|(_, player)| player);
+        let fallback = f64::from(row.duration.max(0));
+        crate::bubble::AudioDisplay {
+            available: self.cached_audio_path(row).is_some() && self.failed_audio != Some(key),
+            playing: player.is_some_and(|player| !player.is_paused()),
+            position: player.map_or(0.0, crate::chat_playback::Playback::position),
+            duration: player
+                .map(crate::chat_playback::Playback::duration)
+                .filter(|duration| *duration > 0.0)
+                .unwrap_or(fallback),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn toggle_audio(&mut self, key: MediaKey, ctx: &egui::Context) {
+        if self.audio_playing.as_ref().is_some_and(|(playing, player)| {
+            *playing == key && !player.ended()
+        }) {
+            if let Some((_, player)) = &mut self.audio_playing {
+                player.toggle();
+            }
+            ctx.request_repaint();
+            return;
+        }
+        self.start_audio(key, 0.0, ctx);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn seek_audio(&mut self, key: MediaKey, fraction: f64, ctx: &egui::Context) {
+        let target = self
+            .history
+            .iter()
+            .find(|row| (row.peer_id, row.id) == key)
+            .map(|row| f64::from(row.duration.max(0)) * fraction.clamp(0.0, 1.0));
+        let Some(target) = target else { return };
+        if let Some((playing, player)) = &mut self.audio_playing
+            && *playing == key
+        {
+            player.seek(target);
+            ctx.request_repaint();
+        } else {
+            self.start_audio(key, target, ctx);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn start_audio(&mut self, key: MediaKey, start: f64, ctx: &egui::Context) {
+        let Some(row) = self
+            .history
+            .iter()
+            .find(|row| (row.peer_id, row.id) == key)
+            .cloned()
+        else {
+            return;
+        };
+        let Some(path) = self.cached_audio_path(&row) else {
+            self.notify("Este áudio não está disponível no cache local.");
+            return;
+        };
+        match crate::chat_playback::Playback::open_audio(path, start) {
+            Ok(mut player) => {
+                player.set_rate(self.audio_speed);
+                self.audio_playing = Some((key, player));
+                self.failed_audio = None;
+                ctx.request_repaint();
+            }
+            Err(error) => {
+                self.failed_audio = Some(key);
+                self.notify(&format!("Não foi possível reproduzir o áudio: {error}"));
+            }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn animate_audio(&mut self, ctx: &egui::Context) {
+        let Some((key, player)) = &mut self.audio_playing else { return };
+        let key = *key;
+        match player.tick(ctx) {
+            Err(error) => {
+                self.audio_playing = None;
+                self.failed_audio = Some(key);
+                self.notify(&format!("Não foi possível reproduzir o áudio: {error}"));
+            }
+            Ok(()) if player.ended() => self.audio_playing = None,
+            Ok(()) => {}
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     fn animate(&mut self, ctx: &egui::Context, visible: std::ops::Range<usize>) {
+        self.animate_audio(ctx);
         let visible_rows = || visible.clone().filter_map(|index| self.history.get(index));
         let requested = self.manual_clip.filter(|key| {
             visible_rows().any(|row| (row.peer_id, row.id) == *key)
@@ -8771,6 +9033,10 @@ impl CacheChat {
                 }
                 let grouped_end = album_end(&self.history, layout_index);
                 let row = &self.history[layout_index];
+                #[cfg(target_os = "linux")]
+                let audio = self.audio_display(row);
+                #[cfg(not(target_os = "linux"))]
+                let audio = crate::bubble::AudioDisplay::default();
                 let mut album_images = if grouped_end > layout_index + 1 {
                     self.history[layout_index..grouped_end]
                         .iter()
@@ -8818,6 +9084,7 @@ impl CacheChat {
                     read_outbox,
                     0.0,
                     theme,
+                    audio,
                     (grouped_end > layout_index + 1)
                         .then_some((&self.history[layout_index..grouped_end], &album_images)),
                 );
@@ -8866,6 +9133,8 @@ impl CacheChat {
                     targets.into_iter().map(|(index, output)| (index, output, has_spoiler)),
                 );
             }
+            #[cfg(target_os = "linux")]
+            let mut audio_actions = Vec::new();
             'targets: for (index, output, has_spoiler) in interaction_targets {
                 let row = &self.history[index];
                 let bounds = output.bounds;
@@ -9026,6 +9295,22 @@ impl CacheChat {
                         self.manual_clip = Some(key);
                     }
                 }
+                #[cfg(target_os = "linux")]
+                if matches!(row.kind.as_str(), "voice" | "audio") && row.playable {
+                    let (toggle, seek, speed) =
+                        draw_audio_controls(ui, key, &output, self.audio_speed);
+                    if let Some(speed) = speed {
+                        self.audio_speed = speed;
+                        if let Some((playing, player)) = &mut self.audio_playing
+                            && *playing == key
+                        {
+                            player.set_rate(speed);
+                        }
+                    }
+                    if toggle || seek.is_some() {
+                        audio_actions.push((key, toggle, seek));
+                    }
+                }
                 if !self.selection.is_empty() {
                     if self.selection.contains(&row.id) {
                         ui.painter()
@@ -9117,6 +9402,15 @@ impl CacheChat {
                         ui.close();
                     }
                 });
+            }
+            #[cfg(target_os = "linux")]
+            for (key, toggle, seek) in audio_actions {
+                if toggle {
+                    self.toggle_audio(key, ui.ctx());
+                }
+                if let Some(fraction) = seek {
+                    self.seek_audio(key, fraction, ui.ctx());
+                }
             }
 
         });

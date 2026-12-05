@@ -42,6 +42,8 @@ fn main() -> eframe::Result {
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
     let settings_fixture = std::env::args().any(|arg| arg == "--fixture-settings");
     let new_messages_fixture = std::env::args().any(|arg| arg == "--fixture-new-messages");
+    let history_date_pill_fixture = std::env::args()
+        .any(|arg| arg == "--fixture-history-date-pill");
     let contacts_fixture = std::env::args().any(|arg| arg == "--fixture-contacts");
     let global_search_fixture = std::env::args().any(|arg| arg == "--fixture-global-search");
     let autocomplete_fixture = std::env::args().any(|arg| arg == "--fixture-autocomplete");
@@ -52,6 +54,7 @@ fn main() -> eframe::Result {
         || document_fixture
         || settings_fixture
         || new_messages_fixture
+        || history_date_pill_fixture
         || contacts_fixture
         || global_search_fixture
         || autocomplete_fixture
@@ -119,6 +122,7 @@ fn main() -> eframe::Result {
                     document_fixture,
                     settings_fixture,
                     new_messages_fixture,
+                    history_date_pill_fixture,
                     contacts_fixture,
                     global_search_fixture,
                     autocomplete_fixture,

@@ -39,6 +39,7 @@ fn main() -> eframe::Result {
     let live = std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
+    let new_messages_fixture = std::env::args().any(|arg| arg == "--fixture-new-messages");
     let contacts_fixture = std::env::args().any(|arg| arg == "--fixture-contacts");
     let global_search_fixture = std::env::args().any(|arg| arg == "--fixture-global-search");
     let autocomplete_fixture = std::env::args().any(|arg| arg == "--fixture-autocomplete");
@@ -46,6 +47,7 @@ fn main() -> eframe::Result {
     let shared_media_fixture = std::env::args().any(|arg| arg == "--fixture-info-media");
     let cached = live
         || pinned_fixture
+        || new_messages_fixture
         || contacts_fixture
         || global_search_fixture
         || autocomplete_fixture
@@ -108,6 +110,7 @@ fn main() -> eframe::Result {
                     dev,
                     preferences,
                     pinned_fixture,
+                    new_messages_fixture,
                     contacts_fixture,
                     global_search_fixture,
                     autocomplete_fixture,

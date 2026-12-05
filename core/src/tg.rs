@@ -53,8 +53,8 @@ pub enum UiState {
     /// The code went out; how (app, SMS, call…) and whether it can be sent
     /// another way.
     NeedCode { sent: crate::login::CodeSent },
-    /// Signing in by QR code: the code as path commands in a size×size box.
-    NeedQr { path: String, size: i32 },
+    /// Signing in by QR code: path commands in a size×size box and expiry in Unix seconds.
+    NeedQr { path: String, size: i32, expires: i64 },
     NeedPassword { hint: Option<String> },
     Ready { me: Me },
 }
@@ -62,8 +62,8 @@ pub enum UiState {
 enum Login {
     Idle,
     CodeSent { hash: String, sent: crate::login::CodeSent },
-    /// Showing a QR code for this tg://login link.
-    Qr { url: String },
+    /// Showing a QR code for this tg://login link until its Unix expiry time.
+    Qr { url: String, expires: i64 },
     PasswordNeeded(PasswordToken),
 }
 
@@ -287,8 +287,8 @@ impl Telegram {
         let qr = crate::login::qr(&client, &session, api_id, &api_hash).await;
         crate::timing::mark("qr: auth.exportLoginToken", asked);
         match qr? {
-            crate::login::Qr::Show { url, .. } => {
-                inner.login = Login::Qr { url };
+            crate::login::Qr::Show { url, expires } => {
+                inner.login = Login::Qr { url, expires };
                 self.current(&mut inner).await
             }
             crate::login::Qr::Done(crate::login::Signed::In) => {
@@ -408,9 +408,13 @@ impl Telegram {
             Login::CodeSent { sent, .. } => {
                 return Ok(UiState::NeedCode { sent: sent.clone() });
             }
-            Login::Qr { url } => {
+            Login::Qr { url, expires } => {
                 let (path, size) = crate::login::qr_path(url).unwrap_or_default();
-                return Ok(UiState::NeedQr { path, size });
+                return Ok(UiState::NeedQr {
+                    path,
+                    size,
+                    expires: *expires,
+                });
             }
             Login::PasswordNeeded(token) => {
                 return Ok(UiState::NeedPassword {

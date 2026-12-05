@@ -5,7 +5,7 @@ use eframe::egui::{
     self, Align2, Color32, CornerRadius, Galley, Rect, Shape, Stroke, TextureHandle,
     Ui, pos2, vec2,
 };
-use oxigram_core::store::chats::{self, InlineButton, MessageRow};
+use oxigram_core::store::chats::{self, InlineButton, MessageRow, SpecialMediaDetails};
 
 use crate::appearance;
 use crate::dev_style::Theme;
@@ -24,6 +24,7 @@ pub struct Bubble {
     reply_color: Color32,
     body: Option<Arc<Galley>>,
     document_card: Option<DocumentCard>,
+    special_media_card: Option<SpecialMediaCard>,
     pub links: Vec<LinkSpan>,
     pub has_spoiler: bool,
     preview: Vec<Arc<Galley>>,
@@ -157,6 +158,126 @@ impl DocumentCard {
             icon_color,
         }
     }
+}
+
+#[derive(Clone)]
+struct SpecialMediaCard {
+    title: Arc<Galley>,
+    detail: Option<Arc<Galley>>,
+    width: f32,
+    icon: Icon,
+    icon_color: Color32,
+}
+
+impl SpecialMediaCard {
+    const HEIGHT: f32 = 52.0;
+
+    fn measure(ui: &Ui, row: &MessageRow, width: f32, theme: Theme) -> Option<Self> {
+        let (title, detail, icon) = match row.kind.as_str() {
+            "contact" => {
+                let name = match &row.special_media {
+                    Some(SpecialMediaDetails::Contact { name }) => {
+                        name.as_deref().filter(|name| !name.trim().is_empty())
+                    }
+                    _ => None,
+                };
+                (
+                    name.unwrap_or("Contato"),
+                    name.map(|_| "Contato compartilhado".to_owned()),
+                    Icon::Contacts,
+                )
+            }
+            "location" => {
+                let (title, detail) = match &row.special_media {
+                    Some(SpecialMediaDetails::Venue { title, address }) => {
+                        let title = title.as_deref().filter(|title| !title.trim().is_empty());
+                        let address = address
+                            .as_deref()
+                            .filter(|address| !address.trim().is_empty());
+                        (title.unwrap_or("Localização"), address.map(str::to_owned))
+                    }
+                    Some(SpecialMediaDetails::Location {
+                        latitude,
+                        longitude,
+                    }) => (
+                        "Localização",
+                        Some(format!("{latitude:.5}, {longitude:.5}")),
+                    ),
+                    _ => ("Localização", None),
+                };
+                (title, detail, Icon::Location)
+            }
+            "dice" => {
+                let detail = match &row.special_media {
+                    Some(SpecialMediaDetails::Dice { emoji, value: Some(value) }) => {
+                        Some(if emoji.trim().is_empty() {
+                            format!("Resultado: {value}")
+                        } else {
+                            format!("{emoji} · Resultado: {value}")
+                        })
+                    }
+                    _ => None,
+                };
+                ("Dado", detail, Icon::Dice)
+            }
+            _ => return None,
+        };
+
+        let available_width = width.min(300.0).max(80.0);
+        let max_text_width = (available_width - 54.0).max(24.0);
+        let title = card_line(
+            ui,
+            title,
+            appearance::themed_font(ui.ctx(), appearance::STYLE_BODY_STRONG),
+            theme.colors.text,
+            max_text_width,
+        );
+        let detail = detail.map(|text| {
+            card_line(
+                ui,
+                &text,
+                appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
+                theme.colors.muted,
+                max_text_width,
+            )
+        });
+        let text_width = title
+            .size()
+            .x
+            .max(detail.as_ref().map_or(0.0, |detail| detail.size().x));
+        Some(Self {
+            title,
+            detail,
+            width: (text_width + 54.0).clamp(180.0, available_width),
+            icon,
+            icon_color: theme.colors.accent,
+        })
+    }
+
+    fn height(&self) -> f32 {
+        if self.detail.is_some() { 60.0 } else { Self::HEIGHT }
+    }
+}
+
+fn card_line(ui: &Ui, text: &str, font: egui::FontId, color: Color32, max_width: f32) -> Arc<Galley> {
+    let painter = ui.painter();
+    let full = painter.layout_no_wrap(text.to_owned(), font.clone(), color);
+    if full.size().x <= max_width {
+        return full;
+    }
+
+    let chars = text.chars().collect::<Vec<_>>();
+    let mut shortened = painter.layout_no_wrap("…".to_owned(), font.clone(), color);
+    for length in (0..chars.len()).rev() {
+        let mut candidate = chars[..length].iter().collect::<String>();
+        candidate.push('…');
+        let galley = painter.layout_no_wrap(candidate, font.clone(), color);
+        if galley.size().x <= max_width {
+            shortened = galley;
+            break;
+        }
+    }
+    shortened
 }
 
 impl VoiceMessage {
@@ -449,6 +570,7 @@ impl Bubble {
 
         let has_media = (row.image_w > 0 && row.image_h > 0)
             || (row.playable && matches!(row.kind.as_str(), "gif" | "video"));
+        let special_media_card = SpecialMediaCard::measure(ui, row, inner, theme);
 
         let mut links = Vec::new();
         let mut has_spoiler = false;
@@ -472,7 +594,11 @@ impl Bubble {
             links = found_links;
             has_spoiler = spoiler;
             Some(ui.painter().layout_job(job))
-        } else if row.kind != "document" && !has_media && !(row.kind == "voice" && row.duration > 0) {
+        } else if row.kind != "document"
+            && !has_media
+            && !(row.kind == "voice" && row.duration > 0)
+            && special_media_card.is_none()
+        {
             attachment_label(row).map(|label| {
                 layout_plain(
                     &label,
@@ -592,6 +718,7 @@ impl Bubble {
         // Inline time if single-line body (or last line of multi-line body) has room on the right.
         let (inline_time, inline_width) = if !has_media
             && document_card.is_none()
+            && special_media_card.is_none()
             && preview.is_empty()
             && voice_label.is_none()
             && reactions.is_empty()
@@ -629,6 +756,7 @@ impl Bubble {
             reply_w,
             body.as_ref().map_or(0.0, |b| b.size().x),
             document_card.as_ref().map_or(0.0, |card| card.width),
+            special_media_card.as_ref().map_or(0.0, |card| card.width),
             voice_message.as_ref().map_or(0.0, VoiceMessage::width),
             voice_label.as_ref().map_or(0.0, |v| v.size().x),
             reactions_line_w,
@@ -709,6 +837,9 @@ impl Bubble {
             if document_card.is_some() {
                 h += DocumentCard::HEIGHT + if body.is_some() { 6.0 } else { 4.0 };
             }
+            if let Some(card) = &special_media_card {
+                h += card.height() + if body.is_some() { 6.0 } else { 4.0 };
+            }
             if let Some(b) = &body {
                 h += b.size().y + 2.0;
             }
@@ -756,6 +887,7 @@ impl Bubble {
             reply_color,
             body,
             document_card,
+            special_media_card,
             links,
             has_spoiler,
             preview,
@@ -1191,6 +1323,38 @@ impl Bubble {
                     colors.muted,
                 );
                 y += DocumentCard::HEIGHT + if self.body.is_some() { 6.0 } else { 4.0 };
+            }
+
+            if let Some(card) = &self.special_media_card {
+                let card_height = card.height();
+                let card_rect = Rect::from_min_size(
+                    pos2(inner_x, y),
+                    vec2(inner_w.min(card.width), card_height),
+                );
+                let card_fill = if row.outgoing {
+                    colors.reply_out_bg
+                } else {
+                    colors.reply_in_bg
+                };
+                p.rect_filled(card_rect, 8, card_fill);
+                let tile = Rect::from_center_size(
+                    pos2(card_rect.left() + 25.0, card_rect.center().y),
+                    vec2(40.0, 40.0),
+                );
+                p.rect_filled(tile, 8, card.icon_color.gamma_multiply(0.16));
+                icons::draw(p, tile.center(), card.icon, 24.0, card.icon_color);
+                let text_x = tile.right() + 9.0;
+                if let Some(detail) = &card.detail {
+                    p.galley(pos2(text_x, card_rect.top() + 10.0), card.title.clone(), colors.text);
+                    p.galley(pos2(text_x, card_rect.top() + 32.0), detail.clone(), colors.muted);
+                } else {
+                    p.galley(
+                        pos2(text_x, card_rect.center().y - card.title.size().y * 0.5),
+                        card.title.clone(),
+                        colors.text,
+                    );
+                }
+                y += card_height + if self.body.is_some() { 6.0 } else { 4.0 };
             }
 
             if let Some(body) = &self.body {

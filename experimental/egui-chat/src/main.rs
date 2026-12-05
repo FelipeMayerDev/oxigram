@@ -49,6 +49,7 @@ fn main() -> eframe::Result {
     let autocomplete_fixture = std::env::args().any(|arg| arg == "--fixture-autocomplete");
     let media_fixture = std::env::args().any(|arg| arg == "--fixture-media");
     let shared_media_fixture = std::env::args().any(|arg| arg == "--fixture-info-media");
+    let special_media_fixture = std::env::args().any(|arg| arg == "--fixture-special-media");
     let cached = live
         || pinned_fixture
         || document_fixture
@@ -60,9 +61,12 @@ fn main() -> eframe::Result {
         || autocomplete_fixture
         || media_fixture
         || shared_media_fixture
+        || special_media_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
-    let title = if contacts_fixture {
+    let title = if special_media_fixture {
+        "Oxigram · egui · mídia especial de demonstração"
+    } else if contacts_fixture {
         "Oxigram · egui · contatos de demonstração"
     } else if live {
         "Oxigram · egui + FastFrame · Telegram"
@@ -75,7 +79,9 @@ fn main() -> eframe::Result {
     } else {
         "Oxigram · egui + FastFrame · release"
     };
-    let app_id = if contacts_fixture {
+    let app_id = if special_media_fixture {
+        "app.oxigram.egui.special-media-preview"
+    } else if contacts_fixture {
         "app.oxigram.egui.contacts-preview"
     } else if live {
         "app.oxigram.egui.live"
@@ -128,6 +134,7 @@ fn main() -> eframe::Result {
                     autocomplete_fixture,
                     media_fixture,
                     shared_media_fixture,
+                    special_media_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

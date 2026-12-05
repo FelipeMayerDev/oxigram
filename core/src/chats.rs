@@ -14,7 +14,7 @@ use crate::error::UiError;
 use crate::media;
 use crate::service;
 use crate::store::Db;
-use crate::store::chats::{self as cache, DialogRow, MessageRow, Presence};
+use crate::store::chats::{self as cache, DialogRow, MessageRow, Presence, SpecialMediaDetails};
 use crate::tg::{DialogCursor, Handles, Telegram};
 
 const DIALOG_PAGE: usize = 50;
@@ -1290,6 +1290,7 @@ pub fn message_row(message: &Message, peer_id: i64) -> MessageRow {
         date: message.date().as_second(),
         text: service::text(message).unwrap_or_else(|| message.text().to_owned()),
         kind: info.kind.to_owned(),
+        special_media: special_media_details(message),
         outgoing: message.outgoing(),
         // Telegram also stamps an edit date for changes it marks hidden
         // (reactions, for one); official clients do not say "edited" then.
@@ -1328,6 +1329,44 @@ pub fn message_row(message: &Message, peer_id: i64) -> MessageRow {
             },
             _ => 0,
         },
+    }
+}
+
+fn special_media_details(message: &Message) -> Option<SpecialMediaDetails> {
+    use grammers_client::media::Media;
+
+    let optional_text = |value: &str| {
+        let value = value.trim();
+        (!value.is_empty()).then(|| value.to_owned())
+    };
+    match media::media_of(message)? {
+        Media::Contact(contact) => {
+            let name = [contact.first_name(), contact.last_name()]
+                .into_iter()
+                .filter(|part| !part.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            Some(SpecialMediaDetails::Contact {
+                name: optional_text(&name),
+            })
+        }
+        Media::Venue(venue) => Some(SpecialMediaDetails::Venue {
+            title: optional_text(venue.title()),
+            address: optional_text(venue.address()),
+        }),
+        Media::Geo(geo) => Some(SpecialMediaDetails::Location {
+            latitude: geo.latitue(),
+            longitude: geo.longitude(),
+        }),
+        Media::GeoLive(geo) => geo.geo.map(|point| SpecialMediaDetails::Location {
+            latitude: point.latitue(),
+            longitude: point.longitude(),
+        }),
+        Media::Dice(dice) => Some(SpecialMediaDetails::Dice {
+            emoji: dice.emoji().to_owned(),
+            value: (dice.value() > 0).then_some(dice.value()),
+        }),
+        _ => None,
     }
 }
 

@@ -74,6 +74,14 @@ Para conferir as abas de mídia compartilhada com dados sintéticos (incluindo u
 cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-info-media
 ```
 
+Para conferir os cartões de contato, localização e dado sem abrir um perfil local ou usar uma conta, rode a fixture cache-only. Os exemplos deixam os detalhes específicos vazios de propósito, para mostrar os rótulos e legendas disponíveis sem inventar nomes, endereços ou resultados:
+
+```sh
+cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-special-media
+```
+
+Quando uma mensagem recém-carregada inclui nome do contato, dados do local ou resultado do dado, a prévia os mostra. O cache SQLite compartilhado ainda não guarda esses detalhes; mensagens abertas só do disco exibem o cartão do tipo e a legenda até que o histórico atualizado chegue.
+
 Quando uma conversa aceita mensagens, o modo de cache mostra o composer como prévia local: o campo e o seletor de anexo funcionam, mas o envio fica desativado. No modo conectado, o clipe oferece seleção de foto/vídeo ou arquivo e mostra o anexo escolhido antes do envio.
 
 Para conferir o visualizador de mídia sem abrir um perfil, use a fixture sintética com imagens incluídas no repositório:

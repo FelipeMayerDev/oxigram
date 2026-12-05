@@ -26,6 +26,7 @@ mod voice_recording;
 #[path = "../../../native/src/autostart.rs"]
 mod autostart;
 mod shortcuts;
+mod tray;
 #[allow(dead_code, unexpected_cfgs)]
 #[path = "../../../native/src/countries.rs"]
 mod countries;
@@ -96,34 +97,8 @@ fn main() -> eframe::Result {
         matches!(arg.as_str(), "--fixture-service-messages" | "--fixture-service-channel")
     });
     let service_channel_fixture = std::env::args().any(|arg| arg == "--fixture-service-channel");
-    let live = !typing_preview_fixture
-        && !reply_preview_fixture
-        && !document_fixture
-        && !poll_fixture
-        && !audio_fixture
-        && !autostart_settings_fixture
-        && !sticker_history_fixture
-        && !voice_recording_fixture
-        && !read_state_menu_fixture
-        && !chat_context_actions_fixture
-        && !chat_confirmation_fixture
-        && !passcode_lock_fixture
-        && !passcode_autolock_fixture
-        && !history_scrollbar_fixture
-        && !download_progress_fixture
-        && !proxy_settings_fixture
-        && !notifications_fixture
-        && !info_notifications_fixture
-        && !info_presence_fixture
-        && !viewer_filmstrip_fixture
-        && !shortcut_editor_fixture
-        && !composer_counter_fixture
-        && !unread_divider_fixture
-        && !connection_status_fixture
-        && !italic_entities_fixture
-        && !login_fixture
-        && !attachment_queue_fixture
-        && !service_messages_fixture
+    let tray_menu_fixture = std::env::args().any(|arg| arg == "--fixture-tray-menu");
+    let live = !std::env::args().any(|arg| arg.starts_with("--fixture-"))
         && std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
@@ -179,11 +154,14 @@ fn main() -> eframe::Result {
         || login_fixture
         || attachment_queue_fixture
         || service_messages_fixture
+        || tray_menu_fixture
         || history_scrollbar_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
     let title = if history_scrollbar_fixture {
         "Oxigram · egui · barra de rolagem de demonstração"
+    } else if tray_menu_fixture {
+        "Oxigram · egui · system tray preview"
     } else if service_messages_fixture {
         "Oxigram · egui · mensagens de serviço de demonstração"
     } else if autostart_settings_fixture {
@@ -253,6 +231,8 @@ fn main() -> eframe::Result {
     };
     let app_id = if history_scrollbar_fixture {
         "app.oxigram.egui.history-scrollbar-preview"
+    } else if tray_menu_fixture {
+        "app.oxigram.egui.tray-menu-preview"
     } else if service_messages_fixture {
         "app.oxigram.egui.service-messages-preview"
     } else if autostart_settings_fixture {
@@ -346,7 +326,7 @@ fn main() -> eframe::Result {
                         include_muted_chats: false,
                         ..Default::default()
                     }
-                } else if proxy_settings_fixture {
+                } else if proxy_settings_fixture || tray_menu_fixture {
                     layout::Preferences::default()
                 } else {
                     cc.storage
@@ -408,6 +388,7 @@ fn main() -> eframe::Result {
                     login_qr_fixture,
                     service_messages_fixture,
                     service_channel_fixture,
+                    tray_menu_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

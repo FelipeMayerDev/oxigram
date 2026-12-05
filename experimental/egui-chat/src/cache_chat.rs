@@ -7,6 +7,7 @@ use eframe::egui::{
     self, Align2, Color32, ColorImage, FontId, Pos2, Rect, TextureHandle, TextureOptions, Ui, pos2,
     vec2,
 };
+use image::AnimationDecoder;
 use oxigram_core::chats::Folder;
 use oxigram_core::store::chats::{self, DialogRow, MessageRow};
 use oxigram_core::{
@@ -29,10 +30,173 @@ const TOAST_FOR: Duration = Duration::from_millis(2_500);
 const REPLY_JUMP_HIGHLIGHT_FOR: Duration = Duration::from_millis(1_500);
 const PINNED_LIMIT: usize = 50;
 const APP_ID: &str = "app.oxigram.desktop";
-const COMPOSER_EMOJIS: &[&str] = &[
-    "😀", "😃", "😄", "😁", "😆", "😅", "😂", "🙂", "🙃", "😉", "😊", "😍", "🥰",
-    "😘", "😎", "🤔", "😢", "😭", "😡", "👍", "👎", "👏", "🙌", "🙏", "❤️", "💔",
-    "🔥", "🎉", "✅", "🌟", "👋", "🙈", "💯", "🤝", "😴", "🤗",
+const PICKER_STICKER: &[u8] = include_bytes!("../fixtures/sticker-sun.png");
+const PICKER_STICKER_PEACH: &[u8] = include_bytes!("../fixtures/sticker-peach.png");
+const PICKER_STICKER_SKY: &[u8] = include_bytes!("../fixtures/sticker-sky.png");
+const PICKER_GIF: &[u8] = include_bytes!("../fixtures/motion.gif");
+const EMOJI_CATEGORIES: &[(&str, &str, &[(&str, &str)])] = &[
+    (
+        "Recentes",
+        "🕘",
+        &[
+            ("😀", "sorriso feliz"),
+            ("❤️", "coração amor"),
+            ("👍", "curtir"),
+            ("🎉", "festa parabéns"),
+        ],
+    ),
+    (
+        "Smileys",
+        "🙂",
+        &[
+            ("😀", "sorriso feliz"),
+            ("😃", "sorriso"),
+            ("😂", "risada choro"),
+            ("😊", "feliz"),
+            ("😍", "amor olhos"),
+            ("🥰", "amor carinho"),
+            ("😎", "óculos legal"),
+            ("🤔", "pensando"),
+            ("😢", "triste choro"),
+            ("😭", "chorando"),
+            ("😡", "raiva"),
+            ("😴", "sono"),
+            ("🤗", "abraço"),
+            ("🙃", "invertido"),
+            ("😉", "piscando"),
+            ("😅", "suor alívio"),
+        ],
+    ),
+    (
+        "Pessoas",
+        "👋",
+        &[
+            ("👋", "oi aceno"),
+            ("🙌", "comemorar"),
+            ("👏", "aplauso"),
+            ("🙏", "obrigado por favor"),
+            ("🤝", "aperto mãos"),
+            ("💪", "força"),
+            ("🧑‍🚀", "astronauta"),
+            ("🧑‍🎨", "artista"),
+            ("👨‍👩‍👧", "família"),
+            ("🫶", "mãos coração"),
+        ],
+    ),
+    (
+        "Natureza",
+        "🐈",
+        &[
+            ("🐈", "gato"),
+            ("🐕", "cachorro"),
+            ("🐈‍⬛", "gato preto"),
+            ("🐶", "cachorro"),
+            ("🦊", "raposa"),
+            ("🐻", "urso"),
+            ("🦋", "borboleta"),
+            ("🌈", "arco íris"),
+            ("🌙", "lua noite"),
+            ("🌻", "girassol"),
+            ("🌿", "folha planta"),
+            ("☀️", "sol"),
+        ],
+    ),
+    (
+        "Comida",
+        "🍎",
+        &[
+            ("🍎", "maçã fruta"),
+            ("🍕", "pizza"),
+            ("🍔", "hambúrguer"),
+            ("🍓", "morango"),
+            ("🍰", "bolo"),
+            ("☕", "café"),
+            ("🍩", "rosquinha"),
+            ("🥑", "abacate"),
+            ("🍉", "melancia"),
+            ("🧋", "chá bebida"),
+        ],
+    ),
+    (
+        "Atividade",
+        "⚽",
+        &[
+            ("⚽", "futebol bola"),
+            ("🏀", "basquete"),
+            ("🎮", "jogo videogame"),
+            ("🎸", "guitarra música"),
+            ("🎨", "arte pintura"),
+            ("🎉", "festa"),
+            ("🏆", "troféu prêmio"),
+            ("🚴", "bicicleta"),
+            ("🏄", "surfe"),
+            ("🎵", "música nota"),
+        ],
+    ),
+    (
+        "Viagem",
+        "🚗",
+        &[
+            ("🚗", "carro"),
+            ("🚀", "foguete espaço"),
+            ("✈️", "avião viagem"),
+            ("🚲", "bicicleta"),
+            ("🚂", "trem"),
+            ("🏖️", "praia férias"),
+            ("🏕️", "acampamento"),
+            ("🌋", "vulcão"),
+            ("🌆", "cidade"),
+            ("🗺️", "mapa"),
+        ],
+    ),
+    (
+        "Objetos",
+        "💡",
+        &[
+            ("💡", "lâmpada ideia"),
+            ("📱", "telefone"),
+            ("💻", "computador"),
+            ("📷", "câmera foto"),
+            ("🎁", "presente"),
+            ("🔑", "chave"),
+            ("📚", "livros"),
+            ("🕰️", "relógio"),
+            ("🔔", "sino"),
+            ("💎", "diamante"),
+        ],
+    ),
+    (
+        "Símbolos",
+        "💯",
+        &[
+            ("❤️", "coração amor"),
+            ("🔥", "fogo"),
+            ("✅", "certo feito"),
+            ("❌", "não errado"),
+            ("💯", "cem perfeito"),
+            ("⭐", "estrela"),
+            ("✨", "brilho"),
+            ("⚠️", "atenção alerta"),
+            ("♻️", "reciclar"),
+            ("💬", "mensagem"),
+        ],
+    ),
+    (
+        "Bandeiras",
+        "🏳️",
+        &[
+            ("🏳️", "bandeira branca"),
+            ("🏴", "bandeira preta"),
+            ("🏁", "chegada corrida"),
+            ("🏳️‍🌈", "orgulho arco íris"),
+            ("🇧🇷", "brasil"),
+            ("🇺🇸", "estados unidos"),
+            ("🇬🇧", "reino unido"),
+            ("🇯🇵", "japão"),
+            ("🇵🇹", "portugal"),
+            ("🇫🇷", "frança"),
+        ],
+    ),
 ];
 const ONLINE_GREEN: Color32 = Color32::from_rgb(0x46, 0xba, 0x43);
 const DRAWER_WIDTH: f32 = 250.0;
@@ -42,6 +206,96 @@ const DRAWER_HOVER: Color32 = Color32::from_rgb(0x26, 0x36, 0x45);
 const DRAWER_MUTED: Color32 = Color32::from_rgb(0x9A, 0xA8, 0xB5);
 const DRAWER_DANGER: Color32 = Color32::from_rgb(0xEF, 0x53, 0x5B);
 type MediaKey = (i64, i32);
+
+fn fixture_texture(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Option<TextureHandle> {
+    let image = image::load_from_memory(bytes).ok()?.to_rgba8();
+    Some(ctx.load_texture(name, crate::color_image(image), TextureOptions::LINEAR))
+}
+
+fn fixture_gif_texture(ctx: &egui::Context) -> Option<TextureHandle> {
+    let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(PICKER_GIF)).ok()?;
+    let mut frames = decoder.into_frames();
+    let image = frames.next()?.ok()?.into_buffer();
+    Some(ctx.load_texture(
+        "GIF de demonstração",
+        crate::color_image(image),
+        TextureOptions::LINEAR,
+    ))
+}
+
+fn picker_tile(
+    ui: &mut Ui,
+    texture: Option<&TextureHandle>,
+    label: &str,
+    placeholder: &str,
+    enabled: bool,
+) -> egui::Response {
+    let theme = crate::dev_style::current(ui.ctx());
+    ui.vertical_centered(|ui| {
+        let (rect, response) = ui.allocate_exact_size(
+            vec2(58.0, 58.0),
+            if enabled {
+                egui::Sense::click()
+            } else {
+                egui::Sense::hover()
+            },
+        );
+        ui.painter().rect_filled(
+            rect,
+            8.0,
+            if response.hovered() {
+                theme.colors.hover_bg
+            } else {
+                theme.colors.input_bg
+            },
+        );
+        if let Some(texture) = texture {
+            ui.painter().image(
+                texture.id(),
+                rect.shrink(3.0),
+                Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                Color32::WHITE,
+            );
+        } else {
+            ui.painter().text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                placeholder,
+                FontId::proportional(29.0),
+                theme.colors.text,
+            );
+        }
+        ui.add_sized(
+            [72.0, 17.0],
+            egui::Label::new(egui::RichText::new(label).small().color(theme.colors.muted))
+                .truncate(),
+        );
+        response
+    })
+    .inner
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+enum PickerTab {
+    #[default]
+    Emoji,
+    Stickers,
+    Gifs,
+}
+
+impl PickerTab {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Emoji => "Emoji",
+            Self::Stickers => "Stickers",
+            Self::Gifs => "GIFs",
+        }
+    }
+
+    fn is_remote(self) -> bool {
+        self != Self::Emoji
+    }
+}
 
 fn channel_peer(peer: i64) -> bool {
     peer < -1_000_000_000_000
@@ -182,6 +436,13 @@ enum Request {
         peer: i64,
         media_only: bool,
     },
+    PickerMedia(PickerTab),
+    PickerThumbnail(Arc<actions::ComposerMedia>),
+    SendPickerMedia {
+        peer: i64,
+        reply: Option<i32>,
+        media: Arc<actions::ComposerMedia>,
+    },
     Send {
         peer: i64,
         text: String,
@@ -283,6 +544,8 @@ enum Update {
         peer: i64,
         path: Option<PathBuf>,
     },
+    PickerMedia(PickerTab, Result<Vec<Arc<actions::ComposerMedia>>, String>),
+    PickerThumbnail(i64, Option<ColorImage>),
     Connected(Result<(), String>),
     Search {
         sequence: u64,
@@ -534,6 +797,9 @@ fn worker(ctx: egui::Context, live: bool) -> (mpsc::Sender<Request>, mpsc::Recei
                 | Request::Search { .. }
                 | Request::Pinned(_)
                 | Request::Attach { .. }
+                | Request::PickerMedia(_)
+                | Request::PickerThumbnail(_)
+                | Request::SendPickerMedia { .. }
                 | Request::Delete { .. }
                 | Request::Forward { .. }
                 | Request::React { .. }
@@ -804,6 +1070,46 @@ fn online_worker(
                     dialog.pick_file().await.map(|file| file.path().to_owned())
                 });
                 sink.publish(Update::PickedAttachment { peer, path });
+            }
+            Request::PickerMedia(tab) => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let result = actions::composer_media(&telegram, tab == PickerTab::Stickers)
+                        .await
+                        .map(|media| media.into_iter().map(Arc::new).collect())
+                        .map_err(live_error);
+                    sink.publish(Update::PickerMedia(tab, result));
+                });
+            }
+            Request::PickerThumbnail(media) => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let image = match actions::composer_thumbnail(&telegram, &media).await {
+                        Ok(path) => tokio::task::spawn_blocking(move || {
+                            let bytes = std::fs::read(path).ok()?;
+                            let image = image::load_from_memory(&bytes).ok()?.to_rgba8();
+                            Some(crate::color_image(image))
+                        })
+                        .await
+                        .ok()
+                        .flatten(),
+                        Err(_) => None,
+                    };
+                    sink.publish(Update::PickerThumbnail(media.id, image));
+                });
+            }
+            Request::SendPickerMedia { peer, reply, media } => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let result = actions::send_picker_media(&telegram, peer, reply, &media)
+                        .await
+                        .map(Some)
+                        .map_err(live_error);
+                    sink.publish(Update::Sent { peer, result });
+                });
             }
             Request::Delete { peer, ids } => {
                 let result =
@@ -1534,6 +1840,327 @@ impl MessageStash {
     }
 }
 
+struct PickerState {
+    tab: PickerTab,
+    query: String,
+    category: usize,
+    media: HashMap<PickerTab, Vec<Arc<actions::ComposerMedia>>>,
+    loaded: HashSet<PickerTab>,
+    pending: HashSet<PickerTab>,
+    thumbnails: HashMap<i64, TextureHandle>,
+    pending_thumbnails: HashSet<i64>,
+    error: Option<String>,
+    fixture_stickers: Vec<TextureHandle>,
+    fixture_gif: Option<TextureHandle>,
+}
+
+impl PickerState {
+    fn new(ctx: &egui::Context) -> Self {
+        Self {
+            tab: PickerTab::Emoji,
+            query: String::new(),
+            category: 0,
+            media: HashMap::new(),
+            loaded: HashSet::new(),
+            pending: HashSet::new(),
+            thumbnails: HashMap::new(),
+            pending_thumbnails: HashSet::new(),
+            error: None,
+            fixture_stickers: [
+                fixture_texture(ctx, "sticker sol", PICKER_STICKER),
+                fixture_texture(ctx, "sticker pêssego", PICKER_STICKER_PEACH),
+                fixture_texture(ctx, "sticker céu", PICKER_STICKER_SKY),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+            fixture_gif: fixture_gif_texture(ctx),
+        }
+    }
+
+    fn select_tab(&mut self, tab: PickerTab, connected: bool, request: &mpsc::Sender<Request>) {
+        self.tab = tab;
+        self.query.clear();
+        self.error = None;
+        if connected && tab.is_remote() && !self.loaded.contains(&tab) && self.pending.insert(tab) {
+            if request.send(Request::PickerMedia(tab)).is_err() {
+                self.pending.remove(&tab);
+                self.error = Some("Não foi possível carregar a coleção.".into());
+            }
+        }
+    }
+
+    fn open(&mut self, connected: bool, request: &mpsc::Sender<Request>) {
+        if connected && self.tab.is_remote() && !self.loaded.contains(&self.tab) {
+            self.select_tab(self.tab, connected, request);
+        }
+    }
+
+    fn show(
+        &mut self,
+        ui: &mut Ui,
+        request: &mpsc::Sender<Request>,
+        connected: bool,
+        sending: &mut Option<i64>,
+        peer: i64,
+        composing: Option<(i32, bool)>,
+        draft: &mut ComposerDraft,
+        refocus_editor: &mut bool,
+    ) {
+        ui.set_min_width(356.0);
+        ui.set_max_width(356.0);
+        ui.set_max_height(246.0);
+        ui.spacing_mut().item_spacing = vec2(5.0, 5.0);
+        ui.horizontal(|ui| {
+            for tab in [PickerTab::Emoji, PickerTab::Stickers, PickerTab::Gifs] {
+                let selected = self.tab == tab;
+                let text = egui::RichText::new(tab.label()).color(if selected {
+                    crate::dev_style::current(ui.ctx()).colors.text
+                } else {
+                    crate::dev_style::current(ui.ctx()).colors.muted
+                });
+                if ui.selectable_label(selected, text).clicked() {
+                    self.select_tab(tab, connected, request);
+                }
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if ui.small_button("×").clicked() {
+                    ui.close();
+                }
+            });
+        });
+        ui.separator();
+        let hint = match self.tab {
+            PickerTab::Emoji => "Buscar emoji",
+            PickerTab::Stickers => "Buscar stickers",
+            PickerTab::Gifs => "Buscar GIFs salvos",
+        };
+        ui.add_sized(
+            [ui.available_width(), 28.0],
+            egui::TextEdit::singleline(&mut self.query).hint_text(hint),
+        );
+
+        let query = self.query.trim().to_lowercase();
+        match self.tab {
+            PickerTab::Emoji => {
+                ui.horizontal(|ui| {
+                    for (index, (name, icon, _)) in EMOJI_CATEGORIES.iter().enumerate() {
+                        let selected = query.is_empty() && self.category == index;
+                        let response = ui
+                            .add_sized(
+                                [28.0, 27.0],
+                                egui::Button::new(*icon).fill(if selected {
+                                    crate::dev_style::current(ui.ctx()).colors.active_bg
+                                } else {
+                                    Color32::TRANSPARENT
+                                }),
+                            )
+                            .on_hover_text(*name);
+                        if response.clicked() {
+                            self.category = index;
+                        }
+                    }
+                });
+                let matches: Vec<(&str, &str)> = if query.is_empty() {
+                    EMOJI_CATEGORIES[self.category.min(EMOJI_CATEGORIES.len() - 1)]
+                        .2
+                        .iter()
+                        .copied()
+                        .collect()
+                } else {
+                    EMOJI_CATEGORIES
+                        .iter()
+                        .flat_map(|(_, _, emojis)| emojis.iter().copied())
+                        .filter(|(emoji, keywords)| {
+                            emoji.contains(&query) || keywords.contains(&query)
+                        })
+                        .collect()
+                };
+                let mut picked = None;
+                egui::ScrollArea::vertical()
+                    .max_height(145.0)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        egui::Grid::new(("composer-picker-emoji-grid", self.category))
+                            .num_columns(8)
+                            .spacing(vec2(2.0, 2.0))
+                            .show(ui, |ui| {
+                                for (index, (emoji, _)) in matches.iter().enumerate() {
+                                    if ui
+                                        .add_sized(
+                                            [39.0, 35.0],
+                                            egui::Button::new(
+                                                egui::RichText::new(*emoji).size(21.0),
+                                            )
+                                            .corner_radius(7.0),
+                                        )
+                                        .clicked()
+                                    {
+                                        picked = Some(*emoji);
+                                    }
+                                    if (index + 1) % 8 == 0 {
+                                        ui.end_row();
+                                    }
+                                }
+                            });
+                    });
+                if let Some(emoji) = picked {
+                    draft.insert_at_selection(emoji);
+                    *refocus_editor = true;
+                    ui.close();
+                }
+                if matches.is_empty() {
+                    ui.label("Nenhum emoji encontrado");
+                }
+            }
+            tab @ (PickerTab::Stickers | PickerTab::Gifs) => {
+                let title = if tab == PickerTab::Stickers {
+                    "Prévia local · conecte para enviar stickers"
+                } else {
+                    "Prévia local · conecte para enviar GIFs"
+                };
+                if !connected {
+                    ui.label(
+                        egui::RichText::new(title)
+                            .small()
+                            .color(crate::dev_style::current(ui.ctx()).colors.muted),
+                    );
+                    egui::ScrollArea::vertical()
+                        .max_height(160.0)
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                let fixtures: Vec<(Option<TextureHandle>, String, &str)> =
+                                    if tab == PickerTab::Stickers {
+                                        self.fixture_stickers
+                                            .iter()
+                                            .cloned()
+                                            .enumerate()
+                                            .map(|(index, texture)| {
+                                                (
+                                                    Some(texture),
+                                                    ["Sol", "Pêssego", "Céu"][index].to_owned(),
+                                                    "✨",
+                                                )
+                                            })
+                                            .collect()
+                                    } else {
+                                        vec![(
+                                            self.fixture_gif.clone(),
+                                            "GIF de exemplo".to_owned(),
+                                            "GIF",
+                                        )]
+                                    };
+                                let mut found = false;
+                                for (texture, label, placeholder) in fixtures {
+                                    if !query.is_empty() && !label.to_lowercase().contains(&query) {
+                                        continue;
+                                    }
+                                    found = true;
+                                    picker_tile(ui, texture.as_ref(), &label, placeholder, false);
+                                }
+                                if !found {
+                                    ui.label("Nenhum resultado");
+                                }
+                            });
+                        });
+                } else if self.pending.contains(&tab) {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label("Carregando coleção…");
+                    });
+                } else if let Some(error) = &self.error {
+                    ui.label(error);
+                } else {
+                    let assets = self.media.get(&tab).cloned().unwrap_or_default();
+                    let matching: Vec<_> = assets
+                        .iter()
+                        .enumerate()
+                        .filter(|(index, asset)| {
+                            query.is_empty()
+                                || asset.label.to_lowercase().contains(&query)
+                                || (tab == PickerTab::Gifs
+                                    && (query == "gif" || query == format!("gif {}", index + 1)))
+                        })
+                        .collect();
+                    if matching.is_empty() {
+                        ui.label(if query.is_empty() {
+                            if tab == PickerTab::Stickers {
+                                "Nenhum sticker salvo"
+                            } else {
+                                "Nenhum GIF salvo"
+                            }
+                        } else {
+                            "Nenhum resultado"
+                        });
+                    } else {
+                        egui::ScrollArea::vertical()
+                            .max_height(160.0)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.horizontal_wrapped(|ui| {
+                                    for (index, asset) in matching {
+                                        let texture = self.thumbnails.get(&asset.id).cloned();
+                                        if texture.is_none()
+                                            && self.pending_thumbnails.insert(asset.id)
+                                            && request
+                                                .send(Request::PickerThumbnail(asset.clone()))
+                                                .is_err()
+                                        {
+                                            self.pending_thumbnails.remove(&asset.id);
+                                        }
+                                        let label = if asset.label.is_empty() {
+                                            format!("{} {}", tab.label(), index + 1)
+                                        } else {
+                                            asset.label.clone()
+                                        };
+                                        let response = picker_tile(
+                                            ui,
+                                            texture.as_ref(),
+                                            &label,
+                                            if tab == PickerTab::Stickers {
+                                                "✨"
+                                            } else {
+                                                "GIF"
+                                            },
+                                            connected
+                                                && *sending != Some(peer)
+                                                && composing
+                                                    .is_none_or(|(_, editing)| !editing),
+                                        );
+                                        if response.clicked() {
+                                            let reply = composing
+                                                .map(|(id, editing)| (!editing).then_some(id))
+                                                .flatten();
+                                            if request
+                                                .send(Request::SendPickerMedia {
+                                                    peer,
+                                                    reply,
+                                                    media: asset.clone(),
+                                                })
+                                                .is_ok()
+                                            {
+                                                *sending = Some(peer);
+                                                ui.close();
+                                            }
+                                        }
+                                    }
+                                });
+                            });
+                    }
+                }
+                if !query.is_empty() && tab == PickerTab::Gifs && connected {
+                    ui.label(
+                        egui::RichText::new("Busca local nos GIFs salvos")
+                            .small()
+                            .color(crate::dev_style::current(ui.ctx()).colors.muted),
+                    );
+                }
+            }
+        }
+    }
+}
+
 pub struct CacheChat {
     window_position_checked: bool,
     dev_style: Option<crate::dev_style::Watcher>,
@@ -1593,6 +2220,7 @@ pub struct CacheChat {
     editing_draft: ComposerDraft,
     sending: Option<i64>,
     attachments: HashMap<i64, PathBuf>,
+    picker: PickerState,
     media_viewer: Option<MediaKey>,
     profile_photo_viewer: Option<(String, TextureHandle)>,
     confirm_delete: Option<(i64, Vec<i32>)>,
@@ -1705,6 +2333,7 @@ impl CacheChat {
             editing_draft: ComposerDraft::default(),
             sending: None,
             attachments: HashMap::new(),
+            picker: PickerState::new(ctx),
             media_viewer: None,
             profile_photo_viewer: None,
             confirm_delete: None,
@@ -2087,6 +2716,26 @@ impl CacheChat {
                 Update::PickedAttachment { peer, path } => {
                     if let Some(path) = path {
                         self.attachments.insert(peer, path);
+                    }
+                }
+                Update::PickerMedia(tab, result) => {
+                    self.picker.pending.remove(&tab);
+                    match result {
+                        Ok(media) => {
+                            self.picker.loaded.insert(tab);
+                            self.picker.media.insert(tab, media);
+                            self.picker.error = None;
+                        }
+                        Err(error) => self.picker.error = Some(error),
+                    }
+                }
+                Update::PickerThumbnail(id, image) => {
+                    self.picker.pending_thumbnails.remove(&id);
+                    if let Some(image) = image {
+                        self.picker.thumbnails.insert(
+                            id,
+                            ctx.load_texture("mídia do seletor", image, TextureOptions::LINEAR),
+                        );
                     }
                 }
                 Update::Image(key, image) => self.pictures.finish(ctx, key, image),
@@ -2726,44 +3375,27 @@ impl CacheChat {
                     theme.colors.menu_icon,
                     self.sending != Some(peer),
                 ),
-                "Inserir emoji",
+                "Emoji, stickers e GIFs",
             );
-            let style = theme.photo_menu;
-            let picked_emoji = egui::Popup::menu(&emoji_button)
-                .width(style.width)
+            if emoji_button.clicked() {
+                self.picker.open(self.connected, &self.request);
+            }
+            egui::Popup::menu(&emoji_button)
+                .width(356.0)
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .frame(crate::photo_menu::popup_frame(ui.ctx()))
                 .show(|ui| {
-                    ui.set_min_width(style.width - 2.0 * f32::from(style.padding));
-                    ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
-                    let size = style.reaction_size;
-                    let mut picked = None;
-                    for row in COMPOSER_EMOJIS.chunks(6) {
-                        ui.horizontal(|ui| {
-                            for emoji in row {
-                                let button = egui::Button::new(
-                                    egui::RichText::new(*emoji).size(size * 0.64),
-                                )
-                                .corner_radius(style.row_radius);
-                                if ui.add_sized([size; 2], button).clicked() {
-                                    picked = Some(*emoji);
-                                }
-                            }
-                        });
-                        if picked.is_some() {
-                            break;
-                        }
-                    }
-                    if picked.is_some() {
-                        ui.close();
-                    }
-                    picked
-                })
-                .and_then(|popup| popup.inner);
-            if let Some(emoji) = picked_emoji {
-                draft.insert_at_selection(emoji);
-                refocus_editor = true;
-            }
+                    self.picker.show(
+                        ui,
+                        &self.request,
+                        self.connected,
+                        &mut self.sending,
+                        peer,
+                        self.composing,
+                        draft,
+                        &mut refocus_editor,
+                    );
+                });
             let enabled = self.sending != Some(peer);
             let text_width = (ui.available_width() - button_size - 8.0).max(100.0);
             let max_draft_height =

@@ -27,6 +27,7 @@ const THUMB_LIMIT: usize = 48;
 const THUMB_IN_FLIGHT: usize = 12;
 const TOAST_FOR: Duration = Duration::from_millis(2_500);
 const REPLY_JUMP_HIGHLIGHT_FOR: Duration = Duration::from_millis(1_500);
+const PINNED_LIMIT: usize = 50;
 const APP_ID: &str = "app.oxigram.desktop";
 const COMPOSER_EMOJIS: &[&str] = &[
     "😀", "😃", "😄", "😁", "😆", "😅", "😂", "🙂", "🙃", "😉", "😊", "😍", "🥰",
@@ -191,6 +192,7 @@ enum Request {
         query: String,
         sequence: u64,
     },
+    Pinned(i64),
     Attach {
         peer: i64,
         path: PathBuf,
@@ -279,6 +281,7 @@ enum Update {
         sequence: u64,
         rows: Result<Vec<MessageRow>, String>,
     },
+    Pinned(i64, Result<Vec<MessageRow>, String>),
     PhotoReactions(i64, Result<Vec<String>, String>),
     PhotoExport(Result<PhotoExport, String>),
     MessageLink(Result<String, String>),
@@ -314,6 +317,128 @@ struct Report {
     choice: Option<usize>,
     comment: String,
     error: Option<String>,
+}
+
+#[derive(Default)]
+struct Pinned {
+    /// Pinned rows in the shared-media API's newest-first order.
+    rows: Vec<(i32, String)>,
+    index: usize,
+}
+
+impl Pinned {
+    fn from_rows(rows: Vec<MessageRow>) -> Self {
+        Self {
+            rows: rows
+                .into_iter()
+                .map(|row| (row.id, pinned_preview(&row)))
+                .collect(),
+            index: 0,
+        }
+    }
+}
+
+fn pinned_preview(row: &MessageRow) -> String {
+    let preview = if row.text.trim().is_empty() {
+        crate::bubble::attachment_label(row).unwrap_or_else(|| "Mensagem".to_owned())
+    } else {
+        chats::mask_spoilers(&row.text, &row.entities).into_owned()
+    };
+    preview.lines().next().unwrap_or_default().to_owned()
+}
+
+fn pinned_fixture_data() -> (DialogRow, Vec<MessageRow>, Pinned) {
+    let peer = -71;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let messages = [
+        (1, "Bom dia! Reuni as referências para a tela."),
+        (2, "Vou revisar a navegação depois do almoço."),
+        (3, "A janela ficou mais simples de usar."),
+        (4, "Também atualizei os ícones do histórico."),
+        (5, "Vamos manter a tela principal compacta."),
+        (6, "Esse fluxo está bom no notebook."),
+        (7, "Enviei as capturas para a equipe."),
+        (8, "O alinhamento do cabeçalho já está certo."),
+        (9, "Pode deixar as mensagens de exemplo."),
+        (10, "Vou conferir o contraste do tema."),
+        (11, "Incluí as referências da paleta noturna."),
+        (12, "O histórico está mostrando as mensagens novas."),
+        (13, "A barra de composição está pronta."),
+        (14, "A resposta deve abrir a mensagem original."),
+        (15, "A navegação pelo chat ficou natural."),
+        (16, "Só falta conferir a barra de fixadas."),
+        (17, "A equipe pode revisar esta versão."),
+        (18, "A revisão final está pronta para vocês."),
+    ]
+    .into_iter()
+    .map(|(id, text)| fixture_message(peer, id, text, now - i64::from(18 - id) * 300))
+    .collect::<Vec<_>>();
+    let pinned = Pinned {
+        rows: vec![
+            (18, "A revisão final está pronta para vocês.".into()),
+            (11, "Incluí as referências da paleta noturna.".into()),
+            (5, "Vamos manter a tela principal compacta.".into()),
+        ],
+        index: 0,
+    };
+    let dialog = DialogRow {
+        id: peer,
+        kind: "group".into(),
+        title: "Projeto Aurora".into(),
+        last_text: "A revisão final está pronta para vocês.".into(),
+        last_date: now,
+        last_outgoing: false,
+        last_id: 18,
+        unread: 0,
+        details: Default::default(),
+        pinned: false,
+        archived: false,
+        photo_id: None,
+        read_outbox: 18,
+        unread_reactions: 0,
+        muted: false,
+        contact: false,
+        bot: false,
+        presence: None,
+        can_post: true,
+    };
+    (dialog, messages, pinned)
+}
+
+fn fixture_message(peer: i64, id: i32, text: &str, date: i64) -> MessageRow {
+    let outgoing = id % 3 == 0;
+    MessageRow {
+        id,
+        peer_id: peer,
+        sender_id: Some(if outgoing { -71 } else { -72 }),
+        sender_name: if outgoing { "Você" } else { "Marina" }.into(),
+        sender_photo: None,
+        unread_mention: false,
+        sender_rank: String::new(),
+        date,
+        text: text.into(),
+        kind: "text".into(),
+        outgoing,
+        edited: false,
+        image_w: 0,
+        image_h: 0,
+        file_name: String::new(),
+        file_size: 0,
+        playable: false,
+        duration: 0,
+        waveform: Vec::new(),
+        track: String::new(),
+        grouped_id: None,
+        reactions: Vec::new(),
+        reply_to_id: (id == 14).then_some(11),
+        comments: 0,
+        entities: Vec::new(),
+        web: None,
+        buttons: Vec::new(),
+    }
 }
 
 fn worker(ctx: egui::Context, live: bool) -> (mpsc::Sender<Request>, mpsc::Receiver<Update>) {
@@ -393,6 +518,7 @@ fn worker(ctx: egui::Context, live: bool) -> (mpsc::Sender<Request>, mpsc::Recei
                 | Request::Edit { .. }
                 | Request::Read(_)
                 | Request::Search { .. }
+                | Request::Pinned(_)
                 | Request::Attach { .. }
                 | Request::Delete { .. }
                 | Request::Forward { .. }
@@ -778,6 +904,22 @@ fn online_worker(
                         .await
                         .map_err(live_error);
                     sink.publish(Update::Search { sequence, rows });
+                });
+            }
+            Request::Pinned(peer) => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let rows = online::shared_media(
+                        &telegram,
+                        peer,
+                        "pinned",
+                        None,
+                        PINNED_LIMIT,
+                    )
+                    .await
+                    .map_err(live_error);
+                    sink.publish(Update::Pinned(peer, rows));
                 });
             }
             Request::Read(peer) => sink.publish(Update::Action(
@@ -1188,6 +1330,9 @@ pub struct CacheChat {
     layout_scale: f32,
     layout_theme: Option<crate::dev_style::Theme>,
     reply_highlight: Option<(MediaKey, Instant)>,
+    pending_jump: Option<MediaKey>,
+    scroll_to_message: Option<MediaKey>,
+    pinned: Pinned,
     revealed_spoilers: HashSet<MediaKey>,
     at_bottom: bool,
     pending: bool,
@@ -1244,10 +1389,24 @@ pub struct CacheChat {
 }
 
 impl CacheChat {
-    pub fn new(ctx: &egui::Context, live: bool, dev: bool, info_open: bool) -> Self {
-        let (request, updates) = worker(ctx.clone(), live);
-        let _ = request.send(Request::Dialogs);
-        Self {
+    pub fn new(
+        ctx: &egui::Context,
+        live: bool,
+        dev: bool,
+        info_open: bool,
+        pinned_fixture: bool,
+    ) -> Self {
+        let (request, updates) = if pinned_fixture {
+            let (request, _incoming) = mpsc::channel();
+            let (_outgoing, updates) = mpsc::channel();
+            (request, updates)
+        } else {
+            worker(ctx.clone(), live)
+        };
+        if !pinned_fixture {
+            let _ = request.send(Request::Dialogs);
+        }
+        let mut app = Self {
             dev_style: dev.then(crate::dev_style::Watcher::new),
             request,
             updates,
@@ -1275,6 +1434,9 @@ impl CacheChat {
             layout_scale: 0.0,
             layout_theme: None,
             reply_highlight: None,
+            pending_jump: None,
+            scroll_to_message: None,
+            pinned: Pinned::default(),
             revealed_spoilers: HashSet::new(),
             at_bottom: true,
             pending: false,
@@ -1328,7 +1490,17 @@ impl CacheChat {
             failed_clip: None,
             #[cfg(target_os = "linux")]
             playing: None,
+        };
+        if pinned_fixture {
+            let (dialog, history, pinned) = pinned_fixture_data();
+            app.peer = Some(dialog.id);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.pinned = pinned;
+            app.filter();
+            app.more = false;
         }
+        app
     }
 
     fn filter(&mut self) {
@@ -1394,6 +1566,9 @@ impl CacheChat {
     fn open(&mut self, peer: i64) {
         self.peer = Some(peer);
         self.reply_highlight = None;
+        self.pending_jump = None;
+        self.scroll_to_message = None;
+        self.pinned = Pinned::default();
         self.media_viewer = None;
         self.composing = None;
         self.member_search.clear();
@@ -1412,8 +1587,62 @@ impl CacheChat {
         self.at_bottom = true;
         self.error = None;
         self.page(None);
+        self.load_pinned(peer);
         if self.connected {
             self.mark_read(peer);
+        }
+    }
+
+    fn load_pinned(&mut self, peer: i64) {
+        if self.connected {
+            let _ = self.request.send(Request::Pinned(peer));
+        }
+    }
+
+    fn navigate_to_message(&mut self, peer: i64, id: i32, ctx: &egui::Context) {
+        if self.peer != Some(peer) {
+            return;
+        }
+        let key = (peer, id);
+        if self.history.binary_search_by_key(&id, |row| row.id).is_ok() {
+            self.at_bottom = false;
+            self.scroll_to_message = Some(key);
+            self.highlight_message(key, ctx);
+            return;
+        }
+        self.revision += 1;
+        self.history.clear();
+        self.layout.clear();
+        self.offsets.truncate(1);
+        self.previous_top = 0.0;
+        self.at_bottom = false;
+        self.prepend = 0;
+        self.pending_jump = Some(key);
+        self.scroll_to_message = None;
+        self.page(Some(id.saturating_add(1)));
+    }
+
+    fn highlight_message(&mut self, key: MediaKey, ctx: &egui::Context) {
+        self.reply_highlight = Some((key, Instant::now() + REPLY_JUMP_HIGHLIGHT_FOR));
+        ctx.request_repaint();
+        ctx.request_repaint_after(REPLY_JUMP_HIGHLIGHT_FOR);
+    }
+
+    fn finish_pending_jump(&mut self, ctx: &egui::Context) {
+        let Some(key @ (peer, id)) = self.pending_jump else {
+            return;
+        };
+        if self.peer != Some(peer) {
+            self.pending_jump = None;
+            return;
+        }
+        if self.history.binary_search_by_key(&id, |row| row.id).is_ok() {
+            self.pending_jump = None;
+            self.scroll_to_message = Some(key);
+            self.highlight_message(key, ctx);
+        } else {
+            self.pending_jump = None;
+            self.error = Some("A mensagem não está disponível no histórico.".into());
         }
     }
 
@@ -1575,8 +1804,12 @@ impl CacheChat {
                                     self.upsert(row);
                                 }
                             }
+                            self.finish_pending_jump(ctx);
                         }
-                        Err(err) => self.error = Some(err),
+                        Err(err) => {
+                            self.pending_jump = None;
+                            self.error = Some(err);
+                        }
                     }
                 }
                 Update::Avatar(key, image) => {
@@ -1613,6 +1846,9 @@ impl CacheChat {
                 Update::Connected(result) => {
                     self.connected = result.is_ok();
                     self.error = result.err();
+                    if self.connected && let Some(peer) = self.peer {
+                        self.load_pinned(peer);
+                    }
                 }
                 Update::Search { sequence, rows } if self.search_sequence == sequence => {
                     self.search_pending = false;
@@ -1621,6 +1857,10 @@ impl CacheChat {
                         Err(error) => self.error = Some(error),
                     }
                 }
+                Update::Pinned(peer, result) if self.peer == Some(peer) => match result {
+                    Ok(rows) => self.pinned = Pinned::from_rows(rows),
+                    Err(error) => self.error = Some(error),
+                },
                 Update::Event(events) => {
                     for event in events {
                         self.event(event);
@@ -1759,6 +1999,10 @@ impl CacheChat {
                 self.upsert(message);
             }
             UiEvent::Edited { message } => self.upsert(message),
+            UiEvent::Pinned { peer_id } if self.peer == Some(peer_id) => {
+                self.pinned = Pinned::default();
+                self.load_pinned(peer_id);
+            }
             UiEvent::Deleted { peer_id, ids } if peer_id.is_none() || peer_id == self.peer => {
                 if peer_id.is_some() || self.peer.is_some_and(|peer| !channel_peer(peer)) {
                     self.selection.retain(|id| !ids.contains(id));
@@ -2433,13 +2677,7 @@ impl CacheChat {
                 });
             self.search_open = open && jumped.is_none();
             if let Some(id) = jumped {
-                self.revision += 1;
-                self.history.clear();
-                self.layout.clear();
-                self.offsets.truncate(1);
-                self.at_bottom = true;
-                self.prepend = 0;
-                self.page(Some(id.saturating_add(1)));
+                self.navigate_to_message(peer, id, ctx);
             }
         }
         if let Some((peer, ids)) = self.confirm_delete.clone() {
@@ -3354,6 +3592,73 @@ impl CacheChat {
         self.conversation(ui, show_back, can_open_info);
     }
 
+    fn pinned_bar(&mut self, ui: &mut Ui) {
+        let Some((id, preview)) = self
+            .pinned
+            .rows
+            .get(self.pinned.index)
+            .map(|(id, preview)| (*id, preview.clone()))
+        else {
+            return;
+        };
+        let Some(peer) = self.peer else {
+            return;
+        };
+        let theme = crate::dev_style::current(ui.ctx());
+        let colors = theme.colors;
+        let count = self.pinned.rows.len();
+        let title = if count > 1 {
+            format!("Mensagem fixada · {} de {count}", count - self.pinned.index)
+        } else {
+            "Mensagem fixada".to_owned()
+        };
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 48.0), egui::Sense::click());
+        ui.painter().rect_filled(
+            rect,
+            0,
+            if response.hovered() {
+                colors.hover_bg
+            } else {
+                colors.window_bg
+            },
+        );
+        ui.painter().rect_filled(
+            Rect::from_min_size(rect.left_top() + vec2(14.0, 8.0), vec2(2.0, rect.height() - 16.0)),
+            1,
+            colors.accent,
+        );
+        list_line(
+            ui,
+            rect.left_top() + vec2(26.0, 7.0),
+            rect.width() - 40.0,
+            &title,
+            appearance::themed_font(ui.ctx(), appearance::STYLE_SMALL),
+            colors.accent,
+        );
+        list_line(
+            ui,
+            rect.left_top() + vec2(26.0, 25.0),
+            rect.width() - 40.0,
+            &preview,
+            appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_PREVIEW),
+            colors.text,
+        );
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom() - 0.5,
+            egui::Stroke::new(1.0, colors.border),
+        );
+        if response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Abrir esta mensagem fixada e mostrar a próxima")
+            .clicked()
+        {
+            self.pinned.index = (self.pinned.index + 1) % count;
+            self.navigate_to_message(peer, id, ui.ctx());
+        }
+    }
+
     fn info_panel(&mut self, ui: &mut Ui) {
         let theme = crate::dev_style::current(ui.ctx());
         let colors = theme.colors;
@@ -3880,6 +4185,7 @@ impl CacheChat {
         if self.live && !self.connected && ui.button("Conectar").clicked() {
             self.refresh();
         }
+        self.pinned_bar(ui);
         if let Some(error) = &self.error {
             ui.colored_label(Color32::LIGHT_RED, error);
         }
@@ -4046,12 +4352,23 @@ impl CacheChat {
             });
         }
         let total = *self.offsets.last().unwrap();
-        let lift = (ui.available_height() - total).max(0.0);
+        let viewport_height = ui.available_height();
+        let lift = (viewport_height - total).max(0.0);
         ui.add_space(lift);
         let mut scroll = egui::ScrollArea::vertical()
             .id_salt(self.peer)
             .auto_shrink([false; 2]);
-        if self.at_bottom {
+        let scroll_target = self
+            .scroll_to_message
+            .take()
+            .filter(|(peer, _)| Some(*peer) == self.peer);
+        if let Some((_, id)) = scroll_target
+            && let Ok(index) = self.history.binary_search_by_key(&id, |row| row.id)
+        {
+            let center = self.offsets[index] + self.layout[index].height * 0.5;
+            scroll = scroll.vertical_scroll_offset((center - viewport_height * 0.5).max(0.0));
+            self.at_bottom = false;
+        } else if self.at_bottom {
             scroll = scroll.vertical_scroll_offset((total - ui.available_height()).max(0.0));
             self.at_bottom = false;
         } else if let Some((index, fraction)) = resize_anchor {
@@ -4062,6 +4379,7 @@ impl CacheChat {
             scroll = scroll.vertical_scroll_offset(self.previous_top + self.offsets[self.prepend]);
         }
         self.prepend = 0;
+        let mut jump_to_reply = None;
         scroll.show_viewport(ui, |ui, viewport| {
             self.previous_top = viewport.min.y;
             let (rect, _) =
@@ -4202,21 +4520,25 @@ impl CacheChat {
                         "Ir para a mensagem respondida",
                     )
                         .clicked()
-                    && let Ok(target) = self.history.binary_search_by_key(&reply_id, |item| item.id)
                 {
-                    ui.scroll_to_rect(
-                        Rect::from_min_size(
-                            pos2(rect.left(), rect.top() + self.offsets[target]),
-                            vec2(rect.width(), self.layout[target].height),
-                        ),
-                        Some(egui::Align::Center),
-                    );
-                    self.reply_highlight = Some((
-                        (self.history[target].peer_id, self.history[target].id),
-                        Instant::now() + REPLY_JUMP_HIGHLIGHT_FOR,
-                    ));
-                    ui.ctx().request_repaint();
-                    ui.ctx().request_repaint_after(REPLY_JUMP_HIGHLIGHT_FOR);
+                    if let Ok(target) = self.history.binary_search_by_key(&reply_id, |item| item.id)
+                    {
+                        ui.scroll_to_rect(
+                            Rect::from_min_size(
+                                pos2(rect.left(), rect.top() + self.offsets[target]),
+                                vec2(rect.width(), self.layout[target].height),
+                            ),
+                            Some(egui::Align::Center),
+                        );
+                        self.reply_highlight = Some((
+                            (self.history[target].peer_id, self.history[target].id),
+                            Instant::now() + REPLY_JUMP_HIGHLIGHT_FOR,
+                        ));
+                        ui.ctx().request_repaint();
+                        ui.ctx().request_repaint_after(REPLY_JUMP_HIGHLIGHT_FOR);
+                    } else {
+                        jump_to_reply = Some((key.0, reply_id));
+                    }
                 }
                 if has_spoiler
                     && !self.revealed_spoilers.contains(&key)
@@ -4392,6 +4714,9 @@ impl CacheChat {
             }
 
         });
+        if let Some((peer, id)) = jump_to_reply {
+            self.navigate_to_message(peer, id, ui.ctx());
+        }
     }
 }
 

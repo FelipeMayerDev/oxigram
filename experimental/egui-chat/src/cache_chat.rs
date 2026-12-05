@@ -1093,6 +1093,52 @@ fn media_fixture_data() -> (DialogRow, Vec<MessageRow>, Pinned) {
     (dialog, history, pinned)
 }
 
+fn special_media_fixture_data() -> (DialogRow, Vec<MessageRow>) {
+    let peer = -73;
+    let first_date = 1_765_000_000;
+    let mut history = [
+        (1, "Contato compartilhado.", "contact"),
+        (2, "Ponto de encontro.", "location"),
+        (3, "Mais uma rodada.", "dice"),
+    ]
+    .into_iter()
+    .map(|(id, caption, kind)| {
+        let mut row = fixture_message(peer, id, caption, first_date + i64::from(id - 1) * 300);
+        row.kind = kind.into();
+        row.sender_name = "Demonstração".into();
+        row.sender_id = Some(-74);
+        row.special_media = None;
+        row
+    })
+    .collect::<Vec<_>>();
+    for row in &mut history {
+        row.outgoing = false;
+    }
+    let last = history.last().expect("special media fixture has messages");
+    let dialog = DialogRow {
+        id: peer,
+        kind: "group".into(),
+        title: "Histórico de demonstração".into(),
+        last_text: last.text.clone(),
+        last_date: last.date,
+        last_outgoing: false,
+        last_id: last.id,
+        unread: 0,
+        details: Default::default(),
+        pinned: false,
+        archived: false,
+        photo_id: None,
+        read_outbox: 0,
+        unread_reactions: 0,
+        muted: false,
+        contact: false,
+        bot: false,
+        presence: None,
+        can_post: true,
+    };
+    (dialog, history)
+}
+
 fn fixture_message(peer: i64, id: i32, text: &str, date: i64) -> MessageRow {
     let outgoing = id % 3 == 0;
     MessageRow {
@@ -1106,6 +1152,7 @@ fn fixture_message(peer: i64, id: i32, text: &str, date: i64) -> MessageRow {
         date,
         text: text.into(),
         kind: "text".into(),
+        special_media: None,
         outgoing,
         edited: false,
         image_w: 0,
@@ -3209,6 +3256,7 @@ impl CacheChat {
         autocomplete_fixture: bool,
         media_fixture: bool,
         shared_media_fixture: bool,
+        special_media_fixture: bool,
     ) -> Self {
         let synthetic_fixture = pinned_fixture
             || document_fixture
@@ -3218,7 +3266,8 @@ impl CacheChat {
             || global_search_fixture
             || autocomplete_fixture
             || media_fixture
-            || shared_media_fixture;
+            || shared_media_fixture
+            || special_media_fixture;
         let (request, updates) = if synthetic_fixture {
             let (request, _incoming) = mpsc::channel();
             let (_outgoing, updates) = mpsc::channel();
@@ -3406,6 +3455,17 @@ impl CacheChat {
                     },
                 );
             }
+            app.filter();
+            app.more = false;
+        }
+        if special_media_fixture {
+            let (dialog, history) = special_media_fixture_data();
+            app.peer = Some(dialog.id);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.pinned = Pinned::default();
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
             app.filter();
             app.more = false;
         }

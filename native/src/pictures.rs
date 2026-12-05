@@ -1332,6 +1332,7 @@ mod tests {
             date: 0,
             text: String::new(),
             kind: kind.into(),
+            special_media: None,
             outgoing: false,
             edited: false,
             image_w: w,

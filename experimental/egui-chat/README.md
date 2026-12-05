@@ -28,6 +28,14 @@ Para conferir a barra de mensagens fixadas sem abrir um perfil ou usar dados do 
 cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-pinned
 ```
 
+Para conferir o menu de silenciamento de uma conversa sem abrir um perfil ou usar dados do Telegram, use diretórios locais temporários. O menu da conversa sintética abre automaticamente; passe o cursor sobre **Silenciar por** para mostrar as durações. As opções ficam desativadas porque esta fixture não se conecta ao Telegram.
+
+```sh
+sandbox=$(mktemp -d)
+mkdir -p "$sandbox/home" "$sandbox/data"
+OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-mute-durations
+```
+
 Para conferir o cartão de documento com um arquivo sintético incluído no projeto, sem abrir um perfil nem usar uma conta:
 
 ```sh

@@ -47,6 +47,14 @@ impl Menu<'_> {
         self.item_colored(icon, label, true, None)
     }
 
+    pub fn submenu<R>(
+        &mut self,
+        label: &str,
+        add_contents: impl FnOnce(&mut Ui) -> R,
+    ) -> Option<R> {
+        self.ui.menu_button(label, add_contents).inner
+    }
+
     fn item_colored(
         &mut self,
         icon: Icon,

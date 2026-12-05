@@ -14,7 +14,7 @@ use oxigram_core::{
     actions, chats as online,
     proxy::ProxyConfig,
     tg::{Telegram, UiState},
-    updates::{EventSink, UiEvent},
+    updates::{EventSink, NotificationPreferences, UiEvent},
 };
 use rusqlite::{Connection, OpenFlags};
 use zeroize::Zeroize;
@@ -56,6 +56,28 @@ fn format_cache_size(bytes: u64) -> String {
     } else {
         format!("{value:.1} {}", UNITS[unit])
     }
+}
+
+fn notification_option(
+    ui: &mut Ui,
+    enabled: &mut bool,
+    title: &str,
+    description: &str,
+    muted: Color32,
+) -> bool {
+    let mut changed = false;
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(egui::RichText::new(title).size(15.0).strong());
+            ui.label(egui::RichText::new(description).color(muted));
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            changed = ui.checkbox(enabled, "").changed()
+        });
+    });
+    ui.add_space(8.0);
+    changed
 }
 
 fn fixture_voice_bars() -> Vec<f32> {
@@ -674,6 +696,8 @@ enum Request {
     Lock,
     Unlock(PasscodeSecret),
     SetProxy(ProxyConfig),
+    NotificationPreferences(NotificationPreferences),
+    ActiveChat(Option<i64>),
     Dialogs,
     CacheSize,
     ClearCache,
@@ -1752,13 +1776,17 @@ fn audio_playback_fixture_data() -> (DialogRow, Vec<MessageRow>) {
     (dialog, vec![voice, audio])
 }
 
-fn worker(ctx: egui::Context, live: bool) -> (mpsc::Sender<Request>, mpsc::Receiver<Update>) {
+fn worker(
+    ctx: egui::Context,
+    live: bool,
+    notification_preferences: NotificationPreferences,
+) -> (mpsc::Sender<Request>, mpsc::Receiver<Update>) {
     let (requests, incoming) = mpsc::channel();
     let (outgoing, updates) = mpsc::channel();
     std::thread::spawn(move || {
         let profile = Profile::locate();
         if live {
-            online_worker(profile, ctx, incoming, outgoing);
+            online_worker(profile, ctx, incoming, outgoing, notification_preferences);
             return;
         }
         let mut connection = None;
@@ -1833,6 +1861,8 @@ fn worker(ctx: egui::Context, live: bool) -> (mpsc::Sender<Request>, mpsc::Recei
                     }),
                 },
                 Request::Contacts
+                | Request::NotificationPreferences(_)
+                | Request::ActiveChat(_)
                 | Request::Send { .. }
                 | Request::PrepareVoice { .. }
                 | Request::SendVoice { .. }
@@ -1933,7 +1963,9 @@ fn online_worker(
     ctx: egui::Context,
     requests: mpsc::Receiver<Request>,
     updates: mpsc::Sender<Update>,
+    notification_preferences: NotificationPreferences,
 ) {
+    let notification_context = ctx.clone();
     let sink = LiveSink { ctx, updates };
     let profile = match profile {
         Ok(profile) => profile,
@@ -1950,6 +1982,11 @@ fn online_worker(
         profile.data.clone(),
         profile.media.clone(),
     ));
+    crate::notifications::DesktopNotifier::install(
+        notification_context,
+        &telegram.ui,
+        notification_preferences,
+    );
     sink.publish(Update::PasscodeAvailable(telegram.passcode_on()));
     if profile.protected() && (!telegram.passcode_on() || !telegram.is_locked()) {
         sink.publish(Update::LockUnavailable(
@@ -1972,6 +2009,14 @@ fn online_worker(
     let mut connected = false;
     for request in requests {
         let request = match request {
+            Request::NotificationPreferences(preferences) => {
+                telegram.ui.set_notification_preferences(preferences);
+                continue;
+            }
+            Request::ActiveChat(peer_id) => {
+                telegram.ui.set_active_chat(peer_id);
+                continue;
+            }
             Request::Lock => {
                 match runtime.block_on(telegram.lock()) {
                     Ok(UiState::Locked) => {
@@ -2584,7 +2629,11 @@ fn online_worker(
                     sink.publish(Update::Clip(key, result));
                 });
             }
-            Request::Lock | Request::Unlock(_) | Request::SetProxy(_) => {
+            Request::Lock
+            | Request::Unlock(_)
+            | Request::SetProxy(_)
+            | Request::NotificationPreferences(_)
+            | Request::ActiveChat(_) => {
                 unreachable!("handled before connection setup")
             }
         }
@@ -3857,6 +3906,9 @@ pub struct CacheChat {
     settings_search: String,
     settings_data_storage: bool,
     settings_proxy: bool,
+    settings_notifications: bool,
+    notification_preferences: NotificationPreferences,
+    notifications_fixture: bool,
     proxy_entries: Vec<ProxyConfig>,
     active_proxy: Option<usize>,
     proxy_add_open: bool,
@@ -4058,6 +4110,7 @@ impl CacheChat {
         download_progress_fixture: bool,
         voice_recording_fixture: bool,
         proxy_settings_fixture: bool,
+        notifications_fixture: bool,
     ) -> Self {
         let interface_scale_preference = preferences
             .interface_scale
@@ -4087,7 +4140,8 @@ impl CacheChat {
             || passcode_lock_fixture
             || download_progress_fixture
             || voice_recording_fixture
-            || proxy_settings_fixture;
+            || proxy_settings_fixture
+            || notifications_fixture;
         let sticker_fixture_without_isolated_home = sticker_history_fixture
             && std::env::var_os("OXIGRAM_HOME").is_none();
         let local_cache_root = if read_state_menu_fixture
@@ -4096,6 +4150,7 @@ impl CacheChat {
             || voice_recording_fixture
             || sticker_fixture_without_isolated_home
             || proxy_settings_fixture
+            || notifications_fixture
         {
             None
         } else {
@@ -4132,12 +4187,18 @@ impl CacheChat {
         } else {
             None
         };
+        let notification_preferences = NotificationPreferences {
+            enabled: preferences.desktop_notifications,
+            show_sender: preferences.notification_sender,
+            show_preview: preferences.message_preview,
+            include_muted: preferences.include_muted_chats,
+        };
         let (request, updates) = if synthetic_fixture {
             let (request, _incoming) = mpsc::channel();
             let (_outgoing, updates) = mpsc::channel();
             (request, updates)
         } else {
-            worker(ctx.clone(), live)
+            worker(ctx.clone(), live, notification_preferences)
         };
         if !synthetic_fixture {
             let _ = request.send(Request::Dialogs);
@@ -4224,10 +4285,13 @@ impl CacheChat {
             passcode_busy: false,
             passcode_lock_fixture,
             drawer_open: false,
-            settings_open: settings_fixture || proxy_settings_fixture,
+            settings_open: settings_fixture || proxy_settings_fixture || notifications_fixture,
             settings_search: String::new(),
-            settings_data_storage: settings_fixture,
-            settings_proxy: proxy_settings_fixture,
+            settings_data_storage: settings_fixture && !notifications_fixture,
+            settings_proxy: proxy_settings_fixture && !notifications_fixture,
+            settings_notifications: notifications_fixture,
+            notification_preferences,
+            notifications_fixture,
             proxy_entries,
             active_proxy,
             proxy_add_open: false,
@@ -4413,7 +4477,7 @@ impl CacheChat {
             }
             app.filter();
             app.more = false;
-        } else if synthetic_fixture && !passcode_lock_fixture {
+        } else if synthetic_fixture && !passcode_lock_fixture && !notifications_fixture {
             let (mut dialog, mut history, pinned) = pinned_fixture_data();
             if mute_durations_fixture {
                 const FIXTURE_NOW: i64 = 1_796_400_000;
@@ -4863,6 +4927,7 @@ impl CacheChat {
     fn open(&mut self, peer: i64) {
         self.cancel_voice();
         self.peer = Some(peer);
+        let _ = self.request.send(Request::ActiveChat(Some(peer)));
         self.info_media_tab = SharedMediaTab::default();
         self.reply_highlight = None;
         self.pending_jump = None;
@@ -5168,6 +5233,7 @@ impl CacheChat {
         self.archived = false;
         self.cancel_voice();
         self.peer = None;
+        let _ = self.request.send(Request::ActiveChat(None));
         self.peer_info.clear();
         self.peer_info_requested.clear();
         self.peer_info_errors.clear();
@@ -7592,6 +7658,7 @@ impl CacheChat {
             .corner_radius(12)
             .stroke(egui::Stroke::new(1.0, theme.colors.border));
         let mut close = false;
+        let mut notification_preferences_changed = false;
         let modal = egui::Modal::new(egui::Id::unique("telegram-settings"))
             .frame(frame)
             .backdrop_color(Color32::from_black_alpha(176))
@@ -7631,11 +7698,14 @@ impl CacheChat {
                                     let show_proxy = query.is_empty()
                                         || "proxy settings proxies socks5 http mtproto"
                                             .contains(&query);
+                                    let show_notifications = query.is_empty()
+                                        || "notifications privacy".contains(&query);
                                     if show_chat {
                                         let row = egui::Button::new("Chat Settings")
                                             .selected(
                                                 !self.settings_data_storage
-                                                    && !self.settings_proxy,
+                                                    && !self.settings_proxy
+                                                    && !self.settings_notifications,
                                             )
                                             .corner_radius(7);
                                         if ui
@@ -7644,6 +7714,21 @@ impl CacheChat {
                                         {
                                             self.settings_data_storage = false;
                                             self.settings_proxy = false;
+                                            self.settings_notifications = false;
+                                            self.settings_search.clear();
+                                        }
+                                    }
+                                    if show_notifications {
+                                        let row = egui::Button::new("Notifications")
+                                            .selected(self.settings_notifications)
+                                            .corner_radius(7);
+                                        if ui
+                                            .add_sized(vec2(ui.available_width(), 38.0), row)
+                                            .clicked()
+                                        {
+                                            self.settings_data_storage = false;
+                                            self.settings_proxy = false;
+                                            self.settings_notifications = true;
                                             self.settings_search.clear();
                                         }
                                     }
@@ -7669,7 +7754,11 @@ impl CacheChat {
                                             self.open_proxy_settings();
                                         }
                                     }
-                                    if !show_chat && !show_data && !show_proxy {
+                                    if !show_chat
+                                        && !show_data
+                                        && !show_proxy
+                                        && !show_notifications
+                                    {
                                         ui.weak("No categories found");
                                     }
                                 },
@@ -7681,7 +7770,15 @@ impl CacheChat {
                         ui.set_width((size.x - 254.0).max(220.0));
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
-                                if self.settings_data_storage {
+                                if self.settings_notifications {
+                                    ui.heading("Notifications");
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Choose what appears in desktop message alerts.",
+                                        )
+                                        .color(theme.colors.muted),
+                                    );
+                                } else if self.settings_data_storage {
                                     ui.heading("Data and Storage");
                                     ui.label(
                                         egui::RichText::new(
@@ -7822,6 +7919,55 @@ impl CacheChat {
                                 });
                         } else if self.settings_proxy {
                             self.proxy_settings_contents(ui);
+                        } else if self.settings_notifications {
+                            egui::Frame::new()
+                                .fill(theme.colors.input_bg)
+                                .stroke(egui::Stroke::new(1.0, theme.colors.border))
+                                .corner_radius(10)
+                                .inner_margin(egui::Margin::same(16))
+                                .show(ui, |ui| {
+                                    notification_preferences_changed |= notification_option(
+                                        ui,
+                                        &mut self.notification_preferences.enabled,
+                                        "Desktop notifications",
+                                        "Show a desktop alert when a new message arrives.",
+                                        theme.colors.muted,
+                                    );
+                                    ui.separator();
+                                    notification_preferences_changed |= notification_option(
+                                        ui,
+                                        &mut self.notification_preferences.show_sender,
+                                        "Show sender name",
+                                        "Include the sender name in message alerts.",
+                                        theme.colors.muted,
+                                    );
+                                    ui.separator();
+                                    notification_preferences_changed |= notification_option(
+                                        ui,
+                                        &mut self.notification_preferences.show_preview,
+                                        "Message preview",
+                                        "Show message text in desktop alerts.",
+                                        theme.colors.muted,
+                                    );
+                                    ui.separator();
+                                    notification_preferences_changed |= notification_option(
+                                        ui,
+                                        &mut self.notification_preferences.include_muted,
+                                        "Include muted chats",
+                                        "Show alerts for chats muted in Telegram.",
+                                        theme.colors.muted,
+                                    );
+                                });
+                            if !self.notification_preferences.show_preview {
+                                ui.add_space(10.0);
+                                ui.label(
+                                    egui::RichText::new(
+                                        "With previews off, alerts say “New message”.",
+                                    )
+                                    .small()
+                                    .color(theme.colors.muted),
+                                );
+                            }
                         } else {
                         egui::Frame::new()
                             .fill(theme.colors.input_bg)
@@ -7956,6 +8102,11 @@ impl CacheChat {
                     });
                 });
             });
+        if notification_preferences_changed && !self.notifications_fixture {
+            let _ = self.request.send(Request::NotificationPreferences(
+                self.notification_preferences,
+            ));
+        }
         if close || modal.should_close() {
             self.settings_open = false;
             self.confirm_clear_cache = false;
@@ -7966,6 +8117,7 @@ impl CacheChat {
     fn open_data_storage(&mut self) {
         self.settings_data_storage = true;
         self.settings_proxy = false;
+        self.settings_notifications = false;
         self.settings_search.clear();
         if !self.cache_only {
             self.refresh_media_cache_size();
@@ -10209,6 +10361,7 @@ impl CacheChat {
             if back.clicked() {
                 self.cancel_voice();
                 self.peer = None;
+                let _ = self.request.send(Request::ActiveChat(None));
                 self.composing = None;
                 self.search_open = false;
                 return;
@@ -11480,7 +11633,7 @@ impl eframe::App for CacheChat {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        if self.proxy_settings_fixture {
+        if self.proxy_settings_fixture || self.notifications_fixture {
             return;
         }
         eframe::set_value(
@@ -11493,6 +11646,10 @@ impl eframe::App for CacheChat {
                 wallpaper_pattern: self.wallpaper_pattern,
                 interface_scale: self.interface_scale_preference,
                 proxies: self.proxy_entries.clone(),
+                desktop_notifications: self.notification_preferences.enabled,
+                notification_sender: self.notification_preferences.show_sender,
+                message_preview: self.notification_preferences.show_preview,
+                include_muted_chats: self.notification_preferences.include_muted,
             },
         );
     }

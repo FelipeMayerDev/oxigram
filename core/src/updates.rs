@@ -102,6 +102,27 @@ pub trait Notifier: Send + Sync {
     fn show(&self, title: String, body: String, avatar: Option<(i64, String)>);
 }
 
+/// User-facing controls for desktop notifications. The core applies these
+/// before any message text or sender name is handed to the system notifier.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NotificationPreferences {
+    pub enabled: bool,
+    pub show_sender: bool,
+    pub show_preview: bool,
+    pub include_muted: bool,
+}
+
+impl Default for NotificationPreferences {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            show_sender: true,
+            show_preview: true,
+            include_muted: false,
+        }
+    }
+}
+
 /// The window's end of the event stream. It is replaced whenever the window
 /// (re)subscribes; with no window attached, events are simply not sent and the
 /// cache alone keeps up.
@@ -110,6 +131,7 @@ pub struct UiSink {
     channel: Mutex<Option<Box<dyn EventSink>>>,
     /// For system notifications; set once at start-up.
     notifier: std::sync::OnceLock<Box<dyn Notifier>>,
+    notification_preferences: Mutex<NotificationPreferences>,
     /// The chat open in the window, or 0: its messages need no notification
     /// while the window has focus.
     active_chat: std::sync::atomic::AtomicI64,
@@ -125,11 +147,24 @@ impl UiSink {
             .store(peer_id.unwrap_or(0), std::sync::atomic::Ordering::Relaxed);
     }
 
+    pub fn set_notification_preferences(&self, preferences: NotificationPreferences) {
+        if let Ok(mut current) = self.notification_preferences.lock() {
+            *current = preferences;
+        }
+    }
+
     /// Shows a system notification for an incoming message unless the chat
     /// is muted or the user is looking at it right now. Works with the window
     /// closed to the tray too.
     fn notify(&self, db: &Db, message: &MessageRow, peer: &PeerSummary, sender: &str) {
         if message.outgoing {
+            return;
+        }
+        let preferences = self.notification_preferences.lock().map_or_else(
+            |_| NotificationPreferences::default(),
+            |preferences| *preferences,
+        );
+        if !preferences.enabled {
             return;
         }
         let Some(notifier) = self.notifier.get() else { return };
@@ -146,12 +181,14 @@ impl UiSink {
             Err(_) => (None, None, None),
         };
         // A chat missing from the list: private chats ring, others stay quiet.
-        if muted.unwrap_or(message.peer_id < 0) {
+        if !preferences.include_muted && muted.unwrap_or(message.peer_id < 0) {
             return;
         }
         // Updates do not always carry the chat's details; the list has its
         // name, and in a private chat the sender is the chat.
-        let title = if peer.kind == "saved" {
+        let title = if !preferences.show_sender {
+            "Oxigram".to_owned()
+        } else if peer.kind == "saved" {
             tr!("Saved Messages")
         } else if !peer.title.is_empty() {
             peer.title.clone()
@@ -162,9 +199,13 @@ impl UiSink {
         } else {
             tr!("New message")
         };
-        let text = notification_text(message);
+        let text = if preferences.show_preview {
+            notification_text(message)
+        } else {
+            tr!("New message")
+        };
         let in_group = peer.kind == "group" || (peer.kind.is_empty() && message.peer_id < 0);
-        let body = if in_group && !sender.is_empty() && sender != title {
+        let body = if preferences.show_sender && in_group && !sender.is_empty() && sender != title {
             format!("{sender}: {text}")
         } else {
             text
@@ -177,13 +218,24 @@ impl UiSink {
     /// Tells the user about an incoming call. Oxigram cannot carry the audio,
     /// so the call is answered — or not — in Telegram's own app.
     pub fn notify_call(&self, db: &Db, caller_id: i64) {
+        let preferences = self.notification_preferences.lock().map_or_else(
+            |_| NotificationPreferences::default(),
+            |preferences| *preferences,
+        );
+        if !preferences.enabled {
+            return;
+        }
         let Some(notifier) = self.notifier.get() else { return };
         let peer_id = PeerId::user(caller_id).map(chats::dialog_id);
         let name = match (peer_id, db.lock()) {
             (Some(peer_id), Ok(conn)) => cache::dialog_title(&conn, peer_id).unwrap_or_default(),
             _ => String::new(),
         };
-        let title = if name.is_empty() { tr!("Incoming call") } else { name };
+        let title = if !preferences.show_sender || name.is_empty() {
+            tr!("Incoming call")
+        } else {
+            name
+        };
         notifier.show(title, tr!("Answer it in the Telegram app: calls are not supported yet"), None);
     }
 

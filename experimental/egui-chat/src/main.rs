@@ -16,6 +16,7 @@ mod chat_playback;
 mod dev_style;
 mod icons;
 mod layout;
+mod notifications;
 mod photo_menu;
 mod rich_text;
 #[path = "../../../native/src/voice_recording.rs"]
@@ -48,6 +49,7 @@ fn main() -> eframe::Result {
     let download_progress_fixture = std::env::args()
         .any(|arg| arg == "--fixture-download-progress");
     let proxy_settings_fixture = std::env::args().any(|arg| arg == "--fixture-proxy-settings");
+    let notifications_fixture = std::env::args().any(|arg| arg == "--fixture-notifications");
     let live = !document_fixture
         && !poll_fixture
         && !audio_fixture
@@ -57,6 +59,7 @@ fn main() -> eframe::Result {
         && !passcode_lock_fixture
         && !download_progress_fixture
         && !proxy_settings_fixture
+        && !notifications_fixture
         && std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
@@ -94,6 +97,7 @@ fn main() -> eframe::Result {
         || passcode_lock_fixture
         || download_progress_fixture
         || proxy_settings_fixture
+        || notifications_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
     let title = if voice_recording_fixture {
@@ -104,6 +108,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · stickers de demonstração"
     } else if proxy_settings_fixture {
         "Oxigram · egui · proxies de demonstração"
+    } else if notifications_fixture {
+        "Oxigram · egui · notificações de demonstração"
     } else if special_media_fixture {
         "Oxigram · egui · mídia especial de demonstração"
     } else if contacts_fixture {
@@ -131,6 +137,8 @@ fn main() -> eframe::Result {
         "app.oxigram.egui.sticker-history-preview"
     } else if proxy_settings_fixture {
         "app.oxigram.egui.proxy-settings-preview"
+    } else if notifications_fixture {
+        "app.oxigram.egui.notifications-preview"
     } else if special_media_fixture {
         "app.oxigram.egui.special-media-preview"
     } else if contacts_fixture {
@@ -167,7 +175,15 @@ fn main() -> eframe::Result {
             ctx.set_fonts(fonts);
             ctx.all_styles_mut(|style| rendering.apply_to_visuals(&mut style.visuals));
             if cached {
-                let preferences = if proxy_settings_fixture {
+                let preferences = if notifications_fixture {
+                    layout::Preferences {
+                        desktop_notifications: true,
+                        notification_sender: true,
+                        message_preview: false,
+                        include_muted_chats: false,
+                        ..Default::default()
+                    }
+                } else if proxy_settings_fixture {
                     layout::Preferences::default()
                 } else {
                     cc.storage
@@ -205,6 +221,7 @@ fn main() -> eframe::Result {
                     download_progress_fixture,
                     voice_recording_fixture,
                     proxy_settings_fixture,
+                    notifications_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

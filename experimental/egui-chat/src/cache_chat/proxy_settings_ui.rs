@@ -118,6 +118,7 @@ impl CacheChat {
     pub(super) fn open_proxy_settings(&mut self) {
         self.settings_data_storage = false;
         self.settings_proxy = true;
+        self.settings_notifications = false;
         self.settings_search.clear();
     }
 

@@ -54,6 +54,8 @@ fn main() -> eframe::Result {
         .any(|arg| arg == "--fixture-chat-context-actions");
     let passcode_lock_fixture = std::env::args().any(|arg| arg == "--fixture-passcode-lock");
     let passcode_autolock_fixture = std::env::args().any(|arg| arg == "--fixture-passcode-autolock");
+    let history_scrollbar_fixture = std::env::args()
+        .any(|arg| arg == "--fixture-history-scrollbar");
     let reply_preview_fixture = std::env::args().any(|arg| arg == "--fixture-reply-preview");
     let download_progress_fixture = std::env::args()
         .any(|arg| arg == "--fixture-download-progress");
@@ -86,6 +88,7 @@ fn main() -> eframe::Result {
         && !chat_context_actions_fixture
         && !passcode_lock_fixture
         && !passcode_autolock_fixture
+        && !history_scrollbar_fixture
         && !download_progress_fixture
         && !proxy_settings_fixture
         && !notifications_fixture
@@ -149,9 +152,12 @@ fn main() -> eframe::Result {
         || italic_entities_fixture
         || login_fixture
         || attachment_queue_fixture
+        || history_scrollbar_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
-    let title = if attachment_queue_fixture {
+    let title = if history_scrollbar_fixture {
+        "Oxigram · egui · barra de rolagem de demonstração"
+    } else if attachment_queue_fixture {
         "Oxigram · egui · fila de anexos de demonstração"
     } else if connection_status_fixture {
         "Oxigram · egui · status de conexão de demonstração"
@@ -208,7 +214,9 @@ fn main() -> eframe::Result {
     } else {
         "Oxigram · egui + FastFrame · release"
     };
-    let app_id = if attachment_queue_fixture {
+    let app_id = if history_scrollbar_fixture {
+        "app.oxigram.egui.history-scrollbar-preview"
+    } else if attachment_queue_fixture {
         "app.oxigram.egui.attachment-queue-preview"
     } else if connection_status_fixture {
         "app.oxigram.egui.connection-status-preview"
@@ -342,6 +350,7 @@ fn main() -> eframe::Result {
                     login_password_fixture,
                     attachment_queue_fixture,
                     chat_context_actions_fixture,
+                    history_scrollbar_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

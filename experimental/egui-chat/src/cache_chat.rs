@@ -1262,6 +1262,37 @@ fn pinned_fixture_data() -> (DialogRow, Vec<MessageRow>, Pinned) {
     (dialog, messages, pinned)
 }
 
+fn history_scrollbar_fixture_data() -> (DialogRow, Vec<MessageRow>) {
+    const MESSAGE_COUNT: i32 = 60;
+    const EXAMPLES: [&str; 5] = [
+        "Esta mensagem sintética ajuda a conferir a rolagem do histórico.",
+        "A barra aparece sobre as mensagens e acompanha o tema selecionado.",
+        "O conteúdo de demonstração não usa dados de uma conta.",
+        "Passe o cursor sobre a barra para ver a largura completa de 10 pt.",
+        "Ao sair da área do histórico, a barra se oculta quando o egui permite.",
+    ];
+    let (mut dialog, mut history, _) = pinned_fixture_data();
+    let peer = dialog.id;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+
+    for row in &mut history {
+        row.date = now - i64::from(MESSAGE_COUNT - row.id) * 300;
+    }
+    for id in (history.len() as i32 + 1)..=MESSAGE_COUNT {
+        let text = EXAMPLES[id as usize % EXAMPLES.len()];
+        let date = now - i64::from(MESSAGE_COUNT - id) * 300;
+        history.push(fixture_message(peer, id, text, date));
+    }
+
+    dialog.last_id = MESSAGE_COUNT;
+    dialog.last_text = history.last().map_or_else(String::new, |row| row.text.clone());
+    dialog.last_date = now;
+    (dialog, history)
+}
+
 fn italic_entities_fixture_data() -> (DialogRow, Vec<MessageRow>, Pinned) {
     let (mut dialog, mut history, pinned) = pinned_fixture_data();
     history.retain(|row| row.id >= 16);
@@ -4967,6 +4998,7 @@ impl CacheChat {
         login_password_fixture: bool,
         attachment_queue_fixture: bool,
         chat_context_actions_fixture: bool,
+        history_scrollbar_fixture: bool,
     ) -> Self {
         let mut shortcut_bindings = if shortcut_editor_fixture {
             BTreeMap::new()
@@ -5041,7 +5073,8 @@ impl CacheChat {
             || unread_divider_fixture
             || italic_entities_fixture
             || login_fixture
-            || attachment_queue_fixture;
+            || attachment_queue_fixture
+            || history_scrollbar_fixture;
         let sticker_fixture_without_isolated_home = sticker_history_fixture
             && std::env::var_os("OXIGRAM_HOME").is_none();
         let local_cache_root = if viewer_filmstrip_fixture {
@@ -5065,6 +5098,7 @@ impl CacheChat {
             || italic_entities_fixture
             || login_fixture
             || attachment_queue_fixture
+            || history_scrollbar_fixture
         {
             None
         } else {
@@ -5589,6 +5623,16 @@ impl CacheChat {
             app.dialogs = vec![dialog];
             app.history = history;
             app.pinned = pinned;
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            app.filter();
+            app.more = false;
+        } else if history_scrollbar_fixture {
+            let (dialog, history) = history_scrollbar_fixture_data();
+            app.peer = Some(dialog.id);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.pinned = Pinned::default();
             app.history_established = true;
             app.history_latest_id = app.history.last().map(|row| row.id);
             app.filter();
@@ -12992,6 +13036,23 @@ impl CacheChat {
         self.prepend = 0;
         let mut jump_to_reply = None;
         let mut first_visible_date = None;
+        let previous_style = ui.style().clone();
+        let style = ui.style_mut();
+        style.spacing.scroll.floating = true;
+        style.spacing.scroll.bar_width = metrics.history_scrollbar_width;
+        style.spacing.scroll.floating_width = metrics.history_scrollbar_idle_width;
+        style.spacing.scroll.floating_allocated_width = 0.0;
+        style.spacing.scroll.bar_inner_margin = 0.0;
+        style.spacing.scroll.bar_outer_margin = 0.0;
+        style.spacing.scroll.foreground_color = true;
+        style.visuals.widgets.noninteractive.fg_stroke.color = colors.history_scrollbar_handle;
+        style.visuals.widgets.inactive.fg_stroke.color = colors.history_scrollbar_handle;
+        style.visuals.widgets.hovered.fg_stroke.color = colors.history_scrollbar_handle;
+        style.visuals.widgets.active.fg_stroke.color = colors.history_scrollbar_handle;
+        style.visuals.extreme_bg_color = colors.history_scrollbar_track;
+        scroll = scroll.scroll_bar_visibility(
+            egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+        );
         let scroll_output = scroll.show_viewport(ui, |ui, viewport| {
             self.previous_top = viewport.min.y;
             let (rect, _) =
@@ -13411,6 +13472,7 @@ impl CacheChat {
             }
 
         });
+        ui.set_style(previous_style);
         if let Some(label) = first_visible_date {
             let history_rect = scroll_output.inner_rect;
             let painter = ui

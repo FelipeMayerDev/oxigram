@@ -112,11 +112,24 @@ impl Columns {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Preferences {
     pub info_open: bool,
     pub message_text_size: MessageTextSize,
     pub large_emoji: bool,
     pub wallpaper_pattern: bool,
+    pub interface_scale: Option<u32>,
+}
+
+impl Default for Preferences {
+    fn default() -> Self {
+        Self {
+            info_open: false,
+            message_text_size: MessageTextSize::Normal,
+            large_emoji: false,
+            wallpaper_pattern: false,
+            interface_scale: None,
+        }
+    }
 }

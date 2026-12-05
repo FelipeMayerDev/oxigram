@@ -1,7 +1,7 @@
 //! Dialog list, message history, sending and pictures: network calls plus
 //! the cache.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use grammers_client::message::Message;
 use grammers_client::peer::{Dialog, Peer};
@@ -14,7 +14,7 @@ use crate::error::UiError;
 use crate::media;
 use crate::service;
 use crate::store::Db;
-use crate::store::chats::{self as cache, DialogRow, MessageRow, Presence};
+use crate::store::chats::{self as cache, DialogRow, MessageRow, Presence, SpecialMediaDetails};
 use crate::tg::{DialogCursor, Handles, Telegram};
 
 const DIALOG_PAGE: usize = 50;
@@ -217,6 +217,17 @@ pub async fn group_members(tg: &Telegram, peer_id: i64) -> Result<Vec<GroupMembe
 
 /// Turns notifications for a chat off for good, or back on.
 pub async fn set_muted(tg: &Telegram, peer_id: i64, muted: bool) -> Result<(), UiError> {
+    set_mute_until(tg, peer_id, if muted { i32::MAX } else { 0 }).await
+}
+
+/// Mutes a chat until the supplied Telegram timestamp, or unmutes it at zero.
+/// The cache stores only whether notifications are currently muted, not the
+/// selected duration.
+pub async fn set_mute_until(
+    tg: &Telegram,
+    peer_id: i64,
+    mute_until: i32,
+) -> Result<(), UiError> {
     let handles = tg.handles().await?;
     let peer = resolve_peer(&handles, peer_id).await?;
     let request = tl::functions::account::UpdateNotifySettings {
@@ -227,8 +238,7 @@ pub async fn set_muted(tg: &Telegram, peer_id: i64, muted: bool) -> Result<(), U
         settings: tl::types::InputPeerNotifySettings {
             show_previews: None,
             silent: None,
-            // Telegram's "forever" is the largest 32-bit time.
-            mute_until: Some(if muted { i32::MAX } else { 0 }),
+            mute_until: Some(mute_until),
             sound: None,
             stories_muted: None,
             stories_hide_sender: None,
@@ -237,6 +247,7 @@ pub async fn set_muted(tg: &Telegram, peer_id: i64, muted: bool) -> Result<(), U
         .into(),
     };
     handles.client.invoke(&request).await?;
+    let muted = i64::from(mute_until) > unix_timestamp();
     with_db(&handles.db, |conn| cache::set_muted(conn, peer_id, muted))?;
     Ok(())
 }
@@ -433,11 +444,8 @@ pub async fn message_file(
         [const { tokio::sync::Mutex::const_new(()) }; 64];
     let key = (peer_id.rotate_left(17) ^ i64::from(message_id)) as usize;
     let _lock = FILE_LOCKS[key % FILE_LOCKS.len()].lock().await;
-    for ext in ["mp4", "webm", "ogg", "mp3", "m4a", "jpg", "png", "webp", "gif"] {
-        let path = dir.join(format!("{peer_id}_{message_id}.{ext}"));
-        if path.is_file() {
-            return Ok(path_string(path));
-        }
+    if let Some(path) = cached_message_file(&tg.cache_dir, peer_id, message_id) {
+        return Ok(path_string(path));
     }
 
     let handles = tg.handles().await?;
@@ -463,6 +471,21 @@ pub async fn message_file(
     guard.0 = None;
     trim_cache(&dir, FILE_CACHE_LIMIT, &path);
     Ok(path_string(path))
+}
+
+/// Finds a complete message file already present in the local cache without
+/// contacting Telegram. `cache_dir` is the root passed to [`Telegram::new`].
+pub fn cached_message_file(cache_dir: &Path, peer_id: i64, message_id: i32) -> Option<PathBuf> {
+    [
+        "mp4", "webm", "ogg", "mp3", "m4a", "wav", "jpg", "png", "webp", "gif",
+    ]
+        .into_iter()
+        .map(|ext| {
+            cache_dir
+                .join("files")
+                .join(format!("{peer_id}_{message_id}.{ext}"))
+        })
+        .find(|path| path.is_file())
 }
 
 /// The discussion group of a channel post: the chat and the message in it
@@ -736,11 +759,16 @@ const MEDIA_FILTERS: [(&str, tl::enums::MessagesFilter); 7] = [
 
 fn is_muted(settings: &tl::enums::PeerNotifySettings) -> bool {
     let tl::enums::PeerNotifySettings::Settings(settings) = settings;
-    let now = std::time::SystemTime::now()
+    settings
+        .mute_until
+        .is_some_and(|until| i64::from(until) > unix_timestamp())
+}
+
+fn unix_timestamp() -> i64 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
-        .unwrap_or_default();
-    settings.mute_until.is_some_and(|until| i64::from(until) > now)
+        .unwrap_or_default()
 }
 
 fn invite_link(invite: Option<tl::enums::ExportedChatInvite>) -> Option<String> {
@@ -1290,6 +1318,7 @@ pub fn message_row(message: &Message, peer_id: i64) -> MessageRow {
         date: message.date().as_second(),
         text: service::text(message).unwrap_or_else(|| message.text().to_owned()),
         kind: info.kind.to_owned(),
+        special_media: special_media_details(message),
         outgoing: message.outgoing(),
         // Telegram also stamps an edit date for changes it marks hidden
         // (reactions, for one); official clients do not say "edited" then.
@@ -1328,6 +1357,44 @@ pub fn message_row(message: &Message, peer_id: i64) -> MessageRow {
             },
             _ => 0,
         },
+    }
+}
+
+fn special_media_details(message: &Message) -> Option<SpecialMediaDetails> {
+    use grammers_client::media::Media;
+
+    let optional_text = |value: &str| {
+        let value = value.trim();
+        (!value.is_empty()).then(|| value.to_owned())
+    };
+    match media::media_of(message)? {
+        Media::Contact(contact) => {
+            let name = [contact.first_name(), contact.last_name()]
+                .into_iter()
+                .filter(|part| !part.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            Some(SpecialMediaDetails::Contact {
+                name: optional_text(&name),
+            })
+        }
+        Media::Venue(venue) => Some(SpecialMediaDetails::Venue {
+            title: optional_text(venue.title()),
+            address: optional_text(venue.address()),
+        }),
+        Media::Geo(geo) => Some(SpecialMediaDetails::Location {
+            latitude: geo.latitue(),
+            longitude: geo.longitude(),
+        }),
+        Media::GeoLive(geo) => geo.geo.map(|point| SpecialMediaDetails::Location {
+            latitude: point.latitue(),
+            longitude: point.longitude(),
+        }),
+        Media::Dice(dice) => Some(SpecialMediaDetails::Dice {
+            emoji: dice.emoji().to_owned(),
+            value: (dice.value() > 0).then_some(dice.value()),
+        }),
+        _ => None,
     }
 }
 

@@ -5,7 +5,7 @@ use eframe::egui::{
     self, Align2, Color32, CornerRadius, Galley, Rect, Shape, Stroke, TextureHandle,
     Ui, pos2, vec2,
 };
-use oxigram_core::store::chats::{self, InlineButton, MessageRow};
+use oxigram_core::store::chats::{self, InlineButton, MessageRow, SpecialMediaDetails};
 
 use crate::appearance;
 use crate::dev_style::Theme;
@@ -24,11 +24,11 @@ pub struct Bubble {
     reply_color: Color32,
     body: Option<Arc<Galley>>,
     document_card: Option<DocumentCard>,
+    special_media_card: Option<SpecialMediaCard>,
     pub links: Vec<LinkSpan>,
     pub has_spoiler: bool,
     preview: Vec<Arc<Galley>>,
     voice_message: Option<VoiceMessage>,
-    voice_label: Option<Arc<Galley>>,
     reactions: Vec<(String, String, f32, bool)>, // (emoji, display, pill_width, mine)
     meta: Arc<Galley>,
     pub media: f32,
@@ -70,11 +70,23 @@ pub struct PaintOutput {
     pub body_rect: Option<Rect>,
     pub links: Vec<(Rect, String)>,
     pub media_cells: Vec<(Rect, i32)>,
+    pub audio_play_rect: Option<Rect>,
+    pub audio_seek_rect: Option<Rect>,
+    pub audio_speed_rect: Option<Rect>,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct AudioDisplay {
+    pub available: bool,
+    pub playing: bool,
+    pub position: f64,
+    pub duration: f64,
 }
 
 #[derive(Clone)]
 struct VoiceMessage {
-    duration: Arc<Galley>,
+    duration: i32,
+    title: Option<Arc<Galley>>,
     waveform: Vec<u8>,
 }
 
@@ -159,20 +171,138 @@ impl DocumentCard {
     }
 }
 
+#[derive(Clone)]
+struct SpecialMediaCard {
+    title: Arc<Galley>,
+    detail: Option<Arc<Galley>>,
+    width: f32,
+    icon: Icon,
+    icon_color: Color32,
+}
+
+impl SpecialMediaCard {
+    const HEIGHT: f32 = 52.0;
+
+    fn measure(ui: &Ui, row: &MessageRow, width: f32, theme: Theme) -> Option<Self> {
+        let (title, detail, icon) = match row.kind.as_str() {
+            "contact" => {
+                let name = match &row.special_media {
+                    Some(SpecialMediaDetails::Contact { name }) => {
+                        name.as_deref().filter(|name| !name.trim().is_empty())
+                    }
+                    _ => None,
+                };
+                (
+                    name.unwrap_or("Contato"),
+                    name.map(|_| "Contato compartilhado".to_owned()),
+                    Icon::Contacts,
+                )
+            }
+            "location" => {
+                let (title, detail) = match &row.special_media {
+                    Some(SpecialMediaDetails::Venue { title, address }) => {
+                        let title = title.as_deref().filter(|title| !title.trim().is_empty());
+                        let address = address
+                            .as_deref()
+                            .filter(|address| !address.trim().is_empty());
+                        (title.unwrap_or("Localização"), address.map(str::to_owned))
+                    }
+                    Some(SpecialMediaDetails::Location {
+                        latitude,
+                        longitude,
+                    }) => (
+                        "Localização",
+                        Some(format!("{latitude:.5}, {longitude:.5}")),
+                    ),
+                    _ => ("Localização", None),
+                };
+                (title, detail, Icon::Location)
+            }
+            "dice" => {
+                let detail = match &row.special_media {
+                    Some(SpecialMediaDetails::Dice { emoji, value: Some(value) }) => {
+                        Some(if emoji.trim().is_empty() {
+                            format!("Resultado: {value}")
+                        } else {
+                            format!("{emoji} · Resultado: {value}")
+                        })
+                    }
+                    _ => None,
+                };
+                ("Dado", detail, Icon::Dice)
+            }
+            _ => return None,
+        };
+
+        let available_width = width.min(300.0).max(80.0);
+        let max_text_width = (available_width - 54.0).max(24.0);
+        let title = card_line(
+            ui,
+            title,
+            appearance::themed_font(ui.ctx(), appearance::STYLE_BODY_STRONG),
+            theme.colors.text,
+            max_text_width,
+        );
+        let detail = detail.map(|text| {
+            card_line(
+                ui,
+                &text,
+                appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
+                theme.colors.muted,
+                max_text_width,
+            )
+        });
+        let text_width = title
+            .size()
+            .x
+            .max(detail.as_ref().map_or(0.0, |detail| detail.size().x));
+        Some(Self {
+            title,
+            detail,
+            width: (text_width + 54.0).clamp(180.0, available_width),
+            icon,
+            icon_color: theme.colors.accent,
+        })
+    }
+
+    fn height(&self) -> f32 {
+        if self.detail.is_some() { 60.0 } else { Self::HEIGHT }
+    }
+}
+
+fn card_line(ui: &Ui, text: &str, font: egui::FontId, color: Color32, max_width: f32) -> Arc<Galley> {
+    let painter = ui.painter();
+    let full = painter.layout_no_wrap(text.to_owned(), font.clone(), color);
+    if full.size().x <= max_width {
+        return full;
+    }
+
+    let chars = text.chars().collect::<Vec<_>>();
+    let mut shortened = painter.layout_no_wrap("…".to_owned(), font.clone(), color);
+    for length in (0..chars.len()).rev() {
+        let mut candidate = chars[..length].iter().collect::<String>();
+        candidate.push('…');
+        let galley = painter.layout_no_wrap(candidate, font.clone(), color);
+        if galley.size().x <= max_width {
+            shortened = galley;
+            break;
+        }
+    }
+    shortened
+}
+
 impl VoiceMessage {
     fn height(&self) -> f32 {
-        if self.waveform.is_empty() {
-            36.0
-        } else {
-            44.0
-        }
+        56.0
     }
 
     fn width(&self) -> f32 {
-        if self.waveform.is_empty() {
-            42.0 + self.duration.size().x
-        } else {
+        if self.title.is_some() {
+            282.0
+        } else if self.waveform.is_empty() {
             192.0
+        } else {
+            228.0
         }
     }
 }
@@ -217,7 +347,8 @@ fn paint_voice_message(
     width: f32,
     voice: &VoiceMessage,
     accent: Color32,
-) {
+    audio: AudioDisplay,
+) -> (Option<Rect>, Option<Rect>, Option<Rect>) {
     const BUTTON_SIZE: f32 = 34.0;
     const BUTTON_GAP: f32 = 8.0;
     const BAR_WIDTH: f32 = 2.0;
@@ -225,54 +356,132 @@ fn paint_voice_message(
 
     let height = voice.height();
     let button_center = pos2(origin.x + BUTTON_SIZE * 0.5, origin.y + height * 0.5);
-    painter.circle_filled(button_center, BUTTON_SIZE * 0.5, accent);
-    painter.add(Shape::convex_polygon(
-        vec![
-            pos2(button_center.x - 3.0, button_center.y - 7.0),
-            pos2(button_center.x - 3.0, button_center.y + 7.0),
-            pos2(button_center.x + 8.0, button_center.y),
-        ],
-        Color32::WHITE,
-        Stroke::NONE,
-    ));
+    let play_rect = audio.available.then(|| {
+        let rect = Rect::from_center_size(button_center, vec2(BUTTON_SIZE, BUTTON_SIZE));
+        painter.circle_filled(button_center, BUTTON_SIZE * 0.5, accent);
+        if audio.playing {
+            for x in [-4.0, 3.0] {
+                painter.rect_filled(
+                    Rect::from_center_size(button_center + vec2(x, 0.0), vec2(3.0, 13.0)),
+                    1,
+                    Color32::WHITE,
+                );
+            }
+        } else {
+            painter.add(Shape::convex_polygon(
+                vec![
+                    pos2(button_center.x - 3.0, button_center.y - 7.0),
+                    pos2(button_center.x - 3.0, button_center.y + 7.0),
+                    pos2(button_center.x + 8.0, button_center.y),
+                ],
+                Color32::WHITE,
+                Stroke::NONE,
+            ));
+        }
+        rect
+    });
 
     let waveform_x = origin.x + BUTTON_SIZE + BUTTON_GAP;
-    if voice.waveform.is_empty() {
-        painter.galley(
-            pos2(
-                waveform_x,
-                origin.y + (height - voice.duration.size().y) * 0.5,
-            ),
-            voice.duration.clone(),
+    let waveform_width = (width - BUTTON_SIZE - BUTTON_GAP).max(0.0);
+    let duration = if audio.duration > 0.0 {
+        audio.duration
+    } else {
+        f64::from(voice.duration)
+    };
+    let position = audio.position.clamp(0.0, duration.max(0.0));
+    let fraction = if duration > 0.0 {
+        (position / duration).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+
+    if let Some(title) = &voice.title {
+        let title_rect = Rect::from_min_size(
+            pos2(waveform_x, origin.y + 1.0),
+            vec2(waveform_width, title.size().y),
+        );
+        painter.with_clip_rect(title_rect).galley(title_rect.min, title.clone(), accent);
+        let bar = Rect::from_min_size(pos2(waveform_x, origin.y + 23.0), vec2(waveform_width, 4.0));
+        painter.rect_filled(bar, 2, accent.gamma_multiply(0.22));
+        painter.rect_filled(
+            Rect::from_min_size(bar.min, vec2(bar.width() * fraction, bar.height())),
+            2,
             accent,
         );
-        return;
+        let seek_rect = audio.available.then(|| {
+            Rect::from_min_max(
+                pos2(bar.left(), bar.top() - 7.0),
+                pos2(bar.right(), bar.bottom() + 7.0),
+            )
+        });
+        painter.text(
+            pos2(waveform_x, origin.y + 39.0),
+            Align2::LEFT_CENTER,
+            format!("{} / {}", playback_time(position), playback_time(duration)),
+            appearance::themed_font(painter.ctx(), appearance::STYLE_CAPTION),
+            accent,
+        );
+        let speed_rect = audio.available.then(|| {
+            Rect::from_min_size(pos2(origin.x + width - 46.0, origin.y + 32.0), vec2(46.0, 20.0))
+        });
+        return (play_rect, seek_rect, speed_rect);
     }
 
-    let waveform_width = (width - BUTTON_SIZE - BUTTON_GAP).max(0.0);
-    let max_count = ((waveform_width + BAR_GAP) / (BAR_WIDTH + BAR_GAP))
-        .floor()
-        .max(0.0) as usize;
-    let bars = fit_waveform(&voice.waveform, max_count);
-    let center_y = origin.y + 16.0;
-    let bars_color = accent.gamma_multiply(0.72);
-    let peak = f32::from(bars.iter().copied().max().unwrap_or(8).max(8));
-    let pitch = waveform_width / bars.len().max(1) as f32;
-    let bar_width = BAR_WIDTH.min((pitch - BAR_GAP).max(1.0));
-    for (index, value) in bars.iter().enumerate() {
-        let bar_height = 4.0 + (f32::from(*value) / peak) * 20.0;
-        let left = waveform_x + index as f32 * pitch + (pitch - bar_width) * 0.5;
-        let rect = Rect::from_center_size(
-            pos2(left + bar_width * 0.5, center_y),
-            vec2(bar_width, bar_height),
+    let seek_rect = audio.available.then(|| {
+        Rect::from_min_max(
+            pos2(waveform_x, origin.y + 1.0),
+            pos2(waveform_x + waveform_width, origin.y + 31.0),
+        )
+    });
+    if voice.waveform.is_empty() {
+        let bar = Rect::from_min_size(pos2(waveform_x, origin.y + 14.0), vec2(waveform_width, 4.0));
+        painter.rect_filled(bar, 2, accent.gamma_multiply(0.22));
+        painter.rect_filled(
+            Rect::from_min_size(bar.min, vec2(bar.width() * fraction, bar.height())),
+            2,
+            accent,
         );
-        painter.rect_filled(rect, 1, bars_color);
+    } else {
+        let max_count = ((waveform_width + BAR_GAP) / (BAR_WIDTH + BAR_GAP))
+            .floor()
+            .max(0.0) as usize;
+        let bars = fit_waveform(&voice.waveform, max_count);
+        let center_y = origin.y + 16.0;
+        let pitch = waveform_width / bars.len().max(1) as f32;
+        let bar_width = BAR_WIDTH.min((pitch - BAR_GAP).max(1.0));
+        for (index, value) in bars.iter().enumerate() {
+            let bar_height = 4.0 + (f32::from(*value) / 31.0) * 20.0;
+            let left = waveform_x + index as f32 * pitch + (pitch - bar_width) * 0.5;
+            let rect = Rect::from_center_size(
+                pos2(left + bar_width * 0.5, center_y),
+                vec2(bar_width, bar_height),
+            );
+            let progress_color = if (index as f32 + 0.5) / bars.len().max(1) as f32 <= fraction {
+                accent
+            } else {
+                accent.gamma_multiply(0.5)
+            };
+            painter.rect_filled(rect, 1, progress_color);
+        }
     }
     painter.galley(
-        pos2(waveform_x, origin.y + 29.0),
-        voice.duration.clone(),
+        pos2(waveform_x, origin.y + 36.0),
+        painter.layout_no_wrap(
+            format!("{} / {}", playback_time(position), playback_time(duration)),
+            appearance::themed_font(painter.ctx(), appearance::STYLE_CAPTION),
+            accent,
+        ),
         accent,
     );
+    let speed_rect = audio.available.then(|| {
+        Rect::from_min_size(pos2(origin.x + width - 46.0, origin.y + 32.0), vec2(46.0, 20.0))
+    });
+    (play_rect, seek_rect, speed_rect)
+}
+
+fn playback_time(seconds: f64) -> String {
+    let seconds = seconds.max(0.0).floor() as u64;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
 pub fn local_date(unix: i64) -> Option<NaiveDate> {
@@ -449,6 +658,7 @@ impl Bubble {
 
         let has_media = (row.image_w > 0 && row.image_h > 0)
             || (row.playable && matches!(row.kind.as_str(), "gif" | "video"));
+        let special_media_card = SpecialMediaCard::measure(ui, row, inner, theme);
 
         let mut links = Vec::new();
         let mut has_spoiler = false;
@@ -472,7 +682,11 @@ impl Bubble {
             links = found_links;
             has_spoiler = spoiler;
             Some(ui.painter().layout_job(job))
-        } else if row.kind != "document" && !has_media && !(row.kind == "voice" && row.duration > 0) {
+        } else if row.kind != "document"
+            && !has_media
+            && !(row.kind == "voice" && row.duration > 0)
+            && special_media_card.is_none()
+        {
             attachment_label(row).map(|label| {
                 layout_plain(
                     &label,
@@ -518,24 +732,29 @@ impl Bubble {
             .collect::<Vec<_>>();
 
         let voice = matches!(row.kind.as_str(), "audio" | "voice");
-        let voice_message = (row.kind == "voice" && row.duration > 0).then(|| VoiceMessage {
-            duration: layout_plain(
-                &format!("{}:{:02}", row.duration / 60, row.duration % 60),
-                appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
-                if row.outgoing { colors.link_out } else { colors.accent },
-                inner,
-            ),
-            waveform: unpack_waveform(&row.waveform),
-        });
-        let voice_label =
-            (row.kind == "audio" && row.duration > 0 && !row.text.is_empty()).then(|| {
+        let voice_message = (voice && (row.duration > 0 || row.playable)).then(|| VoiceMessage {
+            duration: row.duration,
+            title: (row.kind == "audio").then(|| {
+                let title = if !row.track.is_empty() {
+                    row.track.as_str()
+                } else if !row.file_name.is_empty() {
+                    row.file_name.as_str()
+                } else {
+                    "Áudio"
+                };
                 layout_plain(
-                    &format!("▶ {}:{:02}", row.duration / 60, row.duration % 60),
+                    title,
                     appearance::themed_font(ui.ctx(), appearance::STYLE_BODY_STRONG),
                     if row.outgoing { colors.link_out } else { colors.accent },
                     inner,
                 )
-            });
+            }),
+            waveform: if row.kind == "voice" {
+                unpack_waveform(&row.waveform)
+            } else {
+                Vec::new()
+            },
+        });
 
         let mut reactions = Vec::new();
         for reaction in &row.reactions {
@@ -592,8 +811,9 @@ impl Bubble {
         // Inline time if single-line body (or last line of multi-line body) has room on the right.
         let (inline_time, inline_width) = if !has_media
             && document_card.is_none()
+            && special_media_card.is_none()
             && preview.is_empty()
-            && voice_label.is_none()
+            && voice_message.is_none()
             && reactions.is_empty()
             && let Some(body) = &body
             && let Some(last_row) = body.rows.last()
@@ -629,8 +849,8 @@ impl Bubble {
             reply_w,
             body.as_ref().map_or(0.0, |b| b.size().x),
             document_card.as_ref().map_or(0.0, |card| card.width),
+            special_media_card.as_ref().map_or(0.0, |card| card.width),
             voice_message.as_ref().map_or(0.0, VoiceMessage::width),
-            voice_label.as_ref().map_or(0.0, |v| v.size().x),
             reactions_line_w,
         ]
         .into_iter()
@@ -709,14 +929,14 @@ impl Bubble {
             if document_card.is_some() {
                 h += DocumentCard::HEIGHT + if body.is_some() { 6.0 } else { 4.0 };
             }
+            if let Some(card) = &special_media_card {
+                h += card.height() + if body.is_some() { 6.0 } else { 4.0 };
+            }
             if let Some(b) = &body {
                 h += b.size().y + 2.0;
             }
             if let Some(voice) = &voice_message {
                 h += voice.height() + 4.0;
-            }
-            if let Some(v) = &voice_label {
-                h += v.size().y + 4.0;
             }
             if !preview.is_empty() {
                 h += preview.iter().map(|g| g.size().y + 2.0).sum::<f32>() + 12.0;
@@ -756,11 +976,11 @@ impl Bubble {
             reply_color,
             body,
             document_card,
+            special_media_card,
             links,
             has_spoiler,
             preview,
             voice_message,
-            voice_label,
             reactions,
             meta,
             media,
@@ -904,8 +1124,8 @@ impl Bubble {
         if let Some(body) = &bubble.body {
             height += body.size().y + 2.0;
         }
-        if let Some(voice) = &bubble.voice_label {
-            height += voice.size().y + 4.0;
+        if let Some(voice) = &bubble.voice_message {
+            height += voice.height() + 4.0;
         }
         if !bubble.reactions.is_empty() {
             let available = (bubble.width - bubble.pad_x * 2.0).max(60.0);
@@ -966,6 +1186,7 @@ impl Bubble {
         read_outbox: i32,
         highlight_alpha: f32,
         theme: Theme,
+        audio: AudioDisplay,
         album_media: Option<(&[MessageRow], &[Option<TextureHandle>])>,
     ) -> PaintOutput {
         let p = ui.painter();
@@ -1049,6 +1270,9 @@ impl Bubble {
         let mut reaction_rects = Vec::new();
         let mut button_rects = Vec::new();
         let mut media_cells = Vec::new();
+        let mut audio_play_rect = None;
+        let mut audio_seek_rect = None;
+        let mut audio_speed_rect = None;
 
         if self.standalone_media {
             p.rect_filled(rect, corners, colors.bubble_in);
@@ -1193,6 +1417,38 @@ impl Bubble {
                 y += DocumentCard::HEIGHT + if self.body.is_some() { 6.0 } else { 4.0 };
             }
 
+            if let Some(card) = &self.special_media_card {
+                let card_height = card.height();
+                let card_rect = Rect::from_min_size(
+                    pos2(inner_x, y),
+                    vec2(inner_w.min(card.width), card_height),
+                );
+                let card_fill = if row.outgoing {
+                    colors.reply_out_bg
+                } else {
+                    colors.reply_in_bg
+                };
+                p.rect_filled(card_rect, 8, card_fill);
+                let tile = Rect::from_center_size(
+                    pos2(card_rect.left() + 25.0, card_rect.center().y),
+                    vec2(40.0, 40.0),
+                );
+                p.rect_filled(tile, 8, card.icon_color.gamma_multiply(0.16));
+                icons::draw(p, tile.center(), card.icon, 24.0, card.icon_color);
+                let text_x = tile.right() + 9.0;
+                if let Some(detail) = &card.detail {
+                    p.galley(pos2(text_x, card_rect.top() + 10.0), card.title.clone(), colors.text);
+                    p.galley(pos2(text_x, card_rect.top() + 32.0), detail.clone(), colors.muted);
+                } else {
+                    p.galley(
+                        pos2(text_x, card_rect.center().y - card.title.size().y * 0.5),
+                        card.title.clone(),
+                        colors.text,
+                    );
+                }
+                y += card_height + if self.body.is_some() { 6.0 } else { 4.0 };
+            }
+
             if let Some(body) = &self.body {
                 let b_rect = Rect::from_min_size(pos2(inner_x, y), body.size());
                 p.galley(pos2(inner_x, y), body.clone(), colors.text);
@@ -1202,19 +1458,18 @@ impl Bubble {
 
             if let Some(voice) = &self.voice_message {
                 let accent = if row.outgoing { colors.link_out } else { colors.accent };
-                paint_voice_message(
+                let (play_rect, seek_rect, speed_rect) = paint_voice_message(
                     p,
                     pos2(inner_x, y),
                     voice.width().min(inner_w),
                     voice,
                     accent,
+                    audio,
                 );
+                audio_play_rect = play_rect;
+                audio_seek_rect = seek_rect;
+                audio_speed_rect = speed_rect;
                 y += voice.height() + 4.0;
-            }
-
-            if let Some(voice) = &self.voice_label {
-                p.galley(pos2(inner_x, y), voice.clone(), colors.accent);
-                y += voice.size().y + 4.0;
             }
 
             if is_preview {
@@ -1376,6 +1631,9 @@ impl Bubble {
             body_rect,
             links,
             media_cells,
+            audio_play_rect,
+            audio_seek_rect,
+            audio_speed_rect,
         }
     }
 }
@@ -1390,7 +1648,7 @@ pub fn paint_date_pill(
     let galley = p.layout_no_wrap(
         label.to_owned(),
         appearance::themed_font(p.ctx(), appearance::STYLE_CAPTION),
-        Color32::WHITE,
+        theme.colors.text,
     );
     let w = (galley.size().x + 22.0).max(60.0);
     let rect = Rect::from_center_size(pos2(center_x, center_y), vec2(w, 23.0));
@@ -1398,7 +1656,7 @@ pub fn paint_date_pill(
     p.galley(
         rect.center() - galley.size() * 0.5,
         galley,
-        Color32::WHITE,
+        theme.colors.text,
     );
 }
 

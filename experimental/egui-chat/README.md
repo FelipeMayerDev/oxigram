@@ -34,18 +34,38 @@ Para conferir a barra de mensagens fixadas sem abrir um perfil ou usar dados do 
 cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-pinned
 ```
 
+Para conferir o menu de silenciamento de uma conversa sem abrir um perfil ou usar dados do Telegram, use diretórios locais temporários. O menu da conversa sintética abre automaticamente; passe o cursor sobre **Silenciar por** para mostrar as durações. As opções ficam desativadas porque esta fixture não se conecta ao Telegram.
+
+```sh
+sandbox=$(mktemp -d)
+mkdir -p "$sandbox/home" "$sandbox/data"
+OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-mute-durations
+```
+
 Para conferir o cartão de documento com um arquivo sintético incluído no projeto, sem abrir um perfil nem usar uma conta:
 
 ```sh
 cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-document
 ```
 
-Acrescente `--fixture-settings` para abrir esta mesma conversa sintética diretamente na página Chat Settings.
+Para abrir as configurações com esta conversa sintética, sem ler um perfil local ou usar dados do Telegram:
+
+```sh
+cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-settings
+```
+
+A página Chat Settings contém controles separados para a escala da interface e o tamanho do texto das mensagens. A escala da interface oferece as opções do Telegram Desktop, de 75% a 300%.
 
 Para conferir o botão flutuante de mensagens novas sem abrir um perfil ou usar dados do Telegram, rode uma conversa sintética. Ela começa com mensagens anteriores e recebe três mensagens fictícias em sequência; a conversa também tem um total de não lidas anterior para confirmar que ele não entra na contagem nova:
 
 ```sh
 cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-new-messages
+```
+
+Para conferir a data flutuante do histórico com mensagens sintéticas distribuídas por três dias, sem abrir um perfil local ou usar dados do Telegram:
+
+```sh
+cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-history-date-pill
 ```
 
 A lista de contatos também tem uma prévia sintética determinística, sem abrir um perfil local ou usar dados do Telegram:
@@ -73,6 +93,14 @@ Para conferir as abas de mídia compartilhada com dados sintéticos (incluindo u
 ```sh
 cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-info-media
 ```
+
+Para conferir os cartões de contato, localização e dado sem abrir um perfil local ou usar uma conta, rode a fixture cache-only. Os exemplos deixam os detalhes específicos vazios de propósito, para mostrar os rótulos e legendas disponíveis sem inventar nomes, endereços ou resultados:
+
+```sh
+cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-special-media
+```
+
+Quando uma mensagem recém-carregada inclui nome do contato, dados do local ou resultado do dado, a prévia os mostra. O cache SQLite compartilhado ainda não guarda esses detalhes; mensagens abertas só do disco exibem o cartão do tipo e a legenda até que o histórico atualizado chegue.
 
 Quando uma conversa aceita mensagens, o modo de cache mostra o composer como prévia local: o campo e o seletor de anexo funcionam, mas o envio fica desativado. No modo conectado, o clipe oferece seleção de foto/vídeo ou arquivo e mostra o anexo escolhido antes do envio.
 

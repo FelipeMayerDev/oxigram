@@ -948,6 +948,7 @@ mod tests {
             date: 0,
             text: String::new(),
             kind: "voice".into(),
+            special_media: None,
             outgoing: false,
             edited: false,
             image_w: 0,

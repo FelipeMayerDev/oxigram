@@ -885,6 +885,7 @@ enum Update {
     },
     PickerMedia(PickerTab, Result<Vec<Arc<actions::ComposerMedia>>, String>),
     PickerThumbnail(i64, Option<ColorImage>),
+    CachedDialogs(Vec<DialogRow>),
     Connected(Result<(), String>),
     Search {
         sequence: u64,
@@ -2567,7 +2568,7 @@ fn online_worker(
                 let result = runtime.block_on(async {
                     let cached = online::cached_dialogs(&telegram).await.unwrap_or_default();
                     if !cached.is_empty() {
-                        sink.publish(Update::Dialogs(Ok(cached.clone())));
+                        sink.publish(Update::CachedDialogs(cached.clone()));
                     }
                     let page = online::load_dialogs(&telegram, true).await?;
                     let mut rows = page.dialogs;
@@ -4402,6 +4403,7 @@ pub struct CacheChat {
     shortcuts_open: bool,
     chat_menu_open: bool,
     connected: bool,
+    connection_activity: Option<ConnectionActivity>,
     drafts: HashMap<i64, ComposerDraft>,
     draft_stashes: HashMap<i64, MessageStash>,
     composing: Option<(i32, bool)>,
@@ -4499,6 +4501,12 @@ struct DownloadProgress {
     received: u64,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConnectionActivity {
+    Connecting,
+    Updating,
+}
+
 fn download_size(bytes: u64) -> String {
     const KIB: u64 = 1024;
     const MIB: u64 = KIB * 1024;
@@ -4587,6 +4595,7 @@ impl CacheChat {
         shortcut_editor_fixture: bool,
         passcode_autolock_fixture: bool,
         unread_divider_fixture: bool,
+        connection_status_fixture: bool,
     ) -> Self {
         let mut shortcut_bindings = if shortcut_editor_fixture {
             BTreeMap::new()
@@ -4644,7 +4653,8 @@ impl CacheChat {
             || reply_preview_fixture
             || viewer_filmstrip_fixture
             || shortcut_editor_fixture
-            || passcode_autolock_fixture;
+            || passcode_autolock_fixture
+            || connection_status_fixture;
         let synthetic_fixture = synthetic_fixture || unread_divider_fixture;
         let sticker_fixture_without_isolated_home = sticker_history_fixture
             && std::env::var_os("OXIGRAM_HOME").is_none();
@@ -4661,6 +4671,7 @@ impl CacheChat {
             || info_notifications_fixture
             || typing_preview_fixture
             || reply_preview_fixture
+            || connection_status_fixture
             || shortcut_editor_fixture
             || passcode_autolock_fixture
             || unread_divider_fixture
@@ -4872,6 +4883,13 @@ impl CacheChat {
             shortcuts_open: false,
             chat_menu_open: false,
             connected: false,
+            connection_activity: if connection_status_fixture {
+                Some(ConnectionActivity::Updating)
+            } else if live && !synthetic_fixture {
+                Some(ConnectionActivity::Connecting)
+            } else {
+                None
+            },
             drafts: HashMap::new(),
             draft_stashes: HashMap::new(),
             composing: None,
@@ -5107,6 +5125,11 @@ impl CacheChat {
             app.more = false;
         } else if synthetic_fixture && !passcode_lock_fixture && !notifications_fixture {
             let (mut dialog, mut history, pinned) = pinned_fixture_data();
+            let pinned = if connection_status_fixture {
+                Pinned::default()
+            } else {
+                pinned
+            };
             if mute_durations_fixture {
                 const FIXTURE_NOW: i64 = 1_796_400_000;
                 dialog.last_date = FIXTURE_NOW;
@@ -5810,7 +5833,7 @@ impl CacheChat {
         self.contacts_error = None;
         self.contacts_request_sent = false;
         self.error = None;
-        if self.request.send(Request::Dialogs).is_err() {
+        if !self.request_dialogs() {
             self.contacts_loading = false;
             self.contacts_error = Some("Não foi possível iniciar a conexão.".into());
         }
@@ -5849,11 +5872,25 @@ impl CacheChat {
     }
 
     fn refresh(&mut self) {
-        if self.request.send(Request::Dialogs).is_ok()
-            && let Some(peer) = self.peer
-        {
+        if self.request_dialogs() && let Some(peer) = self.peer {
             self.open(peer);
         }
+    }
+
+    fn request_dialogs(&mut self) -> bool {
+        let sent = self.request.send(Request::Dialogs).is_ok();
+        if self.live {
+            self.connection_activity = if sent {
+                Some(if self.connected {
+                    ConnectionActivity::Updating
+                } else {
+                    ConnectionActivity::Connecting
+                })
+            } else {
+                None
+            };
+        }
+        sent
     }
 
     fn clear_passcode_input(&mut self, ctx: &egui::Context) {
@@ -5935,6 +5972,7 @@ impl CacheChat {
         self.shortcuts_open = false;
         self.chat_menu_open = false;
         self.connected = false;
+        self.connection_activity = None;
         self.drafts.clear();
         self.draft_stashes.clear();
         self.composing = None;
@@ -6067,7 +6105,7 @@ impl CacheChat {
         if self.request.send(Request::Lock).is_err() {
             self.locked = false;
             self.passcode_error = Some("Não foi possível bloquear este perfil.".into());
-            let _ = self.request.send(Request::Dialogs);
+            let _ = self.request_dialogs();
         }
     }
 
@@ -6096,7 +6134,7 @@ impl CacheChat {
                     self.locked = false;
                     self.last_user_activity = Instant::now();
                     self.clear_passcode_input(ctx);
-                    let _ = self.request.send(Request::Dialogs);
+                    let _ = self.request_dialogs();
                 }
                 Update::Unlock(Err(error)) => {
                     self.passcode_busy = false;
@@ -6133,19 +6171,28 @@ impl CacheChat {
                     self.passcode_busy = false;
                     self.error = Some(format!("Não foi possível bloquear o perfil. {error}"));
                     self.passcode_error = None;
-                    let _ = self.request.send(Request::Dialogs);
+                    let _ = self.request_dialogs();
                 }
                 Update::LockUnavailable(error) => {
+                    self.connection_activity = None;
                     self.locked = true;
                     self.unlock_available = false;
                     self.passcode_error = Some(error);
                     self.clear_locked_view(ctx);
                 }
-                Update::Dialogs(Ok(dialogs)) => {
+                Update::CachedDialogs(dialogs) => {
                     self.dialogs = dialogs;
                     self.filter();
                 }
-                Update::Dialogs(Err(err)) => self.error = Some(err),
+                Update::Dialogs(Ok(dialogs)) => {
+                    self.connection_activity = None;
+                    self.dialogs = dialogs;
+                    self.filter();
+                }
+                Update::Dialogs(Err(err)) => {
+                    self.connection_activity = None;
+                    self.error = Some(err);
+                }
                 Update::CacheSize(size) => {
                     self.media_cache_size = Some(size);
                     self.media_cache_loading = false;
@@ -6218,6 +6265,7 @@ impl CacheChat {
                     rows,
                 } if revision == self.revision => {
                     self.pending = false;
+                    self.connection_activity = None;
                     match rows {
                         Ok(mut rows) => {
                             let establish_history = !self.history_established;
@@ -6319,6 +6367,11 @@ impl CacheChat {
                 }
                 Update::Connected(result) => {
                     self.connected = result.is_ok();
+                    self.connection_activity = if self.connected {
+                        Some(ConnectionActivity::Updating)
+                    } else {
+                        None
+                    };
                     self.error = result.err();
                     if !self.connected && self.voice.as_ref().is_some_and(|voice| {
                         matches!(&voice.state, VoiceState::Recording(_))
@@ -6539,6 +6592,7 @@ impl CacheChat {
                     }
                 }
                 Update::Locked => {
+                    self.connection_activity = None;
                     self.locked = true;
                     self.passcode_busy = false;
                     self.passcode_error = (!self.unlock_available).then(|| {
@@ -11687,14 +11741,39 @@ impl CacheChat {
             appearance::themed_font(ui.ctx(), appearance::STYLE_TITLE),
             colors.text,
         );
-        list_line(
-            ui,
-            header.left_top() + vec2(title_left, 28.0),
-            title_width,
-            &status,
-            appearance::themed_font(ui.ctx(), appearance::STYLE_SMALL),
-            colors.muted,
-        );
+        if let Some(activity) = self.connection_activity {
+            let label = match activity {
+                ConnectionActivity::Connecting => "Connecting…",
+                ConnectionActivity::Updating => "Updating…",
+            };
+            let status_rect = Rect::from_min_max(
+                header.left_top() + vec2(title_left, 26.0),
+                header.left_top() + vec2(title_left + title_width, metrics.top_bar_height - 2.0),
+            );
+            ui.scope_builder(egui::UiBuilder::new().max_rect(status_rect), |ui| {
+                ui.horizontal_centered(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    ui.add(egui::Spinner::new().size(12.0).color(colors.accent));
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(label)
+                                .small()
+                                .color(colors.accent),
+                        )
+                        .truncate(),
+                    );
+                });
+            });
+        } else {
+            list_line(
+                ui,
+                header.left_top() + vec2(title_left, 28.0),
+                title_width,
+                &status,
+                appearance::themed_font(ui.ctx(), appearance::STYLE_SMALL),
+                colors.muted,
+            );
+        }
         let menu = icon_button(
             ui,
             Rect::from_center_size(header.right_center() - vec2(24.0, 0.0), vec2(36.0, 36.0)),

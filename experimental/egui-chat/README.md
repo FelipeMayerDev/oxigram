@@ -198,6 +198,16 @@ cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture
 
 Essa fixture usa somente arquivos locais de demonstração e não abre um perfil nem acessa a rede.
 
+Para pré-visualizar o indicador compacto de conexão no cabeçalho sem abrir um perfil ou conectar à rede, use a fixture cache-only com diretórios novos:
+
+```sh
+sandbox=$(mktemp -d)
+mkdir -p "$sandbox/home" "$sandbox/data"
+OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-connection-status
+```
+
+A fixture exibe **Updating…** na conversa sintética. No uso normal, o indicador acompanha as tentativas de conexão e atualização; ele fica oculto em cache-only enquanto nenhuma conexão é solicitada.
+
 ## Sessão do Telegram
 
 ```sh

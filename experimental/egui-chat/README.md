@@ -34,7 +34,39 @@ Para conferir o botão flutuante de mensagens novas sem abrir um perfil ou usar 
 cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-new-messages
 ```
 
+A lista de contatos também tem uma prévia sintética determinística, sem abrir um perfil local ou usar dados do Telegram:
+
+```sh
+cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-contacts
+```
+
+Para ver a busca global com resultados determinísticos de chats e mensagens, use a fixture sintética em memória. Ela não abre um perfil local nem usa uma conta:
+
+```sh
+cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-global-search
+```
+
+Para conferir o autocomplete do composer sem ler um perfil local, rode a fixture sintética em memória:
+
+```sh
+cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-autocomplete
+```
+
+O cache de conversas guarda o nome e o indicador de contato, mas não usernames, membros de grupos ou comandos de bots. No modo conectado, menções usam os membros já carregados e comandos usam `bot_commands`; no cache, menções e hashtags usam contatos, remetentes e mensagens locais. A fixture `--fixture-autocomplete` fornece candidatos sintéticos só para prévia visual.
+
+Para conferir as abas de mídia compartilhada com dados sintéticos (incluindo uma mensagem de voz padrão) e a imagem de exemplo incluída no repositório, rode:
+
+```sh
+cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-info-media
+```
+
 Quando uma conversa aceita mensagens, o modo de cache mostra o composer como prévia local: o campo e o seletor de anexo funcionam, mas o envio fica desativado. No modo conectado, o clipe oferece seleção de foto/vídeo ou arquivo e mostra o anexo escolhido antes do envio.
+
+Para conferir o visualizador de mídia sem abrir um perfil, use a fixture sintética com imagens incluídas no repositório:
+
+```sh
+cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-media
+```
 
 ## Sessão do Telegram
 
@@ -54,4 +86,4 @@ Com a janela aberta, salve as alterações em [theme.json](theme.json) para test
 
 Alterações na lógica Rust continuam exigindo recompilação.
 
-O shell alterna entre lista e conversa em janelas estreitas, duas colunas em janelas médias e Info opcional em janelas largas. Com espaço suficiente, o avatar do cabeçalho ou `Ctrl+]` abre/fecha Informações; em uma conversa conectada, `Ctrl+F` abre a busca. Os divisores redimensionáveis, o tamanho e a posição da janela e a preferência do painel Info são persistidos pelo eframe.
+O shell alterna entre lista e conversa em janelas estreitas, duas colunas em janelas médias e Info opcional em janelas largas. `Ctrl+F` e o campo de busca da lista abrem a busca global, com as abas Chats e Messages. A lupa do cabeçalho mantém a busca na conversa. Com espaço suficiente, o avatar do cabeçalho ou `Ctrl+]` abre/fecha Informações. Os divisores redimensionáveis, o tamanho e a posição da janela e a preferência do painel Info são persistidos pelo eframe.

@@ -68,6 +68,16 @@ cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture
 
 A página Chat Settings contém controles separados para a escala da interface e o tamanho do texto das mensagens. A escala da interface oferece as opções do Telegram Desktop, de 75% a 300%.
 
+Para conferir as configurações de proxy sem abrir um perfil ou usar uma conta, rode a fixture cache-only. Ela mostra endereços `.invalid` sintéticos para SOCKS5 e HTTP e um exemplo MTProto marcado como não suportado. A fixture não lê preferências existentes, não salva as entradas e não faz conexões:
+
+```sh
+sandbox=$(mktemp -d)
+mkdir -p "$sandbox/home" "$sandbox/data"
+OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-proxy-settings
+```
+
+Na página Proxy Settings, SOCKS5 e HTTP podem ser adicionados, removidos e selecionados. A lista fica nas preferências do egui; o proxy selecionado é salvo na configuração única já usada pelo núcleo. A seleção não testa a conexão. MTProto continua sem suporte no núcleo e não pode ser ativado nesta tela.
+
 Para conferir o botão flutuante de mensagens novas sem abrir um perfil ou usar dados do Telegram, rode uma conversa sintética. Ela começa com mensagens anteriores e recebe três mensagens fictícias em sequência; a conversa também tem um total de não lidas anterior para confirmar que ele não entra na contagem nova:
 
 ```sh

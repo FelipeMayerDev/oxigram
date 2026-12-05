@@ -112,7 +112,7 @@ impl Columns {
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Preferences {
     pub info_open: bool,
@@ -120,6 +120,7 @@ pub struct Preferences {
     pub large_emoji: bool,
     pub wallpaper_pattern: bool,
     pub interface_scale: Option<u32>,
+    pub proxies: Vec<oxigram_core::proxy::ProxyConfig>,
 }
 
 impl Default for Preferences {
@@ -130,6 +131,7 @@ impl Default for Preferences {
             large_emoji: false,
             wallpaper_pattern: false,
             interface_scale: None,
+            proxies: Vec::new(),
         }
     }
 }

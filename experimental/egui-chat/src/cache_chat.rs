@@ -360,6 +360,78 @@ enum ChatListFilter {
     Channels,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+enum SharedMediaTab {
+    #[default]
+    Photos,
+    Files,
+    Links,
+    Music,
+    Voice,
+    Gifs,
+}
+
+impl SharedMediaTab {
+    const ALL: [Self; 6] = [
+        Self::Photos,
+        Self::Files,
+        Self::Links,
+        Self::Music,
+        Self::Voice,
+        Self::Gifs,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Photos => "Fotos",
+            Self::Files => "Arquivos",
+            Self::Links => "Links",
+            Self::Music => "Música",
+            Self::Voice => "Voz",
+            Self::Gifs => "GIFs",
+        }
+    }
+
+    fn api_kind(self) -> &'static str {
+        match self {
+            Self::Photos => "photo",
+            Self::Files => "file",
+            Self::Links => "link",
+            Self::Music => "audio",
+            Self::Voice => "voice",
+            Self::Gifs => "gif",
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Self::Photos => Icon::Photo,
+            Self::Files => Icon::File,
+            Self::Links => Icon::Link,
+            Self::Music => Icon::Audio,
+            Self::Voice => Icon::Voice,
+            Self::Gifs => Icon::Gif,
+        }
+    }
+
+    fn includes(self, row: &MessageRow) -> bool {
+        match self {
+            Self::Photos => image_message(row) && row.kind != "gif",
+            Self::Files => row.kind == "document" && !image_message(row),
+            Self::Links => {
+                row.web.is_some()
+                    || row
+                        .entities
+                        .iter()
+                        .any(|entity| matches!(entity.kind.as_str(), "url" | "textUrl"))
+            }
+            Self::Music => row.kind == "audio",
+            Self::Voice => row.kind == "voice",
+            Self::Gifs => row.kind == "gif",
+        }
+    }
+}
+
 impl ChatListFilter {
     const OPTIONS: [Self; 4] = [Self::All, Self::People, Self::Groups, Self::Channels];
 
@@ -460,6 +532,11 @@ enum Request {
         sequence: u64,
     },
     Pinned(i64),
+    SharedMedia {
+        peer: i64,
+        tab: SharedMediaTab,
+        sequence: u64,
+    },
     Attach {
         peer: i64,
         path: PathBuf,
@@ -552,6 +629,12 @@ enum Update {
         rows: Result<Vec<MessageRow>, String>,
     },
     Pinned(i64, Result<Vec<MessageRow>, String>),
+    SharedMedia {
+        peer: i64,
+        tab: SharedMediaTab,
+        sequence: u64,
+        rows: Result<Vec<MessageRow>, String>,
+    },
     PhotoReactions(i64, Result<Vec<String>, String>),
     PhotoExport(Result<PhotoExport, String>),
     MessageLink(Result<String, String>),
@@ -712,6 +795,96 @@ fn fixture_message(peer: i64, id: i32, text: &str, date: i64) -> MessageRow {
     }
 }
 
+fn shared_media_fixture_data() -> (DialogRow, Vec<MessageRow>) {
+    let peer = -81;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let mut rows = Vec::new();
+
+    let mut photo = fixture_message(peer, 1, "Paleta inicial", now - 1_800);
+    photo.kind = "photo".into();
+    photo.image_w = 1280;
+    photo.image_h = 900;
+    rows.push(photo);
+
+    let mut file = fixture_message(peer, 2, "Guia visual", now - 1_500);
+    file.kind = "document".into();
+    file.file_name = "guia-visual.pdf".into();
+    file.file_size = 248_000;
+    rows.push(file);
+
+    let mut link = fixture_message(peer, 3, "https://example.com/referencias", now - 1_200);
+    let link_length = link.text.encode_utf16().count() as i32;
+    link.entities.push(oxigram_core::store::chats::Entity {
+        kind: "url".into(),
+        offset: 0,
+        length: link_length,
+        target: None,
+    });
+    rows.push(link);
+
+    let mut music = fixture_message(peer, 4, "Trilha de demonstração", now - 900);
+    music.kind = "audio".into();
+    music.track = "Trilha de demonstração".into();
+    music.duration = 96;
+    rows.push(music);
+
+    let voice = standard_voice_fixture(peer, 5, now - 600);
+    debug_assert!(SharedMediaTab::Voice.includes(&voice));
+    rows.push(voice);
+
+    let mut gif = fixture_message(peer, 6, "Animação de exemplo", now - 300);
+    gif.kind = "gif".into();
+    gif.image_w = 480;
+    gif.image_h = 270;
+    rows.push(gif);
+
+    let mut recent_photo = fixture_message(peer, 7, "Estudo de composição", now);
+    recent_photo.kind = "photo".into();
+    recent_photo.image_w = 1280;
+    recent_photo.image_h = 900;
+    rows.push(recent_photo);
+
+    for row in &mut rows {
+        row.sender_name = "Equipe".into();
+        row.sender_id = None;
+        row.outgoing = false;
+    }
+
+    let dialog = DialogRow {
+        id: peer,
+        kind: "group".into(),
+        title: "Estúdio de amostra".into(),
+        last_text: "Estudo de composição".into(),
+        last_date: now,
+        last_outgoing: false,
+        last_id: 7,
+        unread: 0,
+        details: Default::default(),
+        pinned: false,
+        archived: false,
+        photo_id: None,
+        read_outbox: 7,
+        unread_reactions: 0,
+        muted: false,
+        contact: false,
+        bot: false,
+        presence: None,
+        can_post: true,
+    };
+    (dialog, rows)
+}
+
+/// A regular voice note; round video notes use a distinct message kind.
+fn standard_voice_fixture(peer: i64, id: i32, date: i64) -> MessageRow {
+    let mut voice = fixture_message(peer, id, "Mensagem de voz", date);
+    voice.kind = "voice".into();
+    voice.duration = 12;
+    voice
+}
+
 fn worker(ctx: egui::Context, live: bool) -> (mpsc::Sender<Request>, mpsc::Receiver<Update>) {
     let (requests, incoming) = mpsc::channel();
     let (outgoing, updates) = mpsc::channel();
@@ -796,6 +969,7 @@ fn worker(ctx: egui::Context, live: bool) -> (mpsc::Sender<Request>, mpsc::Recei
                 | Request::Read(_)
                 | Request::Search { .. }
                 | Request::Pinned(_)
+                | Request::SharedMedia { .. }
                 | Request::Attach { .. }
                 | Request::PickerMedia(_)
                 | Request::PickerThumbnail(_)
@@ -1241,6 +1415,31 @@ fn online_worker(
                     .await
                     .map_err(live_error);
                     sink.publish(Update::Pinned(peer, rows));
+                });
+            }
+            Request::SharedMedia {
+                peer,
+                tab,
+                sequence,
+            } => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let rows = online::shared_media(
+                        &telegram,
+                        peer,
+                        tab.api_kind(),
+                        None,
+                        PAGE_SIZE,
+                    )
+                    .await
+                    .map_err(live_error);
+                    sink.publish(Update::SharedMedia {
+                        peer,
+                        tab,
+                        sequence,
+                        rows,
+                    });
                 });
             }
             Request::Read(peer) => sink.publish(Update::Action(
@@ -2178,6 +2377,10 @@ pub struct CacheChat {
     peer_info: HashMap<i64, online::PeerInfo>,
     peer_info_requested: HashSet<i64>,
     peer_info_errors: HashMap<i64, String>,
+    info_media_tab: SharedMediaTab,
+    shared_media_pending: HashMap<(i64, SharedMediaTab), u64>,
+    shared_media: HashMap<(i64, SharedMediaTab), Result<Vec<MessageRow>, String>>,
+    shared_media_sequence: u64,
     group_members: HashMap<i64, Vec<online::GroupMember>>,
     group_members_requested: HashSet<i64>,
     group_members_errors: HashMap<i64, String>,
@@ -2263,15 +2466,17 @@ impl CacheChat {
         dev: bool,
         info_open: bool,
         pinned_fixture: bool,
+        shared_media_fixture: bool,
     ) -> Self {
-        let (request, updates) = if pinned_fixture {
+        let synthetic_fixture = pinned_fixture || shared_media_fixture;
+        let (request, updates) = if synthetic_fixture {
             let (request, _incoming) = mpsc::channel();
             let (_outgoing, updates) = mpsc::channel();
             (request, updates)
         } else {
             worker(ctx.clone(), live)
         };
-        if !pinned_fixture {
+        if !synthetic_fixture {
             let _ = request.send(Request::Dialogs);
         }
         let mut app = Self {
@@ -2291,6 +2496,10 @@ impl CacheChat {
             peer_info: HashMap::new(),
             peer_info_requested: HashSet::new(),
             peer_info_errors: HashMap::new(),
+            info_media_tab: SharedMediaTab::default(),
+            shared_media_pending: HashMap::new(),
+            shared_media: HashMap::new(),
+            shared_media_sequence: 0,
             group_members: HashMap::new(),
             group_members_requested: HashSet::new(),
             group_members_errors: HashMap::new(),
@@ -2377,6 +2586,27 @@ impl CacheChat {
             app.filter();
             app.more = false;
         }
+        if shared_media_fixture {
+            let (dialog, history) = shared_media_fixture_data();
+            let peer = dialog.id;
+            app.peer = Some(peer);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.filter();
+            app.more = false;
+            if let Ok(image) = image::load_from_memory(include_bytes!("../fixtures/preview.jpg")) {
+                let texture = ctx.load_texture(
+                    "synthetic shared-media photo",
+                    color_image(image.to_rgba8()),
+                    TextureOptions::LINEAR,
+                );
+                for row in app.history.iter().filter(|row| row.kind == "photo") {
+                    let key = (row.peer_id, row.id);
+                    app.pictures.entries.insert(key, Some(texture.clone()));
+                    app.pictures.order.push_back(key);
+                }
+            }
+        }
         app
     }
 
@@ -2442,6 +2672,7 @@ impl CacheChat {
 
     fn open(&mut self, peer: i64) {
         self.peer = Some(peer);
+        self.info_media_tab = SharedMediaTab::default();
         self.reply_highlight = None;
         self.pending_jump = None;
         self.scroll_to_message = None;
@@ -2473,6 +2704,34 @@ impl CacheChat {
     fn load_pinned(&mut self, peer: i64) {
         if self.connected {
             let _ = self.request.send(Request::Pinned(peer));
+        }
+    }
+
+    fn load_shared_media(&mut self, peer: i64, tab: SharedMediaTab) {
+        if !self.connected {
+            return;
+        }
+        let key = (peer, tab);
+        if self.shared_media.contains_key(&key) || self.shared_media_pending.contains_key(&key) {
+            return;
+        }
+        self.shared_media_sequence = self.shared_media_sequence.wrapping_add(1);
+        let sequence = self.shared_media_sequence;
+        self.shared_media_pending.insert(key, sequence);
+        if self
+            .request
+            .send(Request::SharedMedia {
+                peer,
+                tab,
+                sequence,
+            })
+            .is_err()
+        {
+            self.shared_media_pending.remove(&key);
+            self.shared_media.insert(
+                key,
+                Err("Não foi possível iniciar a busca de mídia.".into()),
+            );
         }
     }
 
@@ -2773,6 +3032,15 @@ impl CacheChat {
                         Ok(rows) => self.search_results = rows,
                         Err(error) => self.error = Some(error),
                     }
+                }
+                Update::SharedMedia {
+                    peer,
+                    tab,
+                    sequence,
+                    rows,
+                } if self.shared_media_pending.get(&(peer, tab)) == Some(&sequence) => {
+                    self.shared_media_pending.remove(&(peer, tab));
+                    self.shared_media.insert((peer, tab), rows);
                 }
                 Update::Pinned(peer, result) if self.peer == Some(peer) => match result {
                     Ok(rows) => self.pinned = Pinned::from_rows(rows),
@@ -4932,6 +5200,142 @@ impl CacheChat {
         }
     }
 
+    fn shared_media_section(
+        &mut self,
+        ui: &mut Ui,
+        peer: i64,
+        colors: crate::dev_style::Palette,
+    ) {
+        ui.separator();
+        ui.label("Mídia compartilhada");
+        for tabs in SharedMediaTab::ALL.chunks(3) {
+            ui.horizontal(|ui| {
+                for tab in tabs {
+                    ui.selectable_value(&mut self.info_media_tab, *tab, tab.label());
+                }
+            });
+        }
+
+        let tab = self.info_media_tab;
+        self.load_shared_media(peer, tab);
+        let key = (peer, tab);
+        let remote = self.shared_media.get(&key).cloned();
+        let mut cached_rows = self
+            .history
+            .iter()
+            .filter(|row| row.peer_id == peer && tab.includes(row))
+            .cloned()
+            .collect::<Vec<_>>();
+        cached_rows.reverse();
+        let rows = remote
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .cloned()
+            .unwrap_or_else(|| cached_rows.clone());
+        let pending = self.shared_media_pending.contains_key(&key);
+
+        if pending && !rows.is_empty() {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Atualizando mídia…");
+            });
+        }
+        if let Some(Err(error)) = remote.as_ref() {
+            let message = if rows.is_empty() {
+                format!("Mídia indisponível: {error}")
+            } else {
+                "Não foi possível atualizar. Exibindo o histórico carregado.".to_owned()
+            };
+            ui.colored_label(colors.muted, message);
+            if ui.button("Tentar novamente").clicked() {
+                self.shared_media.remove(&key);
+                self.load_shared_media(peer, tab);
+            }
+        }
+
+        if rows.is_empty() {
+            if pending || (remote.is_none() && self.pending) {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(if pending {
+                        "Carregando mídia…"
+                    } else {
+                        "Carregando histórico…"
+                    });
+                });
+            } else if matches!(remote.as_ref(), Some(Ok(_))) {
+                ui.label("Nenhum item encontrado.");
+            } else if remote.is_none() && self.more {
+                ui.label("Nenhuma mídia nesta parte do histórico.");
+            } else if remote.is_none() {
+                ui.label("Nenhuma mídia no histórico carregado.");
+            }
+            return;
+        }
+
+        for row in &rows {
+            let (rect, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 52.0), egui::Sense::hover());
+            let response = ui.interact(
+                rect,
+                ui.make_persistent_id(("info-shared-media", peer, row.id)),
+                egui::Sense::click(),
+            );
+            if response.hovered() {
+                ui.painter().rect_filled(rect, 6, colors.hover_bg);
+            }
+            let thumb = Rect::from_min_size(rect.left_top() + vec2(4.0, 4.0), vec2(44.0, 44.0));
+            let texture = if image_message(row) || row.kind == "gif" {
+                self.pictures.get(&self.request, row).cloned()
+            } else {
+                None
+            };
+            if let Some(texture) = texture {
+                egui::Image::new((texture.id(), thumb.size()))
+                    .corner_radius(6)
+                    .paint_at(ui, thumb);
+            } else {
+                ui.painter().rect_filled(thumb, 6, colors.active_bg);
+                crate::icons::draw(
+                    ui.painter(),
+                    thumb.center(),
+                    tab.icon(),
+                    22.0,
+                    colors.accent,
+                );
+            }
+            let title = pinned_preview(row);
+            let detail = if row.sender_name.is_empty() {
+                dialog_date(row.date)
+            } else {
+                format!("{} · {}", row.sender_name, dialog_date(row.date))
+            };
+            list_line(
+                ui,
+                rect.left_top() + vec2(58.0, 8.0),
+                rect.width() - 66.0,
+                &title,
+                appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_PREVIEW),
+                colors.text,
+            );
+            list_line(
+                ui,
+                rect.left_top() + vec2(58.0, 28.0),
+                rect.width() - 66.0,
+                &detail,
+                appearance::themed_font(ui.ctx(), appearance::STYLE_SMALL),
+                colors.muted,
+            );
+            if response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text("Abrir esta mensagem no histórico")
+                .clicked()
+            {
+                self.navigate_to_message(peer, row.id, ui.ctx());
+            }
+        }
+    }
+
     fn info_panel(&mut self, ui: &mut Ui) {
         let theme = crate::dev_style::current(ui.ctx());
         let colors = theme.colors;
@@ -4982,9 +5386,52 @@ impl CacheChat {
             let _ = self.request.send(Request::GroupMembers(dialog.id));
         }
         let avatar_photo = self.request_avatar(&dialog);
-        let peer_info = self.peer_info.get(&dialog.id);
+        let peer_info_username = self
+            .peer_info
+            .get(&dialog.id)
+            .and_then(|info| info.username.clone());
+        let peer_info_phone = self
+            .peer_info
+            .get(&dialog.id)
+            .and_then(|info| info.phone.clone());
+        let peer_info_about = self
+            .peer_info
+            .get(&dialog.id)
+            .map(|info| info.about.clone())
+            .unwrap_or_default();
+        let peer_info_members = self.peer_info.get(&dialog.id).and_then(|info| info.members);
+        let peer_info_online = self.peer_info.get(&dialog.id).and_then(|info| info.online);
+        let peer_info_channel = self
+            .peer_info
+            .get(&dialog.id)
+            .is_some_and(|info| info.kind == "channel");
+        let peer_info_birthday = self
+            .peer_info
+            .get(&dialog.id)
+            .and_then(|info| info.birthday.clone());
+        let peer_info_common_chats = self
+            .peer_info
+            .get(&dialog.id)
+            .and_then(|info| info.common_chats);
+        let peer_info_invite_link = self
+            .peer_info
+            .get(&dialog.id)
+            .and_then(|info| info.invite_link.clone());
+        let peer_info_loaded = self.peer_info.contains_key(&dialog.id);
         let peer_info_error = self.peer_info_errors.get(&dialog.id).cloned();
-        let group_members = self.group_members.get(&dialog.id);
+        let group_members = self.group_members.get(&dialog.id).map(|members| {
+            members
+                .iter()
+                .map(|member| {
+                    (
+                        member.name.clone(),
+                        member.rank.clone(),
+                        member.creator,
+                        member.administrator,
+                    )
+                })
+                .collect::<Vec<_>>()
+        });
         let group_members_error = self.group_members_errors.get(&dialog.id).cloned();
         egui::Frame::new()
             .inner_margin(12.0)
@@ -5036,94 +5483,75 @@ impl CacheChat {
                             _ if dialog.contact => "Contato",
                             _ => "Conversa",
                         });
-                        if let Some(username) = peer_info.and_then(|info| info.username.as_deref()) {
+                        if let Some(username) = peer_info_username.as_deref() {
                             ui.label(egui::RichText::new(format!("@{username}")).color(colors.muted));
                         }
                     });
                     ui.add_space(12.0);
 
-                    if let Some(info) = peer_info {
-                        if let Some(phone) = &info.phone {
-                            ui.label("Telefone");
-                            ui.label(phone);
-                            ui.add_space(8.0);
-                        }
-                        if !info.about.trim().is_empty() {
-                            ui.label("Bio");
-                            ui.label(&info.about);
-                            ui.add_space(8.0);
-                        }
-                        if let Some(members) = info.members {
-                            let label = if info.kind == "channel" {
-                                "inscritos"
-                            } else {
-                                "participantes"
-                            };
-                            ui.label(if let Some(online) = info.online {
-                                format!("{members} {label} · {online} online")
-                            } else {
-                                format!("{members} {label}")
-                            });
-                            ui.add_space(8.0);
-                        }
-                        if let Some(birthday) = &info.birthday {
-                            ui.label(format!("Aniversário · {birthday}"));
-                            ui.add_space(8.0);
-                        }
-                        if let Some(common_chats) = info.common_chats {
-                            let label = if common_chats == 1 {
-                                "conversa em comum"
-                            } else {
-                                "conversas em comum"
-                            };
-                            ui.label(format!("{common_chats} {label}"));
-                            ui.add_space(8.0);
-                        }
-                        if let Some(invite_link) = &info.invite_link {
-                            ui.label("Link de convite");
-                            ui.hyperlink_to(
-                                egui::RichText::new(invite_link).color(colors.link_in),
-                                invite_link,
-                            );
-                            ui.add_space(8.0);
-                        }
-                        if !info.media.is_empty() {
-                            ui.separator();
-                            ui.label("Mídia compartilhada");
-                            for media in &info.media {
-                                let label = match media.kind {
-                                    "photo" => "Fotos",
-                                    "video" => "Vídeos",
-                                    "file" => "Arquivos",
-                                    "audio" => "Música",
-                                    "link" => "Links",
-                                    "voice" => "Mensagens de voz",
-                                    "gif" => "GIFs",
-                                    _ => continue,
-                                };
-                                ui.horizontal(|ui| {
-                                    ui.label(label);
-                                    ui.with_layout(
-                                        egui::Layout::right_to_left(egui::Align::Center),
-                                        |ui| {
-                                            ui.label(media.count.to_string());
-                                        },
-                                    );
-                                });
-                            }
-                        }
-                    } else if let Some(error) = peer_info_error {
-                        ui.colored_label(colors.muted, format!("Detalhes indisponíveis: {error}"));
-                        if ui.button("Tentar novamente").clicked() {
-                            self.peer_info_requested.remove(&dialog.id);
-                            self.peer_info_errors.remove(&dialog.id);
-                        }
-                    } else if self.connected {
-                        ui.horizontal(|ui| {
-                            ui.spinner();
-                            ui.label("Carregando detalhes…");
-                        });
+                    if let Some(phone) = &peer_info_phone {
+                        ui.label("Telefone");
+                        ui.label(phone);
+                        ui.add_space(8.0);
                     }
+                    if !peer_info_about.trim().is_empty() {
+                        ui.label("Bio");
+                        ui.label(&peer_info_about);
+                        ui.add_space(8.0);
+                    }
+                    if let Some(members) = peer_info_members {
+                        let label = if peer_info_channel {
+                            "inscritos"
+                        } else {
+                            "participantes"
+                        };
+                        ui.label(if let Some(online) = peer_info_online {
+                            format!("{members} {label} · {online} online")
+                        } else {
+                            format!("{members} {label}")
+                        });
+                        ui.add_space(8.0);
+                    }
+                    if let Some(birthday) = &peer_info_birthday {
+                        ui.label(format!("Aniversário · {birthday}"));
+                        ui.add_space(8.0);
+                    }
+                    if let Some(common_chats) = peer_info_common_chats {
+                        let label = if common_chats == 1 {
+                            "conversa em comum"
+                        } else {
+                            "conversas em comum"
+                        };
+                        ui.label(format!("{common_chats} {label}"));
+                        ui.add_space(8.0);
+                    }
+                    if let Some(invite_link) = &peer_info_invite_link {
+                        ui.label("Link de convite");
+                        ui.hyperlink_to(
+                            egui::RichText::new(invite_link).color(colors.link_in),
+                            invite_link,
+                        );
+                        ui.add_space(8.0);
+                    }
+                    if !peer_info_loaded {
+                        if let Some(error) = peer_info_error {
+                            ui.colored_label(
+                                colors.muted,
+                                format!("Detalhes indisponíveis: {error}"),
+                            );
+                            if ui.button("Tentar novamente").clicked() {
+                                self.peer_info_requested.remove(&dialog.id);
+                                self.peer_info_errors.remove(&dialog.id);
+                            }
+                        } else if self.connected {
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label("Carregando detalhes…");
+                            });
+                        }
+                    }
+
+                    self.shared_media_section(ui, dialog.id, colors);
 
                     if dialog.kind == "group"
                         && (self.connected
@@ -5132,17 +5560,15 @@ impl CacheChat {
                     {
                         ui.separator();
                         let heading = if group_members.is_some() {
-                            peer_info
-                                .and_then(|info| info.members)
-                                .map_or_else(
-                                    || "Membros".to_owned(),
-                                    |count| format!("Membros ({count})"),
-                                )
+                            peer_info_members.map_or_else(
+                                || "Membros".to_owned(),
+                                |count| format!("Membros ({count})"),
+                            )
                         } else {
                             "Membros".to_owned()
                         };
                         ui.label(heading);
-                        if let Some(members) = group_members {
+                        if let Some(members) = group_members.as_ref() {
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.member_search)
                                     .hint_text("Buscar membros")
@@ -5152,18 +5578,18 @@ impl CacheChat {
                             let visible = members
                                 .iter()
                                 .filter(|member| {
-                                    query.is_empty() || member.name.to_lowercase().contains(&query)
+                                    query.is_empty() || member.0.to_lowercase().contains(&query)
                                 })
                                 .collect::<Vec<_>>();
                             let administrators = visible
                                 .iter()
                                 .copied()
-                                .filter(|member| member.creator || member.administrator)
+                                .filter(|member| member.2 || member.3)
                                 .collect::<Vec<_>>();
                             let regular_members = visible
                                 .iter()
                                 .copied()
-                                .filter(|member| !member.creator && !member.administrator)
+                                .filter(|member| !member.2 && !member.3)
                                 .collect::<Vec<_>>();
                             if administrators.is_empty() && regular_members.is_empty() {
                                 ui.label("Nenhum membro encontrado.");
@@ -5176,14 +5602,14 @@ impl CacheChat {
                                         continue;
                                     }
                                     ui.label(heading);
-                                    for member in section {
+                                    for (name, rank, creator, administrator) in section {
                                         ui.horizontal(|ui| {
-                                            ui.label(&member.name);
-                                            let detail = if !member.rank.is_empty() {
-                                                member.rank.as_str()
-                                            } else if member.creator {
+                                            ui.label(name);
+                                            let detail = if !rank.is_empty() {
+                                                rank.as_str()
+                                            } else if *creator {
                                                 "Proprietário"
-                                            } else if member.administrator {
+                                            } else if *administrator {
                                                 "Administrador"
                                             } else {
                                                 ""

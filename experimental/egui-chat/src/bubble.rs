@@ -19,6 +19,7 @@ pub struct Bubble {
     pub width: f32,
     pub height: f32,
     pub buttons_height: f32,
+    service: Option<Arc<Galley>>,
     sender: Option<Arc<Galley>>,
     rank: Option<Arc<Galley>>,
     reply_name: Option<Arc<Galley>>,
@@ -674,6 +675,57 @@ impl Bubble {
                 && local_date(a.date) == local_date(b.date)
         };
         let unread_divider = unread_index == Some(index);
+        if row.kind == "service" {
+            let text_width = (limit - 28.0).max(48.0);
+            let label = ui.painter().layout(
+                row.text.clone(),
+                appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
+                colors.text,
+                text_width,
+            );
+            let width = (label.size().x + 24.0).clamp(72.0, limit).ceil();
+            let height = (label.size().y + 12.0).max(28.0);
+            let empty_meta = ui.painter().layout_no_wrap(
+                String::new(),
+                appearance::themed_font(ui.ctx(), appearance::STYLE_METADATA),
+                colors.muted,
+            );
+            return Self {
+                width,
+                height,
+                buttons_height: 0.0,
+                service: Some(label),
+                sender: None,
+                rank: None,
+                reply_name: None,
+                reply_text: None,
+                reply_color: colors.reply_in_bar,
+                body: None,
+                document_card: None,
+                special_media_card: None,
+                poll_card: None,
+                links: Vec::new(),
+                has_spoiler: false,
+                preview: Vec::new(),
+                voice_message: None,
+                reactions: Vec::new(),
+                meta: empty_meta,
+                media: 0.0,
+                standalone_media: false,
+                day,
+                unread_divider,
+                attached_top: false,
+                tail: true,
+                avatar: false,
+                left_aligned: false,
+                group,
+                pad_x: 0.0,
+                pad_y: 0.0,
+                gap_below: metrics.bubble_gap,
+                album: None,
+                hidden: false,
+            };
+        }
         let attached_top = !unread_divider && previous.is_some_and(|p| joins(p, row));
         let tail = unread_index != Some(index + 1) && next.is_none_or(|n| !joins(row, n));
         let left_aligned = !row.outgoing || left_align_out;
@@ -1113,6 +1165,7 @@ impl Bubble {
             width,
             height,
             buttons_height,
+            service: None,
             sender,
             rank,
             reply_name,
@@ -1352,6 +1405,33 @@ impl Bubble {
         if self.unread_divider {
             paint_unread_divider(p, history, top + UNREAD_DIVIDER_HEIGHT * 0.5, theme);
             top += UNREAD_DIVIDER_HEIGHT;
+        }
+
+        if let Some(label) = &self.service {
+            let rect = Rect::from_center_size(
+                pos2(history.center().x, top + self.height * 0.5),
+                vec2(self.width, self.height),
+            );
+            p.rect_filled(rect, 12, colors.service_bg);
+            p.galley(
+                rect.center() - label.size() * 0.5,
+                label.clone(),
+                colors.text,
+            );
+            return PaintOutput {
+                bounds: rect,
+                media_rect: None,
+                video_controls_rect: None,
+                reply_rect: None,
+                reactions: Vec::new(),
+                buttons: Vec::new(),
+                body_rect: None,
+                links: Vec::new(),
+                media_cells: Vec::new(),
+                audio_play_rect: None,
+                audio_seek_rect: None,
+                audio_speed_rect: None,
+            };
         }
 
         let avatar_space = if self.group {

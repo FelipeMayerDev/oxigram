@@ -56,6 +56,8 @@ fn main() -> eframe::Result {
     let notifications_fixture = std::env::args().any(|arg| arg == "--fixture-notifications");
     let typing_preview_fixture = std::env::args().any(|arg| arg == "--fixture-typing-preview");
     let shortcut_editor_fixture = std::env::args().any(|arg| arg == "--fixture-shortcut-editor");
+    let composer_counter_fixture =
+        std::env::args().any(|arg| arg == "--fixture-composer-counter");
     let live = !typing_preview_fixture
         && !reply_preview_fixture
         && !document_fixture
@@ -71,6 +73,7 @@ fn main() -> eframe::Result {
         && !notifications_fixture
         && !viewer_filmstrip_fixture
         && !shortcut_editor_fixture
+        && !composer_counter_fixture
         && std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
@@ -96,6 +99,7 @@ fn main() -> eframe::Result {
         || contacts_fixture
         || global_search_fixture
         || autocomplete_fixture
+        || composer_counter_fixture
         || media_fixture
         || shared_media_fixture
         || folder_unread_fixture
@@ -118,6 +122,8 @@ fn main() -> eframe::Result {
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
     let title = if shortcut_editor_fixture {
         "Oxigram · egui · keyboard shortcuts demo"
+    } else if composer_counter_fixture {
+        "Oxigram · egui · contador do composer de demonstração"
     } else if viewer_filmstrip_fixture {
         "Oxigram · egui · visualizador de mídia de demonstração"
     } else if reply_preview_fixture {
@@ -157,6 +163,8 @@ fn main() -> eframe::Result {
     };
     let app_id = if shortcut_editor_fixture {
         "app.oxigram.egui.shortcut-editor-preview"
+    } else if composer_counter_fixture {
+        "app.oxigram.egui.composer-counter-preview"
     } else if voice_recording_fixture {
         "app.oxigram.egui.voice-recording-preview"
     } else if read_state_menu_fixture {
@@ -241,6 +249,7 @@ fn main() -> eframe::Result {
                     contacts_fixture,
                     global_search_fixture,
                     autocomplete_fixture,
+                    composer_counter_fixture,
                     media_fixture,
                     shared_media_fixture,
                     special_media_fixture,

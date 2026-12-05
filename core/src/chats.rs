@@ -333,7 +333,7 @@ pub async fn send_message(
     save_sent_message(&handles, peer_id, reply_to, sent)
 }
 
-fn save_sent_message(
+pub(crate) fn save_sent_message(
     handles: &Handles,
     peer_id: i64,
     reply_to: Option<i32>,
@@ -462,7 +462,7 @@ async fn send_as_identities_for(
     Ok(identities)
 }
 
-async fn resolve_send_as(
+pub(crate) async fn resolve_send_as(
     handles: &Handles,
     peer: &PeerRef,
     send_as_id: i64,
@@ -478,7 +478,7 @@ async fn resolve_send_as(
     Ok((&identity).into())
 }
 
-fn input_reply_to(reply_to_msg_id: i32) -> tl::enums::InputReplyTo {
+pub(crate) fn input_reply_to(reply_to_msg_id: i32) -> tl::enums::InputReplyTo {
     tl::types::InputReplyToMessage {
         reply_to_msg_id,
         top_msg_id: None,
@@ -494,7 +494,7 @@ fn input_reply_to(reply_to_msg_id: i32) -> tl::enums::InputReplyTo {
     .into()
 }
 
-fn random_message_id() -> Result<i64, UiError> {
+pub(crate) fn random_message_id() -> Result<i64, UiError> {
     let mut bytes = [0; 8];
     SystemRandom::new()
         .fill(&mut bytes)
@@ -502,7 +502,7 @@ fn random_message_id() -> Result<i64, UiError> {
     Ok(i64::from_le_bytes(bytes))
 }
 
-fn sent_message_id(updates: tl::enums::Updates, random_id: i64) -> Option<i32> {
+pub(crate) fn sent_message_id(updates: tl::enums::Updates, random_id: i64) -> Option<i32> {
     let updates = match updates {
         tl::enums::Updates::Updates(updates) => updates.updates,
         tl::enums::Updates::Combined(updates) => updates.updates,
@@ -513,6 +513,28 @@ fn sent_message_id(updates: tl::enums::Updates, random_id: i64) -> Option<i32> {
         tl::enums::Update::MessageId(message) if message.random_id == random_id => Some(message.id),
         _ => None,
     })
+}
+
+pub(crate) fn sent_message_ids(
+    updates: tl::enums::Updates,
+    random_ids: &[i64],
+) -> Vec<i32> {
+    let updates = match updates {
+        tl::enums::Updates::Updates(updates) => updates.updates,
+        tl::enums::Updates::Combined(updates) => updates.updates,
+        _ => Vec::new(),
+    };
+    let message_ids: std::collections::HashMap<i64, i32> = updates
+        .into_iter()
+        .filter_map(|update| match update {
+            tl::enums::Update::MessageId(message) => Some((message.random_id, message.id)),
+            _ => None,
+        })
+        .collect();
+    random_ids
+        .iter()
+        .filter_map(|random_id| message_ids.get(random_id).copied())
+        .collect()
 }
 
 /// Messages of a chat by ID (for the quotes of replies to messages that

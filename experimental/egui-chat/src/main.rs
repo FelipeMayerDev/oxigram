@@ -107,7 +107,10 @@ fn main() -> eframe::Result {
     });
     let service_channel_fixture = std::env::args().any(|arg| arg == "--fixture-service-channel");
     let tray_menu_fixture = std::env::args().any(|arg| arg == "--fixture-tray-menu");
-    let send_as_fixture = std::env::args().any(|arg| arg == "--fixture-send-as");
+    let send_as_media_fixture = std::env::args()
+        .any(|arg| arg == "--fixture-send-as-media");
+    let send_as_fixture = send_as_media_fixture
+        || std::env::args().any(|arg| arg == "--fixture-send-as");
     let live = !std::env::args().any(|arg| arg.starts_with("--fixture-"))
         && std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");
@@ -433,6 +436,7 @@ fn main() -> eframe::Result {
                     tray_menu_fixture,
                     responsive_columns_fixture,
                     send_as_fixture,
+                    send_as_media_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

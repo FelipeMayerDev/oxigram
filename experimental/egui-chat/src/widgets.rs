@@ -129,11 +129,7 @@ pub fn badge(p: &egui::Painter, right: f32, center_y: f32, count: i32, muted: bo
         return;
     };
     let font = appearance::themed_font(p.ctx(), appearance::STYLE_BADGE);
-    let text_w = p
-        .layout_no_wrap(label.clone(), font.clone(), Color32::WHITE)
-        .size()
-        .x;
-    let width = (text_w + 13.0).max(19.0);
+    let width = badge_width(p, count).unwrap_or(19.0);
     let rect = egui::Rect::from_min_size(
         Pos2::new(right - width, center_y - 9.5),
         vec2(width, 19.0),
@@ -148,6 +144,13 @@ pub fn badge(p: &egui::Painter, right: f32, center_y: f32, count: i32, muted: bo
         },
     );
     p.text(rect.center(), Align2::CENTER_CENTER, label, font, Color32::WHITE);
+}
+
+pub fn badge_width(p: &egui::Painter, count: i32) -> Option<f32> {
+    let label = badge_label(count)?;
+    let font = appearance::themed_font(p.ctx(), appearance::STYLE_BADGE);
+    let text_w = p.layout_no_wrap(label, font, Color32::WHITE).size().x;
+    Some((text_w + 13.0).max(19.0))
 }
 
 fn badge_label(count: i32) -> Option<String> {

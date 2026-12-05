@@ -50,6 +50,7 @@ fn main() -> eframe::Result {
     let autocomplete_fixture = std::env::args().any(|arg| arg == "--fixture-autocomplete");
     let media_fixture = std::env::args().any(|arg| arg == "--fixture-media");
     let shared_media_fixture = std::env::args().any(|arg| arg == "--fixture-info-media");
+    let folder_unread_fixture = std::env::args().any(|arg| arg == "--fixture-folder-unread");
     let special_media_fixture = std::env::args().any(|arg| arg == "--fixture-special-media");
     let mute_durations_fixture = std::env::args().any(|arg| arg == "--fixture-mute-durations");
     let cached = live
@@ -63,6 +64,7 @@ fn main() -> eframe::Result {
         || autocomplete_fixture
         || media_fixture
         || shared_media_fixture
+        || folder_unread_fixture
         || special_media_fixture
         || mute_durations_fixture
         || audio_fixture
@@ -143,6 +145,7 @@ fn main() -> eframe::Result {
                     special_media_fixture,
                     mute_durations_fixture,
                     audio_fixture,
+                    folder_unread_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

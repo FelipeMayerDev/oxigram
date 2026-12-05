@@ -114,6 +114,22 @@ mkdir -p "$sandbox/home" "$sandbox/data"
 OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-info-notifications
 ```
 
+Para conferir o status **online** e **visto há 30 min** sob o nome no painel Informações, rode uma das fixtures sintéticas cache-only. Cada exemplo usa diretórios isolados e não se conecta à rede:
+
+```sh
+online_sandbox=$(mktemp -d)
+mkdir -p "$online_sandbox/home" "$online_sandbox/data"
+OXIGRAM_HOME="$online_sandbox/home" XDG_DATA_HOME="$online_sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-info-presence
+
+last_seen_sandbox=$(mktemp -d)
+mkdir -p "$last_seen_sandbox/home" "$last_seen_sandbox/data"
+OXIGRAM_HOME="$last_seen_sandbox/home" XDG_DATA_HOME="$last_seen_sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-info-presence-last-seen
+```
+
+![Status online sintético no painel Informações](screenshots/info-online-presence.png)
+
+![Status de última visualização sintético no painel Informações](screenshots/info-last-seen-presence.png)
+
 Para conferir o cartão de documento com um arquivo sintético incluído no projeto, sem abrir um perfil nem usar uma conta:
 
 ```sh

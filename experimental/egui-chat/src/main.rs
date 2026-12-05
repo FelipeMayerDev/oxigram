@@ -63,6 +63,11 @@ fn main() -> eframe::Result {
     let notifications_fixture = std::env::args().any(|arg| arg == "--fixture-notifications");
     let info_notifications_fixture =
         std::env::args().any(|arg| arg == "--fixture-info-notifications");
+    let info_presence_fixture = std::env::args().any(|arg| {
+        arg == "--fixture-info-presence" || arg == "--fixture-info-presence-last-seen"
+    });
+    let info_presence_last_seen_fixture =
+        std::env::args().any(|arg| arg == "--fixture-info-presence-last-seen");
     let typing_preview_fixture = std::env::args().any(|arg| arg == "--fixture-typing-preview");
     let shortcut_editor_fixture = std::env::args().any(|arg| arg == "--fixture-shortcut-editor");
     let composer_counter_fixture =
@@ -95,6 +100,7 @@ fn main() -> eframe::Result {
         && !proxy_settings_fixture
         && !notifications_fixture
         && !info_notifications_fixture
+        && !info_presence_fixture
         && !viewer_filmstrip_fixture
         && !shortcut_editor_fixture
         && !composer_counter_fixture
@@ -145,6 +151,7 @@ fn main() -> eframe::Result {
         || proxy_settings_fixture
         || notifications_fixture
         || info_notifications_fixture
+        || info_presence_fixture
         || typing_preview_fixture
         || reply_preview_fixture
         || viewer_filmstrip_fixture
@@ -195,6 +202,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · notificações de demonstração"
     } else if info_notifications_fixture {
         "Oxigram · egui · notificações da conversa de demonstração"
+    } else if info_presence_fixture {
+        "Oxigram · egui · presença de demonstração"
     } else if typing_preview_fixture {
         "Oxigram · egui · atividade de demonstração"
     } else if special_media_fixture {
@@ -252,6 +261,8 @@ fn main() -> eframe::Result {
         "app.oxigram.egui.notifications-preview"
     } else if info_notifications_fixture {
         "app.oxigram.egui.info-notifications-preview"
+    } else if info_presence_fixture {
+        "app.oxigram.egui.info-presence-preview"
     } else if special_media_fixture {
         "app.oxigram.egui.special-media-preview"
     } else if contacts_fixture {
@@ -292,7 +303,7 @@ fn main() -> eframe::Result {
             if cached {
                 let preferences = if passcode_autolock_fixture {
                     layout::Preferences::default()
-                } else if info_notifications_fixture {
+                } else if info_notifications_fixture || info_presence_fixture {
                     layout::Preferences::default()
                 } else if notifications_fixture {
                     layout::Preferences {
@@ -343,6 +354,8 @@ fn main() -> eframe::Result {
                     proxy_settings_fixture,
                     notifications_fixture,
                     info_notifications_fixture,
+                    info_presence_fixture,
+                    info_presence_last_seen_fixture,
                     typing_preview_fixture,
                     reply_preview_fixture,
                     viewer_filmstrip_fixture,

@@ -39,9 +39,13 @@ fn main() -> eframe::Result {
     let live = std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
-    let cached = live || pinned_fixture || std::env::args().any(|arg| arg == "--cache");
+    let contacts_fixture = std::env::args().any(|arg| arg == "--fixture-contacts");
+    let cached =
+        live || pinned_fixture || contacts_fixture || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
-    let title = if live {
+    let title = if contacts_fixture {
+        "Oxigram · egui · contatos de demonstração"
+    } else if live {
         "Oxigram · egui + FastFrame · Telegram"
     } else if cached {
         "Oxigram · egui + FastFrame · histórico local"
@@ -50,7 +54,9 @@ fn main() -> eframe::Result {
     } else {
         "Oxigram · egui + FastFrame · release"
     };
-    let app_id = if live {
+    let app_id = if contacts_fixture {
+        "app.oxigram.egui.contacts-preview"
+    } else if live {
         "app.oxigram.egui.live"
     } else if cached {
         "app.oxigram.egui.cache"
@@ -92,6 +98,7 @@ fn main() -> eframe::Result {
                     dev,
                     preferences.info_open,
                     pinned_fixture,
+                    contacts_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

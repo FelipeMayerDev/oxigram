@@ -160,7 +160,6 @@ pub struct Metrics {
     pub style_scale: f32,
     /// User-facing Telegram Desktop scale percentage.
     pub interface_scale: u32,
-    pub wallpaper_pattern: bool,
 }
 
 impl Default for Metrics {
@@ -344,7 +343,6 @@ pub const DEFAULT_THEME: Theme = Theme {
         info_panel_width: 322.0,
         style_scale: 0.74,
         interface_scale: 150,
-        wallpaper_pattern: false,
     },
     typography: Typography {
         small: 12.0,

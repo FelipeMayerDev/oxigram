@@ -5,6 +5,39 @@ pub const MIN_HISTORY_WIDTH: f32 = 380.0;
 pub const MIN_INFO_WIDTH: f32 = 292.0;
 pub const PREFERENCES_KEY: &str = "telegram-layout-preferences";
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MessageTextSize {
+    Small,
+    #[default]
+    Normal,
+    Large,
+    Huge,
+}
+
+impl MessageTextSize {
+    pub const OPTIONS: [Self; 4] = [Self::Small, Self::Normal, Self::Large, Self::Huge];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Small => "Small",
+            Self::Normal => "Normal",
+            Self::Large => "Large",
+            Self::Huge => "Huge",
+        }
+    }
+
+    pub fn scale(self, theme_message_size: f32) -> f32 {
+        let preferred_size = match self {
+            Self::Small => 12.0,
+            Self::Normal => 13.0,
+            Self::Large => 16.0,
+            Self::Huge => 18.0,
+        };
+        preferred_size / theme_message_size.max(1.0)
+    }
+}
+
 /// Eframe restores the saved window position on Linux, but cannot clamp it to a monitor.
 /// Move an off-screen X11 window onto its current monitor before the first frame is shown.
 #[cfg(target_os = "linux")]
@@ -83,4 +116,7 @@ impl Columns {
 #[serde(default)]
 pub struct Preferences {
     pub info_open: bool,
+    pub message_text_size: MessageTextSize,
+    pub large_emoji: bool,
+    pub wallpaper_pattern: bool,
 }

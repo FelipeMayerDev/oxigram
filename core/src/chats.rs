@@ -1304,11 +1304,14 @@ fn dialog_row(dialog: &Dialog) -> DialogRow {
 }
 
 /// A chat folder, with the rules official clients use to fill it.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Folder {
     pub id: i32,
     pub title: String,
+    /// Shared chat lists use a different Telegram operation and cannot be
+    /// edited as ordinary dialog filters.
+    pub editable: bool,
     pub emoticon: Option<String>,
     pub contacts: bool,
     pub non_contacts: bool,
@@ -1359,6 +1362,7 @@ pub async fn folders(tg: &Telegram, self_id: i64) -> Result<Vec<Folder>, UiError
                 Some(Folder {
                     id: f.id,
                     title: title.text,
+                    editable: true,
                     emoticon: f.emoticon,
                     contacts: f.contacts,
                     non_contacts: f.non_contacts,
@@ -1379,6 +1383,7 @@ pub async fn folders(tg: &Telegram, self_id: i64) -> Result<Vec<Folder>, UiError
                 Some(Folder {
                     id: f.id,
                     title: title.text,
+                    editable: false,
                     emoticon: f.emoticon,
                     contacts: false,
                     non_contacts: false,
@@ -1395,6 +1400,129 @@ pub async fn folders(tg: &Telegram, self_id: i64) -> Result<Vec<Folder>, UiError
             tl::enums::DialogFilter::Default => None,
         })
         .collect())
+}
+
+/// Creates or updates one of the user's Telegram chat folders.
+/// A zero ID creates a new folder; existing folder pins are preserved.
+pub async fn save_folder(tg: &Telegram, folder: &Folder) -> Result<Vec<Folder>, UiError> {
+    if !folder.editable {
+        return Err(UiError::new(
+            "FOLDER_UNSUPPORTED",
+            "shared chat lists cannot be edited as folders",
+        ));
+    }
+    if folder.title.trim().is_empty() || folder.title.encode_utf16().count() > 12 {
+        return Err(UiError::new(
+            "FOLDER_TITLE_INVALID",
+            "folder names must contain 1 to 12 characters",
+        ));
+    }
+
+    let me = match tg.state().await? {
+        crate::tg::UiState::Ready { me } => me,
+        _ => return Err(UiError::new("NOT_AUTHORIZED", "sign in to save chat folders")),
+    };
+    let handles = tg.handles().await?;
+    let tl::enums::messages::DialogFilters::Filters(found) = handles
+        .client
+        .invoke(&tl::functions::messages::GetDialogFilters {})
+        .await?;
+    let mut filters = found.filters;
+    let id = if folder.id > 0 {
+        folder.id
+    } else {
+        let custom_count = filters
+            .iter()
+            .filter(|filter| !matches!(filter, tl::enums::DialogFilter::Default))
+            .count();
+        if custom_count >= 10 {
+            return Err(UiError::new("FOLDER_LIMIT", "Telegram allows up to 10 folders"));
+        }
+        let used: std::collections::HashSet<i32> = filters
+            .iter()
+            .filter_map(|filter| match filter {
+                tl::enums::DialogFilter::Filter(filter) => Some(filter.id),
+                tl::enums::DialogFilter::Chatlist(filter) => Some(filter.id),
+                tl::enums::DialogFilter::Default => None,
+            })
+            .collect();
+        (2..=255)
+            .find(|candidate| !used.contains(candidate))
+            .ok_or_else(|| UiError::new("FOLDER_LIMIT", "no folder IDs are available"))?
+    };
+
+    let existing = filters
+        .drain(..)
+        .find(|filter| match filter {
+            tl::enums::DialogFilter::Filter(filter) => filter.id == id,
+            tl::enums::DialogFilter::Chatlist(filter) => filter.id == id,
+            tl::enums::DialogFilter::Default => false,
+        });
+    let pinned_peers = match existing {
+        Some(tl::enums::DialogFilter::Filter(filter)) => filter.pinned_peers,
+        Some(tl::enums::DialogFilter::Chatlist(_)) => {
+            return Err(UiError::new(
+                "FOLDER_UNSUPPORTED",
+                "shared chat lists cannot be edited as folders",
+            ));
+        }
+        Some(tl::enums::DialogFilter::Default) => Vec::new(),
+        None if folder.id > 0 => {
+            return Err(UiError::new("FOLDER_UNKNOWN", "this folder no longer exists"));
+        }
+        None => Vec::new(),
+    };
+    let pinned_ids: std::collections::HashSet<i64> = pinned_peers
+        .iter()
+        .filter_map(|peer| input_peer_id(peer, me.id))
+        .collect();
+    let mut include_peers = Vec::new();
+    for peer_id in &folder.include {
+        if pinned_ids.contains(peer_id) {
+            continue;
+        }
+        let peer = resolve_peer(&handles, *peer_id).await?;
+        include_peers.push((&peer).into());
+    }
+    let mut exclude_peers = Vec::new();
+    for peer_id in &folder.exclude {
+        let peer = resolve_peer(&handles, *peer_id).await?;
+        exclude_peers.push((&peer).into());
+    }
+
+    let filter = tl::types::DialogFilter {
+        contacts: folder.contacts,
+        non_contacts: folder.non_contacts,
+        groups: folder.groups,
+        broadcasts: folder.channels,
+        bots: folder.bots,
+        exclude_muted: folder.exclude_muted,
+        exclude_read: folder.exclude_read,
+        exclude_archived: folder.exclude_archived,
+        title_noanimate: false,
+        id,
+        title: tl::types::TextWithEntities {
+            text: folder.title.trim().to_owned(),
+            entities: Vec::new(),
+        }
+        .into(),
+        emoticon: folder.emoticon.clone(),
+        color: None,
+        pinned_peers,
+        include_peers,
+        exclude_peers,
+    };
+    let accepted = handles
+        .client
+        .invoke(&tl::functions::messages::UpdateDialogFilter {
+            id,
+            filter: Some(filter.into()),
+        })
+        .await?;
+    if !accepted {
+        return Err(UiError::new("FOLDER_SAVE_FAILED", "Telegram did not save the folder"));
+    }
+    folders(tg, me.id).await
 }
 
 /// Formatting spans the window knows how to draw; the rest are dropped.

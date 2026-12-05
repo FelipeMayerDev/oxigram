@@ -792,12 +792,13 @@ enum Update {
         rows: Result<Vec<MessageRow>, String>,
     },
     PhotoReactions(i64, Result<Vec<String>, String>),
-    PhotoExport(Result<PhotoExport, String>),
+    PhotoExport(MediaKey, Result<PhotoExport, String>),
     MessageLink(Result<String, String>),
     ButtonAnswer(Result<actions::ButtonAnswer, String>),
     Report(u64, Result<actions::ReportStep, String>),
     #[cfg(target_os = "linux")]
     Clip(MediaKey, Result<crate::chat_playback::Clip, String>),
+    DownloadProgress(MediaKey, Option<u64>),
     Event(Vec<UiEvent>),
     Sent {
         peer: i64,
@@ -1412,6 +1413,49 @@ fn special_media_fixture_data() -> (DialogRow, Vec<MessageRow>) {
         can_post: true,
     };
     (dialog, history)
+}
+
+fn download_progress_fixture_data() -> (DialogRow, Vec<MessageRow>) {
+    const PEER: i64 = -83;
+    const NOW: i64 = 1_704_067_200;
+    let mut video = fixture_message(
+        PEER,
+        1,
+        "Vídeo sintético para visualizar o andamento do download.",
+        NOW,
+    );
+    video.sender_id = Some(-84);
+    video.sender_name = "Equipe de demonstração".into();
+    video.kind = "video".into();
+    video.file_name = "revisao-sintetica.mp4".into();
+    video.file_size = 12 * 1024 * 1024;
+    video.image_w = 640;
+    video.image_h = 360;
+    video.playable = true;
+    video.duration = 42;
+
+    let dialog = DialogRow {
+        id: PEER,
+        kind: "group".into(),
+        title: "Prévia de progresso · sintética".into(),
+        last_text: video.text.clone(),
+        last_date: NOW,
+        last_outgoing: false,
+        last_id: video.id,
+        unread: 0,
+        details: Default::default(),
+        pinned: false,
+        archived: false,
+        photo_id: None,
+        read_outbox: 0,
+        unread_reactions: 0,
+        muted: false,
+        contact: false,
+        bot: false,
+        presence: None,
+        can_post: true,
+    };
+    (dialog, vec![video])
 }
 
 fn fixture_message(peer: i64, id: i32, text: &str, date: i64) -> MessageRow {
@@ -2128,8 +2172,13 @@ fn online_worker(
                 let sink = sink.clone();
                 let telegram = telegram.clone();
                 runtime.spawn(async move {
+                    let progress_sink = sink.clone();
                     sink.publish(Update::PhotoExport(
-                        export_photo(&telegram, key, output).await,
+                        key,
+                        export_photo(&telegram, key, output, move |received| {
+                            progress_sink.publish(Update::DownloadProgress(key, received));
+                        })
+                        .await,
                     ));
                 });
             }
@@ -2326,13 +2375,27 @@ fn online_worker(
                 let sink = sink.clone();
                 let telegram = telegram.clone();
                 runtime.spawn(async move {
-                    let result = match online::message_file(&telegram, key.0, key.1, |_| {}).await {
-                        Ok(path) => tokio::task::spawn_blocking(move || {
-                            crate::chat_playback::prepare(path.into())
-                        })
-                        .await
-                        .map_err(|error| error.to_string())
-                        .and_then(|result| result),
+                    let progress_sink = sink.clone();
+                    let result = match online::message_file(
+                        &telegram,
+                        key.0,
+                        key.1,
+                        move |received| {
+                            progress_sink
+                                .publish(Update::DownloadProgress(key, Some(received)));
+                        },
+                    )
+                    .await
+                    {
+                        Ok(path) => {
+                            sink.publish(Update::DownloadProgress(key, None));
+                            tokio::task::spawn_blocking(move || {
+                                crate::chat_playback::prepare(path.into())
+                            })
+                            .await
+                            .map_err(|error| error.to_string())
+                            .and_then(|result| result)
+                        }
                         Err(error) => Err(live_error(error)),
                     };
                     sink.publish(Update::Clip(key, result));
@@ -2347,6 +2410,7 @@ async fn export_photo(
     tg: &Telegram,
     (peer, id): MediaKey,
     output: PhotoOutput,
+    progress: impl Fn(Option<u64>),
 ) -> Result<PhotoExport, String> {
     let destination = match output {
         PhotoOutput::Clipboard => None,
@@ -2362,9 +2426,10 @@ async fn export_photo(
             Some(file.path().to_owned())
         }
     };
-    let source = online::message_file(tg, peer, id, |_| {})
+    let source = online::message_file(tg, peer, id, |received| progress(Some(received)))
         .await
         .map_err(live_error)?;
+    progress(None);
     tokio::task::spawn_blocking(move || {
         let bytes =
             oxigram_core::vault::read_media(Path::new(&source)).map_err(|err| err.to_string())?;
@@ -3644,6 +3709,7 @@ pub struct CacheChat {
     photo_reactions: HashMap<i64, Vec<String>>,
     pending_photo_reactions: HashSet<i64>,
     exporting_photo: bool,
+    download_progress: HashMap<MediaKey, DownloadProgress>,
     notice: Option<(String, Instant)>,
     report: Option<Report>,
     report_flow: u64,
@@ -3712,6 +3778,57 @@ impl MediaViewerTransform {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct DownloadProgress {
+    received: u64,
+}
+
+fn download_size(bytes: u64) -> String {
+    const KIB: u64 = 1024;
+    const MIB: u64 = KIB * 1024;
+    if bytes >= MIB {
+        format!("{:.1} MB", bytes as f64 / MIB as f64)
+    } else {
+        format!("{:.0} KB", bytes as f64 / KIB as f64)
+    }
+}
+
+fn draw_download_progress(ui: &mut Ui, media: Rect, received: u64, total: Option<u64>) {
+    let width = (media.width() - 16.0).max(96.0).min(320.0);
+    let rect = Rect::from_min_size(
+        pos2(media.right() - width - 8.0, media.top() + 8.0),
+        vec2(width, 32.0),
+    );
+    let label = total.filter(|total| *total > 0).map_or_else(
+        || format!("Baixando · {} recebidos", download_size(received)),
+        |total| {
+            format!(
+                "Baixando · {} / {}",
+                download_size(received),
+                download_size(total)
+            )
+        },
+    );
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        egui::Frame::new()
+            .fill(Color32::from_rgba_unmultiplied(0, 0, 0, 220))
+            .corner_radius(6.0)
+            .inner_margin(6.0)
+            .show(ui, |ui| {
+                ui.set_clip_rect(rect);
+                ui.horizontal_centered(|ui| {
+                    ui.spinner();
+                    ui.add(
+                        egui::Label::new(
+                            egui::RichText::new(label).color(Color32::WHITE).small(),
+                        )
+                        .truncate(),
+                    );
+                });
+            });
+    });
+}
+
 impl CacheChat {
     pub fn new(
         ctx: &egui::Context,
@@ -3735,6 +3852,7 @@ impl CacheChat {
         folder_unread_fixture: bool,
         read_state_menu_fixture: bool,
         passcode_lock_fixture: bool,
+        download_progress_fixture: bool,
     ) -> Self {
         let interface_scale_preference = preferences
             .interface_scale
@@ -3760,8 +3878,12 @@ impl CacheChat {
             || audio_fixture
             || folder_unread_fixture
             || read_state_menu_fixture
-            || passcode_lock_fixture;
-        let local_cache_root = if read_state_menu_fixture || passcode_lock_fixture {
+            || passcode_lock_fixture
+            || download_progress_fixture;
+        let local_cache_root = if read_state_menu_fixture
+            || passcode_lock_fixture
+            || download_progress_fixture
+        {
             None
         } else {
             Profile::locate().ok().map(|profile| profile.media)
@@ -3915,6 +4037,7 @@ impl CacheChat {
             photo_reactions: HashMap::new(),
             pending_photo_reactions: HashSet::new(),
             exporting_photo: false,
+            download_progress: HashMap::new(),
             notice: None,
             report: None,
             report_flow: 0,
@@ -4002,6 +4125,30 @@ impl CacheChat {
             read.last_text = "Esta conversa já foi lida".into();
             read.unread = 0;
             app.dialogs = vec![unread, read];
+            app.filter();
+            app.more = false;
+        } else if download_progress_fixture {
+            let (dialog, history) = download_progress_fixture_data();
+            app.peer = Some(dialog.id);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            if let Some(row) = app.history.last() {
+                app.download_progress.insert(
+                    (row.peer_id, row.id),
+                    DownloadProgress {
+                        received: 4 * 1024 * 1024,
+                    },
+                );
+                if let Ok(image) = image::load_from_memory(include_bytes!("../fixtures/preview.jpg")) {
+                    app.pictures.finish(
+                        ctx,
+                        (row.peer_id, row.id),
+                        Some(color_image(image.to_rgba8())),
+                    );
+                }
+            }
             app.filter();
             app.more = false;
         } else if synthetic_fixture && !passcode_lock_fixture {
@@ -5095,9 +5242,18 @@ impl CacheChat {
                     }
                 }
                 Update::Image(key, image) => self.pictures.finish(ctx, key, image),
+                Update::DownloadProgress(key, received) => {
+                    if let Some(received) = received {
+                        self.download_progress
+                            .insert(key, DownloadProgress { received });
+                    } else {
+                        self.download_progress.remove(&key);
+                    }
+                }
                 #[cfg(target_os = "linux")]
                 Update::Clip(key, result) => {
                     self.pending_clip = None;
+                    self.download_progress.remove(&key);
                     if self.wanted_clip == Some(key) {
                         match result.and_then(crate::chat_playback::Playback::open) {
                             Ok(mut player) => {
@@ -5203,8 +5359,9 @@ impl CacheChat {
                         self.photo_reactions.insert(peer, reactions);
                     }
                 }
-                Update::PhotoExport(result) => {
+                Update::PhotoExport(key, result) => {
                     self.exporting_photo = false;
+                    self.download_progress.remove(&key);
                     match result {
                         Ok(PhotoExport::Copied(image)) => {
                             ctx.copy_image(image);
@@ -9969,6 +10126,16 @@ impl CacheChat {
                 let row = &self.history[index];
                 let bounds = output.bounds;
                 let key = (row.peer_id, row.id);
+                if let Some(progress) = self.download_progress.get(&key)
+                    && let Some(media_rect) = output.media_rect
+                {
+                    draw_download_progress(
+                        ui,
+                        media_rect,
+                        progress.received,
+                        u64::try_from(row.file_size).ok().filter(|total| *total > 0),
+                    );
+                }
                 let bubble_response = self.selection.is_empty().then(|| {
                     ui.interact(bounds, ui.scope_id().with(key), egui::Sense::click())
                 });

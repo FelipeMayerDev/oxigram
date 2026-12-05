@@ -28,6 +28,12 @@ Para conferir a barra de mensagens fixadas sem abrir um perfil ou usar dados do 
 cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-pinned
 ```
 
+Para conferir o cartão de documento com um arquivo sintético incluído no projeto, sem abrir um perfil nem usar uma conta:
+
+```sh
+cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-document
+```
+
 Quando uma conversa aceita mensagens, o modo de cache mostra o composer como prévia local: o campo e o seletor de anexo funcionam, mas o envio fica desativado. No modo conectado, o clipe oferece seleção de foto/vídeo ou arquivo e mostra o anexo escolhido antes do envio.
 
 ## Sessão do Telegram

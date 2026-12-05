@@ -29,6 +29,7 @@ const TOAST_FOR: Duration = Duration::from_millis(2_500);
 const REPLY_JUMP_HIGHLIGHT_FOR: Duration = Duration::from_millis(1_500);
 const PINNED_LIMIT: usize = 50;
 const APP_ID: &str = "app.oxigram.desktop";
+const DOCUMENT_FIXTURE: &[u8] = include_bytes!("../fixtures/document-demo.txt");
 const COMPOSER_EMOJIS: &[&str] = &[
     "😀", "😃", "😄", "😁", "😆", "😅", "😂", "🙂", "🙃", "😉", "😊", "😍", "🥰",
     "😘", "😎", "🤔", "😢", "😭", "😡", "👍", "👎", "👏", "🙌", "🙏", "❤️", "💔",
@@ -414,6 +415,48 @@ fn pinned_fixture_data() -> (DialogRow, Vec<MessageRow>, Pinned) {
         can_post: true,
     };
     (dialog, messages, pinned)
+}
+
+fn document_fixture_data() -> (DialogRow, Vec<MessageRow>) {
+    let peer = -73;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64;
+    let mut message = fixture_message(
+        peer,
+        1,
+        "Segue o guia sintético para a próxima revisão.",
+        now,
+    );
+    message.sender_id = Some(-74);
+    message.sender_name = "Equipe".into();
+    message.kind = "document".into();
+    message.file_name = "guia-de-interface.txt".into();
+    message.file_size = DOCUMENT_FIXTURE.len() as i64;
+
+    let dialog = DialogRow {
+        id: peer,
+        kind: "group".into(),
+        title: "Projeto Aurora".into(),
+        last_text: message.text.clone(),
+        last_date: now,
+        last_outgoing: false,
+        last_id: message.id,
+        unread: 0,
+        details: Default::default(),
+        pinned: false,
+        archived: false,
+        photo_id: None,
+        read_outbox: 0,
+        unread_reactions: 0,
+        muted: false,
+        contact: false,
+        bot: false,
+        presence: None,
+        can_post: true,
+    };
+    (dialog, vec![message])
 }
 
 fn fixture_message(peer: i64, id: i32, text: &str, date: i64) -> MessageRow {
@@ -1635,15 +1678,17 @@ impl CacheChat {
         dev: bool,
         info_open: bool,
         pinned_fixture: bool,
+        document_fixture: bool,
     ) -> Self {
-        let (request, updates) = if pinned_fixture {
+        let fixture = pinned_fixture || document_fixture;
+        let (request, updates) = if fixture {
             let (request, _incoming) = mpsc::channel();
             let (_outgoing, updates) = mpsc::channel();
             (request, updates)
         } else {
             worker(ctx.clone(), live)
         };
-        if !pinned_fixture {
+        if !fixture {
             let _ = request.send(Request::Dialogs);
         }
         let mut app = Self {
@@ -1739,7 +1784,14 @@ impl CacheChat {
             #[cfg(target_os = "linux")]
             playing: None,
         };
-        if pinned_fixture {
+        if document_fixture {
+            let (dialog, history) = document_fixture_data();
+            app.peer = Some(dialog.id);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.filter();
+            app.more = false;
+        } else if pinned_fixture {
             let (dialog, history, pinned) = pinned_fixture_data();
             app.peer = Some(dialog.id);
             app.dialogs = vec![dialog];

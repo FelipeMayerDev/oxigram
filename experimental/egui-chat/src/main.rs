@@ -65,6 +65,14 @@ fn main() -> eframe::Result {
     let passcode_autolock_fixture = std::env::args().any(|arg| arg == "--fixture-passcode-autolock");
     let history_scrollbar_fixture = std::env::args()
         .any(|arg| arg == "--fixture-history-scrollbar");
+    let responsive_columns_variant = std::env::args().find_map(|arg| match arg.as_str() {
+        "--fixture-responsive-columns-small" => Some("small"),
+        "--fixture-responsive-columns-medium" => Some("medium"),
+        "--fixture-responsive-columns-large" => Some("large"),
+        _ => None,
+    });
+    let responsive_columns_fixture = responsive_columns_variant.is_some()
+        || std::env::args().any(|arg| arg == "--fixture-responsive-columns");
     let reply_preview_fixture = std::env::args().any(|arg| arg == "--fixture-reply-preview");
     let download_progress_fixture = std::env::args()
         .any(|arg| arg == "--fixture-download-progress");
@@ -156,6 +164,7 @@ fn main() -> eframe::Result {
         || service_messages_fixture
         || tray_menu_fixture
         || history_scrollbar_fixture
+        || responsive_columns_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
     let title = if history_scrollbar_fixture {
@@ -166,6 +175,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · mensagens de serviço de demonstração"
     } else if autostart_settings_fixture {
         "Oxigram · egui · system startup settings preview"
+    } else if responsive_columns_fixture {
+        "Oxigram · egui · colunas responsivas de demonstração"
     } else if attachment_queue_fixture {
         "Oxigram · egui · fila de anexos de demonstração"
     } else if connection_status_fixture {
@@ -237,6 +248,13 @@ fn main() -> eframe::Result {
         "app.oxigram.egui.service-messages-preview"
     } else if autostart_settings_fixture {
         "app.oxigram.egui.autostart-settings-preview"
+    } else if responsive_columns_fixture {
+        match responsive_columns_variant {
+            Some("small") => "app.oxigram.egui.responsive-columns-small-preview",
+            Some("medium") => "app.oxigram.egui.responsive-columns-medium-preview",
+            Some("large") => "app.oxigram.egui.responsive-columns-large-preview",
+            _ => "app.oxigram.egui.responsive-columns-preview",
+        }
     } else if attachment_queue_fixture {
         "app.oxigram.egui.attachment-queue-preview"
     } else if connection_status_fixture {
@@ -294,8 +312,18 @@ fn main() -> eframe::Result {
             renderer: eframe::Renderer::Glow,
             viewport: egui::ViewportBuilder::default()
                 .with_app_id(app_id)
-                .with_inner_size([1080.0, 760.0])
-                .with_min_inner_size([580.0, 430.0])
+                .with_inner_size(match responsive_columns_variant {
+                    Some("small") => [380.0, 700.0],
+                    Some("medium") => [500.0, 700.0],
+                    Some("large") => [760.0, 700.0],
+                    _ if responsive_columns_fixture => [1200.0, 800.0],
+                    _ => [1080.0, 760.0],
+                })
+                .with_min_inner_size(if responsive_columns_fixture {
+                    [360.0, 430.0]
+                } else {
+                    [580.0, 430.0]
+                })
                 .with_clamp_size_to_monitor_size(true),
             persist_window: true,
             ..Default::default()
@@ -311,7 +339,7 @@ fn main() -> eframe::Result {
             ctx.set_fonts(fonts);
             ctx.all_styles_mut(|style| rendering.apply_to_visuals(&mut style.visuals));
             if cached {
-                let preferences = if passcode_autolock_fixture {
+                let preferences = if passcode_autolock_fixture || responsive_columns_fixture {
                     layout::Preferences::default()
                 } else if autostart_settings_fixture
                     || info_notifications_fixture
@@ -389,6 +417,7 @@ fn main() -> eframe::Result {
                     service_messages_fixture,
                     service_channel_fixture,
                     tray_menu_fixture,
+                    responsive_columns_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

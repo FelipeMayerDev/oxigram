@@ -5097,6 +5097,7 @@ impl CacheChat {
         service_messages_fixture: bool,
         service_channel_fixture: bool,
         tray_menu_fixture: bool,
+        responsive_columns_fixture: bool,
     ) -> Self {
         let mut shortcut_bindings = if shortcut_editor_fixture {
             BTreeMap::new()
@@ -5159,6 +5160,7 @@ impl CacheChat {
             || chat_context_actions_fixture
             || chat_confirmation_fixture
             || passcode_lock_fixture
+            || responsive_columns_fixture
             || download_progress_fixture
             || voice_recording_fixture
             || proxy_settings_fixture
@@ -5207,6 +5209,7 @@ impl CacheChat {
             || history_scrollbar_fixture
             || autostart_settings_fixture
             || tray_menu_fixture
+            || responsive_columns_fixture
         {
             None
         } else {
@@ -5419,7 +5422,10 @@ impl CacheChat {
             wallpaper_pattern: preferences.wallpaper_pattern,
             wallpaper_menu_open: false,
             live,
-            info_open: preferences.info_open || info_notifications_fixture || info_presence_fixture,
+            info_open: preferences.info_open
+                || info_notifications_fixture
+                || info_presence_fixture
+                || responsive_columns_fixture,
             shortcuts_open: false,
             chat_menu_open: false,
             connected: false,
@@ -5555,7 +5561,29 @@ impl CacheChat {
             all_notifications_muted: preferences.mute_all,
             quit_requested: false,
         };
-        if service_messages_fixture {
+        if responsive_columns_fixture {
+            let (dialog, history, pinned) = pinned_fixture_data();
+            let mut marina = dialog.clone();
+            marina.id = -72;
+            marina.kind = "user".into();
+            marina.title = "Marina Costa".into();
+            marina.last_text = "Te envio os rascunhos hoje.".into();
+            marina.contact = true;
+            marina.pinned = true;
+            let mut design_team = dialog.clone();
+            design_team.id = -73;
+            design_team.title = "Equipe de design".into();
+            design_team.last_text = "A revisão visual está pronta.".into();
+            design_team.unread = 2;
+            app.peer = Some(dialog.id);
+            app.dialogs = vec![dialog, marina, design_team];
+            app.history = history;
+            app.pinned = pinned;
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            app.filter();
+            app.more = false;
+        } else if service_messages_fixture {
             let (dialog, history) = service_messages_fixture_data(service_channel_fixture);
             app.peer = Some(dialog.id);
             app.dialogs = vec![dialog];
@@ -15086,8 +15114,13 @@ impl eframe::App for CacheChat {
             .map(|state| state.size().x)
             .unwrap_or(theme.metrics.info_panel_width)
             .clamp(crate::layout::MIN_INFO_WIDTH, 392.0);
-        let can_open_info = crate::layout::Columns::for_width(width, true, info_width)
-            == crate::layout::Columns::Big;
+        let can_open_info = crate::layout::Columns::for_width(
+            width,
+            true,
+            info_width,
+            self.peer.is_some(),
+        )
+        .info;
         let toggle_info = can_use_global_shortcut
             && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::ToggleInfo);
         if toggle_info && !self.contacts_open && self.peer.is_some() {
@@ -15100,61 +15133,71 @@ impl eframe::App for CacheChat {
         if self.contacts_open {
             self.contacts_page(ui);
         } else {
-        let columns = if self.info_notifications_fixture || self.info_presence_fixture {
-            crate::layout::Columns::Small
-        } else {
-            crate::layout::Columns::for_width(width, self.info_open, info_width)
-        };
-        match columns {
-            crate::layout::Columns::Small => {
-                egui::CentralPanel::default()
-                    .frame(egui::Frame::new().fill(theme.colors.window_bg))
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-                        if self.info_notifications_fixture || self.info_presence_fixture {
-                            self.info_panel(ui);
-                        } else if self.global_search_open {
-                            self.global_search_surface(ui);
-                        } else if self.peer.is_some() {
-                            self.show_conversation(ui, true, false);
-                        } else {
-                            self.chats(ui);
-                        }
-                    });
-            }
-            crate::layout::Columns::Medium | crate::layout::Columns::Big => {
-                let show_info =
-                    columns == crate::layout::Columns::Big && self.info_open && self.peer.is_some();
-                let sidebar_cap = (width
-                    - crate::layout::MIN_HISTORY_WIDTH
-                    - if show_info { info_width } else { 0.0 })
-                .max(crate::layout::MIN_DIALOG_WIDTH);
-        egui::Panel::left("chat-list")
-                    .default_size(theme.metrics.sidebar_default_width.min(sidebar_cap))
-                    .size_range(crate::layout::MIN_DIALOG_WIDTH..=sidebar_cap)
-            .resizable(true)
-            .frame(egui::Frame::new().fill(theme.colors.window_bg))
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
-                if self.global_search_open {
-                    self.global_search_surface(ui);
-                } else {
-                    self.chats(ui);
+            let columns = if self.info_notifications_fixture || self.info_presence_fixture {
+                crate::layout::Columns {
+                    mode: crate::layout::ColumnMode::Small,
+                    dialogs: false,
+                    history: false,
+                    info: false,
                 }
-            });
-                if show_info {
-                    egui::Panel::right("chat-info")
-                        .default_size(info_width)
-                        .size_range(crate::layout::MIN_INFO_WIDTH..=392.0)
-                        .resizable(true)
+            } else {
+                crate::layout::Columns::for_width(
+                    width,
+                    self.info_open,
+                    info_width,
+                    self.peer.is_some(),
+                )
+            };
+            match columns.mode {
+                crate::layout::ColumnMode::Small => {
+                    egui::CentralPanel::default()
                         .frame(egui::Frame::new().fill(theme.colors.window_bg))
-                        .show(ui, |ui| self.info_panel(ui));
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            if self.info_notifications_fixture || self.info_presence_fixture {
+                                self.info_panel(ui);
+                            } else if self.global_search_open {
+                                self.global_search_surface(ui);
+                            } else if columns.history {
+                                self.show_conversation(ui, true, false);
+                            } else if columns.dialogs {
+                                self.chats(ui);
+                            }
+                        });
                 }
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(theme.colors.history_bg))
-                    .show(ui, |ui| self.show_conversation(ui, false, can_open_info));
+                crate::layout::ColumnMode::Medium | crate::layout::ColumnMode::Big => {
+                    let show_info = columns.info && self.peer.is_some();
+                    let sidebar_cap = columns.dialog_width_limit(width, show_info, info_width);
+                    if columns.dialogs {
+                        egui::Panel::left("chat-list")
+                            .default_size(theme.metrics.sidebar_default_width.min(sidebar_cap))
+                            .size_range(crate::layout::MIN_DIALOG_WIDTH..=sidebar_cap)
+                            .resizable(true)
+                            .frame(egui::Frame::new().fill(theme.colors.window_bg))
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                if self.global_search_open {
+                                    self.global_search_surface(ui);
+                                } else {
+                                    self.chats(ui);
+                                }
+                            });
+                    }
+                    if show_info {
+                        egui::Panel::right("chat-info")
+                            .default_size(info_width)
+                            .size_range(crate::layout::MIN_INFO_WIDTH..=392.0)
+                            .resizable(true)
+                            .frame(egui::Frame::new().fill(theme.colors.window_bg))
+                            .show(ui, |ui| self.info_panel(ui));
+                    }
+                    if columns.history {
+                        egui::CentralPanel::default()
+                            .frame(egui::Frame::new().fill(theme.colors.history_bg))
+                            .show(ui, |ui| self.show_conversation(ui, false, can_open_info));
+                    }
+                }
             }
-        }
         }
         self.action_windows(ui.ctx());
         self.navigation_drawer(ui.ctx());

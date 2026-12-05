@@ -106,6 +106,7 @@ fn main() -> eframe::Result {
     });
     let service_channel_fixture = std::env::args().any(|arg| arg == "--fixture-service-channel");
     let tray_menu_fixture = std::env::args().any(|arg| arg == "--fixture-tray-menu");
+    let send_as_fixture = std::env::args().any(|arg| arg == "--fixture-send-as");
     let live = !std::env::args().any(|arg| arg.starts_with("--fixture-"))
         && std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");
@@ -165,9 +166,12 @@ fn main() -> eframe::Result {
         || tray_menu_fixture
         || history_scrollbar_fixture
         || responsive_columns_fixture
+        || send_as_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
-    let title = if history_scrollbar_fixture {
+    let title = if send_as_fixture {
+        "Oxigram · egui · Send as composer preview"
+    } else if history_scrollbar_fixture {
         "Oxigram · egui · barra de rolagem de demonstração"
     } else if tray_menu_fixture {
         "Oxigram · egui · system tray preview"
@@ -240,7 +244,9 @@ fn main() -> eframe::Result {
     } else {
         "Oxigram · egui + FastFrame · release"
     };
-    let app_id = if history_scrollbar_fixture {
+    let app_id = if send_as_fixture {
+        "app.oxigram.egui.send-as-preview"
+    } else if history_scrollbar_fixture {
         "app.oxigram.egui.history-scrollbar-preview"
     } else if tray_menu_fixture {
         "app.oxigram.egui.tray-menu-preview"
@@ -418,6 +424,7 @@ fn main() -> eframe::Result {
                     service_channel_fixture,
                     tray_menu_fixture,
                     responsive_columns_fixture,
+                    send_as_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

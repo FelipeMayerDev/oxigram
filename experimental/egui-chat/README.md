@@ -282,6 +282,16 @@ Quando uma mensagem recém-carregada inclui nome do contato, dados do local ou r
 
 Quando uma conversa aceita mensagens, o modo de cache mostra o composer como prévia local: o campo e o seletor de anexo funcionam, mas o envio fica desativado. No modo conectado, o clipe oferece seleção de foto/vídeo ou arquivo e mostra o anexo escolhido antes do envio.
 
+Para conferir **Send as** sem abrir um perfil nem acessar uma conta, use a fixture cache-only. O menu abre com uma lista sintética de remetentes permitidos e a conta pessoal selecionada; o envio fica desativado:
+
+```sh
+cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-send-as
+```
+
+![Seletor sintético de Send as com a conta pessoal selecionada](screenshots/composer-send-as.png)
+
+No modo conectado, a lista vem de `channels.getSendAs` para a conversa atual. Opções que exigem Premium ficam ocultas para contas sem Premium; a seleção é validada novamente no núcleo antes de ser enviada em `messages.sendMessage.send_as`. Enquanto a lista carrega ou não pode ser confirmada, o envio de texto fica desativado. A seleção atual se aplica a mensagens de texto; anexos, stickers, GIFs e mensagens de voz ficam indisponíveis enquanto ela está selecionada.
+
 Para conferir a fila de anexos com dois arquivos e uma legenda compartilhada sem abrir um perfil ou enviar mensagens, use a fixture cache-only. Os arquivos e o texto são sintéticos; o botão de envio fica desativado:
 
 ```sh

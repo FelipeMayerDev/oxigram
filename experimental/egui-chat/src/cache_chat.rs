@@ -756,10 +756,12 @@ enum Request {
         reply: Option<i32>,
         media: Arc<actions::ComposerMedia>,
     },
+    SendAs(i64),
     Send {
         peer: i64,
         text: String,
         reply: Option<i32>,
+        send_as_id: Option<i64>,
     },
     PrepareVoice {
         peer: i64,
@@ -913,6 +915,7 @@ enum Update {
     Folders(Result<Vec<Folder>, String>),
     PeerInfo(i64, Result<online::PeerInfo, String>),
     GroupMembers(i64, Result<Vec<online::GroupMember>, String>),
+    SendAsPeers(i64, Result<Vec<online::SendAsIdentity>, String>),
     BotCommands(i64, Result<Vec<(String, String)>, String>),
     Page {
         revision: u64,
@@ -1267,6 +1270,84 @@ fn pinned_fixture_data() -> (DialogRow, Vec<MessageRow>, Pinned) {
         can_post: true,
     };
     (dialog, messages, pinned)
+}
+
+fn default_send_as_id(identities: &[online::SendAsIdentity], peer: i64) -> Option<i64> {
+    identities
+        .iter()
+        .find(|identity| identity.is_self)
+        .or_else(|| identities.iter().find(|identity| identity.id == peer))
+        .or_else(|| identities.first())
+        .map(|identity| identity.id)
+}
+
+fn send_as_fixture_data() -> (DialogRow, Vec<MessageRow>, Vec<online::SendAsIdentity>) {
+    const PEER: i64 = -87;
+    const FIXTURE_NOW: i64 = 1_796_400_000;
+    let mut history = vec![
+        fixture_message(
+            PEER,
+            1,
+            "Este histórico usa conteúdo sintético para a prévia.",
+            FIXTURE_NOW - 600,
+        ),
+        fixture_message(
+            PEER,
+            2,
+            "A equipe revisa o novo calendário amanhã.",
+            FIXTURE_NOW - 300,
+        ),
+        fixture_message(
+            PEER,
+            3,
+            "As opções de remetente vêm da lista permitida da conversa.",
+            FIXTURE_NOW,
+        ),
+    ];
+    history[0].sender_name = "Canal Aurora".into();
+    history[1].sender_name = "Marina Costa".into();
+    history[2].sender_name = "Marina Costa".into();
+    let last = history.last().expect("send-as fixture has a message");
+    let dialog = DialogRow {
+        id: PEER,
+        kind: "channel".into(),
+        title: "Canal Aurora".into(),
+        last_text: last.text.clone(),
+        last_date: last.date,
+        last_outgoing: true,
+        last_id: last.id,
+        unread: 0,
+        read_inbox: Some(0),
+        details: Default::default(),
+        pinned: false,
+        archived: false,
+        photo_id: None,
+        read_outbox: last.id,
+        unread_reactions: 0,
+        muted: false,
+        contact: false,
+        bot: false,
+        presence: None,
+        can_post: true,
+    };
+    let identities = vec![
+        online::SendAsIdentity {
+            id: 914,
+            title: "Marina Costa".into(),
+            is_self: true,
+        },
+        online::SendAsIdentity {
+            id: -1_000_000_000_916,
+            title: "Oxigram Comunidade".into(),
+            is_self: false,
+        },
+        online::SendAsIdentity {
+            id: -1_000_000_000_917,
+            title: "Clube de leitura".into(),
+            is_self: false,
+        },
+    ];
+    (dialog, history, identities)
 }
 
 fn history_scrollbar_fixture_data() -> (DialogRow, Vec<MessageRow>) {
@@ -2507,6 +2588,7 @@ fn worker(
                 | Request::Mute { .. }
                 | Request::PeerInfo(_)
                 | Request::GroupMembers(_)
+                | Request::SendAs(_)
                 | Request::BotCommands(_)
                 | Request::Lock
                 | Request::Unlock(_)
@@ -2962,6 +3044,16 @@ fn online_worker(
                     sink.publish(Update::GroupMembers(peer, members));
                 });
             }
+            Request::SendAs(peer) => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let identities = online::send_as_identities(&telegram, peer)
+                        .await
+                        .map_err(live_error);
+                    sink.publish(Update::SendAsPeers(peer, identities));
+                });
+            }
             Request::BotCommands(peer) => {
                 let sink = sink.clone();
                 let telegram = telegram.clone();
@@ -2983,10 +3075,17 @@ fn online_worker(
                     .block_on(online::history(&telegram, peer, before, PAGE_SIZE))
                     .map_err(live_error),
             }),
-            Request::Send { peer, text, reply } => sink.publish(Update::Sent {
+            Request::Send {
+                peer,
+                text,
+                reply,
+                send_as_id,
+            } => sink.publish(Update::Sent {
                 peer,
                 result: runtime
-                    .block_on(online::send_message(&telegram, peer, &text, reply))
+                    .block_on(online::send_message(
+                        &telegram, peer, &text, reply, send_as_id,
+                    ))
                     .map(Some)
                     .map_err(live_error),
             }),
@@ -4751,6 +4850,12 @@ pub struct CacheChat {
     group_members: HashMap<i64, Vec<online::GroupMember>>,
     group_members_requested: HashSet<i64>,
     group_members_errors: HashMap<i64, String>,
+    send_as_identities: HashMap<i64, Vec<online::SendAsIdentity>>,
+    send_as_requested: HashSet<i64>,
+    send_as_errors: HashMap<i64, String>,
+    send_as_selection: HashMap<i64, i64>,
+    send_as_fixture: bool,
+    send_as_fixture_popup_pending: bool,
     bot_commands: HashMap<i64, Vec<(String, String)>>,
     bot_commands_requested: HashSet<i64>,
     bot_commands_errors: HashMap<i64, String>,
@@ -5098,6 +5203,7 @@ impl CacheChat {
         service_channel_fixture: bool,
         tray_menu_fixture: bool,
         responsive_columns_fixture: bool,
+        send_as_fixture: bool,
     ) -> Self {
         let mut shortcut_bindings = if shortcut_editor_fixture {
             BTreeMap::new()
@@ -5179,7 +5285,8 @@ impl CacheChat {
             || attachment_queue_fixture
             || service_messages_fixture
             || tray_menu_fixture
-            || history_scrollbar_fixture;
+            || history_scrollbar_fixture
+            || send_as_fixture;
         let sticker_fixture_without_isolated_home = sticker_history_fixture
             && std::env::var_os("OXIGRAM_HOME").is_none();
         let local_cache_root = if viewer_filmstrip_fixture {
@@ -5210,6 +5317,7 @@ impl CacheChat {
             || autostart_settings_fixture
             || tray_menu_fixture
             || responsive_columns_fixture
+            || send_as_fixture
         {
             None
         } else {
@@ -5312,6 +5420,12 @@ impl CacheChat {
             group_members: HashMap::new(),
             group_members_requested: HashSet::new(),
             group_members_errors: HashMap::new(),
+            send_as_identities: HashMap::new(),
+            send_as_requested: HashSet::new(),
+            send_as_errors: HashMap::new(),
+            send_as_selection: HashMap::new(),
+            send_as_fixture,
+            send_as_fixture_popup_pending: send_as_fixture,
             bot_commands: HashMap::new(),
             bot_commands_requested: HashSet::new(),
             bot_commands_errors: HashMap::new(),
@@ -5561,7 +5675,21 @@ impl CacheChat {
             all_notifications_muted: preferences.mute_all,
             quit_requested: false,
         };
-        if responsive_columns_fixture {
+        if send_as_fixture {
+            let (dialog, history, identities) = send_as_fixture_data();
+            let peer = dialog.id;
+            if let Some(default) = default_send_as_id(&identities, peer) {
+                app.send_as_selection.insert(peer, default);
+            }
+            app.send_as_identities.insert(peer, identities);
+            app.peer = Some(peer);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            app.filter();
+            app.more = false;
+        } else if responsive_columns_fixture {
             let (dialog, history, pinned) = pinned_fixture_data();
             let mut marina = dialog.clone();
             marina.id = -72;
@@ -7128,6 +7256,30 @@ impl CacheChat {
                         self.group_members_errors.insert(peer, error);
                     }
                 },
+                Update::SendAsPeers(peer, result) => {
+                    self.send_as_requested.remove(&peer);
+                    match result {
+                        Ok(identities) => {
+                            let selection_is_allowed =
+                                self.send_as_selection.get(&peer).is_some_and(|selected| {
+                                    identities.iter().any(|identity| identity.id == *selected)
+                                });
+                            if !selection_is_allowed {
+                                let default = default_send_as_id(&identities, peer);
+                                if let Some(default) = default {
+                                    self.send_as_selection.insert(peer, default);
+                                } else {
+                                    self.send_as_selection.remove(&peer);
+                                }
+                            }
+                            self.send_as_errors.remove(&peer);
+                            self.send_as_identities.insert(peer, identities);
+                        }
+                        Err(error) => {
+                            self.send_as_errors.insert(peer, error);
+                        }
+                    }
+                }
                 Update::BotCommands(peer, result) => match result {
                     Ok(commands) => {
                         self.bot_commands.insert(peer, commands);
@@ -8210,6 +8362,10 @@ impl CacheChat {
 
     fn voice_bar(&mut self, ui: &mut Ui, peer: i64) {
         let Some(voice) = self.voice.as_ref().filter(|voice| voice.peer == peer) else { return };
+        let send_as_channel = self
+            .dialogs
+            .iter()
+            .any(|dialog| dialog.id == peer && dialog.kind == "channel");
         let theme = crate::dev_style::current(ui.ctx());
         let mut action = None;
         ui.horizontal_centered(|ui| match &voice.state {
@@ -8227,7 +8383,12 @@ impl CacheChat {
                 ui.label("Mensagem de voz");
                 paint_voice_waveform(ui, &preview.bars, 180.0);
                 ui.label(format_voice_duration(preview.duration));
-                if ui.button("Enviar").clicked() { action = Some(3); }
+                if send_as_channel {
+                    ui.add_enabled(false, egui::Button::new("Enviar"));
+                    ui.weak("Mensagens de voz não aceitam Send as.");
+                } else if ui.button("Enviar").clicked() {
+                    action = Some(3);
+                }
                 if ui.button("Cancelar").clicked() { action = Some(2); }
             }
             VoiceState::Sending(preview) => {
@@ -8245,10 +8406,128 @@ impl CacheChat {
         });
         if action == Some(1) { self.stop_voice(); }
         else if action == Some(2) { self.cancel_voice(); }
-        else if action == Some(3) { self.send_recorded_voice(peer); }
+        else if action == Some(3) && !send_as_channel { self.send_recorded_voice(peer); }
         if self.voice.as_ref().is_some_and(|voice| voice.peer == peer && matches!(voice.state, VoiceState::Recording(_))) {
             ui.ctx().request_repaint_after(Duration::from_millis(200));
         }
+    }
+
+    fn composer_send_as(&mut self, ui: &mut Ui, peer: i64, editing: bool) -> (Option<i64>, bool) {
+        let is_channel = self
+            .dialogs
+            .iter()
+            .any(|dialog| dialog.id == peer && dialog.kind == "channel");
+        if !is_channel || editing {
+            return (None, true);
+        }
+
+        if self.live
+            && self.connected
+            && !self.send_as_fixture
+            && self.send_as_requested.insert(peer)
+        {
+            let _ = self.request.send(Request::SendAs(peer));
+        }
+
+        let pending = self.send_as_requested.contains(&peer)
+            && !self.send_as_identities.contains_key(&peer)
+            && !self.send_as_errors.contains_key(&peer);
+        if pending {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Carregando remetentes permitidos…");
+            });
+            return (None, false);
+        }
+        if self.send_as_errors.contains_key(&peer) {
+            let mut retry = false;
+            ui.horizontal(|ui| {
+                ui.weak("Não foi possível carregar os remetentes permitidos.");
+                retry = ui.small_button("Tentar novamente").clicked();
+            });
+            if retry {
+                self.send_as_errors.remove(&peer);
+                self.send_as_requested.insert(peer);
+                let _ = self.request.send(Request::SendAs(peer));
+            }
+            return (None, false);
+        }
+        if self.live && !self.connected && !self.send_as_identities.contains_key(&peer) {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Aguardando conexão para carregar remetentes permitidos…");
+            });
+            return (None, false);
+        }
+
+        let identities = self
+            .send_as_identities
+            .get(&peer)
+            .cloned()
+            .unwrap_or_default();
+        if identities.is_empty() {
+            ui.weak("Nenhum remetente permitido para esta conversa.");
+            return (None, false);
+        }
+        let default_id = default_send_as_id(&identities, peer);
+        let mut selected_id = self
+            .send_as_selection
+            .get(&peer)
+            .copied()
+            .filter(|selected| identities.iter().any(|identity| identity.id == *selected))
+            .or(default_id);
+        if let Some(selected_id) = selected_id {
+            self.send_as_selection.insert(peer, selected_id);
+        }
+
+        if identities.len() == 1 {
+            return (selected_id, true);
+        }
+
+        let Some(selected) =
+            selected_id.and_then(|id| identities.iter().find(|identity| identity.id == id))
+        else {
+            return (None, true);
+        };
+        let selected_label = if selected.is_self {
+            format!("{} · Sua conta", selected.title)
+        } else {
+            selected.title.clone()
+        };
+        ui.horizontal(|ui| {
+            let combo_id = ui.make_persistent_id(egui::IdSalt::new(("composer-send-as", peer)));
+            if self.send_as_fixture_popup_pending {
+                egui::Popup::open_id(ui.ctx(), combo_id.with("popup"));
+                self.send_as_fixture_popup_pending = false;
+            }
+            ui.label(
+                egui::RichText::new("Enviar como")
+                    .size(crate::dev_style::current(ui.ctx()).typography.small)
+                    .color(crate::dev_style::current(ui.ctx()).colors.muted),
+            );
+            egui::ComboBox::from_id_salt(("composer-send-as", peer))
+                .selected_text(selected_label)
+                .width(210.0)
+                .show_ui(ui, |ui| {
+                    for identity in &identities {
+                        let label = if identity.is_self {
+                            format!("{} · Sua conta", identity.title)
+                        } else {
+                            identity.title.clone()
+                        };
+                        if ui
+                            .selectable_label(selected_id == Some(identity.id), label)
+                            .clicked()
+                        {
+                            selected_id = Some(identity.id);
+                        }
+                    }
+                });
+        });
+        if let Some(selected_id) = selected_id {
+            self.send_as_selection.insert(peer, selected_id);
+        }
+        (selected_id, true)
     }
 
     fn composer(&mut self, ui: &mut Ui) {
@@ -8301,6 +8580,7 @@ impl CacheChat {
             }
         }
         let editing = self.composing.is_some_and(|(_, edit)| edit);
+        let (send_as_id, send_as_ready) = self.composer_send_as(ui, peer, editing);
         if self.live && !editing
             && let Some(dialog) = self.dialogs.iter().find(|dialog| dialog.id == peer)
         {
@@ -8546,6 +8826,9 @@ impl CacheChat {
             }
         }
         let queued_attachments = self.attachments.get(&peer).cloned().unwrap_or_default();
+        if send_as_id.is_some() && !queued_attachments.is_empty() {
+            ui.weak("A seleção de remetente vale para texto; remova os anexos para enviar.");
+        }
         let mut remove_attachment = None;
         if can_attach && !queued_attachments.is_empty() {
             if queued_attachments.len() == 1 {
@@ -8668,7 +8951,10 @@ impl CacheChat {
                 "Emoji, stickers e GIFs",
             );
             if emoji_button.clicked() {
-                self.picker.open(self.connected, &self.request);
+                self.picker.open(
+                    self.connected && send_as_ready && send_as_id.is_none(),
+                    &self.request,
+                );
             }
             egui::Popup::menu(&emoji_button)
                 .width(356.0)
@@ -8678,7 +8964,7 @@ impl CacheChat {
                     self.picker.show(
                         ui,
                         &self.request,
-                        self.connected,
+                        self.connected && send_as_ready && send_as_id.is_none(),
                         &mut self.sending,
                         peer,
                         self.composing,
@@ -8941,6 +9227,8 @@ impl CacheChat {
             let ready = self.connected
                 && enabled
                 && self.sending.is_none()
+                && send_as_ready
+                && (send_as_id.is_none() || !has_attachment)
                 && (!draft.text.trim().is_empty() || has_attachment);
             let (button, _) = ui.allocate_exact_size(
                 vec2(button_size, button_size),
@@ -8949,6 +9237,8 @@ impl CacheChat {
             let empty_composer = draft.text.trim().is_empty() && !has_attachment && !editing;
             let can_record = self.live
                 && self.connected
+                && send_as_ready
+                && send_as_id.is_none()
                 && self.sending.is_none()
                 && !voice_active
                 && empty_composer;
@@ -8964,6 +9254,10 @@ impl CacheChat {
                     ),
                     if can_record {
                         "Gravar mensagem de voz"
+                    } else if !send_as_ready {
+                        "Carregando ou sem remetentes permitidos"
+                    } else if send_as_id.is_some() {
+                        "Envio como está disponível só para texto"
                     } else {
                         "Conecte-se para gravar uma mensagem de voz"
                     },
@@ -8992,7 +9286,12 @@ impl CacheChat {
                                 caption: text,
                                 reply,
                             },
-                            _ => Request::Send { peer, text, reply },
+                            _ => Request::Send {
+                                peer,
+                                text,
+                                reply,
+                                send_as_id,
+                            },
                         }
                     }
                 };

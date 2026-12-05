@@ -79,6 +79,10 @@ fn main() -> eframe::Result {
     let login_fixture =
         login_phone_fixture || login_code_fixture || login_password_fixture || login_qr_fixture;
     let attachment_queue_fixture = std::env::args().any(|arg| arg == "--fixture-attachment-queue");
+    let service_messages_fixture = std::env::args().any(|arg| {
+        matches!(arg.as_str(), "--fixture-service-messages" | "--fixture-service-channel")
+    });
+    let service_channel_fixture = std::env::args().any(|arg| arg == "--fixture-service-channel");
     let live = !typing_preview_fixture
         && !reply_preview_fixture
         && !document_fixture
@@ -103,6 +107,7 @@ fn main() -> eframe::Result {
         && !italic_entities_fixture
         && !login_fixture
         && !attachment_queue_fixture
+        && !service_messages_fixture
         && std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
@@ -154,11 +159,14 @@ fn main() -> eframe::Result {
         || italic_entities_fixture
         || login_fixture
         || attachment_queue_fixture
+        || service_messages_fixture
         || history_scrollbar_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
     let title = if history_scrollbar_fixture {
         "Oxigram · egui · barra de rolagem de demonstração"
+    } else if service_messages_fixture {
+        "Oxigram · egui · mensagens de serviço de demonstração"
     } else if attachment_queue_fixture {
         "Oxigram · egui · fila de anexos de demonstração"
     } else if connection_status_fixture {
@@ -220,6 +228,8 @@ fn main() -> eframe::Result {
     };
     let app_id = if history_scrollbar_fixture {
         "app.oxigram.egui.history-scrollbar-preview"
+    } else if service_messages_fixture {
+        "app.oxigram.egui.service-messages-preview"
     } else if attachment_queue_fixture {
         "app.oxigram.egui.attachment-queue-preview"
     } else if connection_status_fixture {
@@ -358,6 +368,8 @@ fn main() -> eframe::Result {
                     chat_context_actions_fixture,
                     history_scrollbar_fixture,
                     login_qr_fixture,
+                    service_messages_fixture,
+                    service_channel_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

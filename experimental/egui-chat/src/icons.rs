@@ -1,8 +1,11 @@
+use std::collections::HashMap;
+
 use eframe::egui::{
-    self, Color32, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, Ui, vec2,
+    self, Color32, Painter, Pos2, Rect, Response, Sense, Shape, Stroke, StrokeKind, TextureHandle,
+    TextureOptions, Ui, vec2,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Icon {
     // Navigation / Shell
     Menu,
@@ -65,7 +68,95 @@ pub enum Icon {
     Wallpaper,
 }
 
+#[derive(Clone, Default)]
+struct SvgTextureCache(HashMap<(Icon, u16), TextureHandle>);
+
+fn svg_source(icon: Icon) -> Option<&'static str> {
+    Some(match icon {
+        Icon::Menu => include_str!(
+            "../assets/telegram-desktop-icons/Telegram/Resources/icons/wallet/menu_bars.svg"
+        ),
+        Icon::InfoSidebar => include_str!(
+            "../assets/telegram-desktop-icons/Telegram/Resources/icons/chat/menu_sidebar1.svg"
+        ),
+        Icon::Attach => include_str!(
+            "../assets/telegram-desktop-icons/Telegram/Resources/icons/menu/rich/media_add.svg"
+        ),
+        Icon::Emoji => include_str!(
+            "../assets/telegram-desktop-icons/Telegram/Resources/icons/menu/rich/emoji.svg"
+        ),
+        Icon::Send => include_str!(
+            "../assets/telegram-desktop-icons/Telegram/Resources/icons/menu/rich/send.svg"
+        ),
+        _ => return None,
+    })
+}
+
+fn svg_texture(p: &Painter, icon: Icon, svg: &str, size: f32) -> Option<TextureHandle> {
+    let pixels = (size * p.pixels_per_point()).round().clamp(1.0, 512.0) as u16;
+    let key = (icon, pixels);
+    let cache_id = egui::Id::unique("oxigram.telegram-desktop-svg-icons");
+    if let Some(texture) = p.ctx().data_mut(|data| {
+        data.get_temp_mut_or_default::<SvgTextureCache>(cache_id)
+            .0
+            .get(&key)
+            .cloned()
+    }) {
+        return Some(texture);
+    }
+
+    let image = rasterize_svg(svg, pixels)?;
+    let texture = p.ctx().load_texture(
+        format!("telegram-desktop-{icon:?}-{pixels}"),
+        image,
+        TextureOptions::LINEAR,
+    );
+    p.ctx().data_mut(|data| {
+        data.get_temp_mut_or_default::<SvgTextureCache>(cache_id)
+            .0
+            .insert(key, texture.clone());
+    });
+    Some(texture)
+}
+
+fn rasterize_svg(svg: &str, size: u16) -> Option<egui::ColorImage> {
+    let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &resvg::usvg::Options::default())
+        .ok()?;
+    let size_px = u32::from(size);
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(size_px, size_px)?;
+    let svg_size = tree.size();
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(
+            size_px as f32 / svg_size.width(),
+            size_px as f32 / svg_size.height(),
+        ),
+        &mut pixmap.as_mut(),
+    );
+
+    let mut rgba = pixmap.data().to_vec();
+    for pixel in rgba.chunks_exact_mut(4) {
+        pixel[..3].fill(255);
+    }
+    Some(egui::ColorImage::from_rgba_unmultiplied(
+        [usize::from(size), usize::from(size)],
+        &rgba,
+    ))
+}
+
 pub fn draw(p: &Painter, center: Pos2, icon: Icon, size: f32, color: Color32) {
+    if let Some(svg) = svg_source(icon)
+        && let Some(texture) = svg_texture(p, icon, svg, size)
+    {
+        p.image(
+            texture.id(),
+            Rect::from_center_size(center, vec2(size, size)),
+            Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+            color,
+        );
+        return;
+    }
+
     let s = size / 20.0;
     let stroke = Stroke::new((1.65 * s).max(1.2), color);
     let thin = Stroke::new((1.35 * s).max(1.0), color);
@@ -92,11 +183,7 @@ pub fn draw(p: &Painter, center: Pos2, icon: Icon, size: f32, color: Color32) {
     };
 
     match icon {
-        Icon::Menu => {
-            for y in [-5.0, 0.0, 5.0] {
-                poly(&[(-7.5, y), (7.5, y)], stroke);
-            }
-        }
+        Icon::Menu => {}
         Icon::Search => {
             p.circle_stroke(pt(-1.5, -1.5), 5.6 * s, stroke);
             poly(&[(2.7, 2.7), (7.2, 7.2)], stroke);
@@ -109,10 +196,7 @@ pub fn draw(p: &Painter, center: Pos2, icon: Icon, size: f32, color: Color32) {
             poly(&[(-7.0, 0.0), (7.0, 0.0)], stroke);
             poly(&[(-1.0, -6.0), (-7.0, 0.0), (-1.0, 6.0)], stroke);
         }
-        Icon::InfoSidebar => {
-            rect_s(0.0, 0.0, 16.0, 13.5, 2.5, stroke);
-            poly(&[(2.8, -6.7), (2.8, 6.7)], stroke);
-        }
+        Icon::InfoSidebar => {}
         Icon::More => {
             for y in [-5.2, 0.0, 5.2] {
                 p.circle_filled(pt(0.0, y), 1.45 * s, color);
@@ -227,38 +311,12 @@ pub fn draw(p: &Painter, center: Pos2, icon: Icon, size: f32, color: Color32) {
         Icon::Unread => {
             p.circle_filled(center, 4.8 * s, color);
         }
-        Icon::Attach => {
-            poly(
-                &[
-                    (4.8, -3.5),
-                    (-2.5, 3.8),
-                    (-4.8, 3.8),
-                    (-5.8, 2.5),
-                    (-5.8, 0.5),
-                    (2.2, -7.5),
-                    (5.0, -7.5),
-                    (7.0, -5.5),
-                    (7.0, -2.5),
-                    (-1.5, 6.0),
-                    (-4.8, 7.2),
-                    (-7.2, 5.0),
-                ],
-                stroke,
-            );
-        }
+        Icon::Attach => {}
         Icon::BotCommands => {
             rect_s(0.0, 0.0, 15.0, 15.0, 3.5, stroke);
             poly(&[(-2.2, 4.2), (2.2, -4.2)], stroke);
         }
-        Icon::Emoji => {
-            p.circle_stroke(center, 7.6 * s, stroke);
-            p.circle_filled(pt(-2.6, -1.8), 1.15 * s, color);
-            p.circle_filled(pt(2.6, -1.8), 1.15 * s, color);
-            poly(
-                &[(-3.4, 1.8), (-1.5, 3.5), (1.5, 3.5), (3.4, 1.8)],
-                thin,
-            );
-        }
+        Icon::Emoji => {}
         Icon::Mic => {
             rect_s(0.0, -2.6, 5.8, 9.2, 2.9, stroke);
             poly(
@@ -276,20 +334,7 @@ pub fn draw(p: &Painter, center: Pos2, icon: Icon, size: f32, color: Color32) {
             poly(&[(0.0, 4.8), (0.0, 8.0)], stroke);
             poly(&[(-3.2, 8.0), (3.2, 8.0)], stroke);
         }
-        Icon::Send => {
-            p.add(Shape::convex_polygon(
-                vec![
-                    pt(-8.5, -7.2),
-                    pt(9.0, 0.0),
-                    pt(-8.5, 7.2),
-                    pt(-5.2, 1.2),
-                    pt(2.8, 0.0),
-                    pt(-5.2, -1.2),
-                ],
-                color,
-                Stroke::NONE,
-            ));
-        }
+        Icon::Send => {}
         Icon::SaveCheck => {
             poly(&[(-6.5, 0.5), (-1.8, 5.2), (7.2, -4.8)], Stroke::new(2.1 * s, color));
         }

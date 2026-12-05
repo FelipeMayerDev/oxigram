@@ -741,6 +741,7 @@ enum Request {
     CacheSize,
     ClearCache,
     Contacts,
+    SaveFolder(Folder),
     Avatar {
         peer: i64,
         photo: i64,
@@ -913,6 +914,7 @@ enum Update {
     CacheCleared(u64),
     Contacts(Result<Vec<actions::Contact>, String>),
     Folders(Result<Vec<Folder>, String>),
+    FolderSaved(Result<Vec<Folder>, String>),
     PeerInfo(i64, Result<online::PeerInfo, String>),
     GroupMembers(i64, Result<Vec<online::GroupMember>, String>),
     SendAsPeers(i64, Result<Vec<online::SendAsIdentity>, String>),
@@ -977,6 +979,38 @@ enum Update {
     Action(Result<(), String>),
     SignedOut(Result<(), String>),
     Locked,
+}
+
+#[derive(Clone)]
+struct FolderEditor {
+    folder: Folder,
+    query: String,
+    error: Option<String>,
+}
+
+impl FolderEditor {
+    fn new(folder: Option<&Folder>) -> Self {
+        Self {
+            folder: folder.cloned().unwrap_or(Folder {
+                id: 0,
+                title: String::new(),
+                editable: true,
+                emoticon: None,
+                contacts: true,
+                non_contacts: false,
+                groups: true,
+                channels: true,
+                bots: false,
+                exclude_muted: false,
+                exclude_read: false,
+                exclude_archived: true,
+                include: Vec::new(),
+                exclude: Vec::new(),
+            }),
+            query: String::new(),
+            error: None,
+        }
+    }
 }
 
 /// A passcode is held only until the core unlock attempt finishes. It is never
@@ -1590,6 +1624,7 @@ fn folder_unread_fixture_data() -> (Vec<DialogRow>, Vec<Folder>) {
         Folder {
             id: 1,
             title: "Equipe".into(),
+            editable: true,
             emoticon: None,
             contacts: false,
             non_contacts: false,
@@ -1605,6 +1640,7 @@ fn folder_unread_fixture_data() -> (Vec<DialogRow>, Vec<Folder>) {
         Folder {
             id: 2,
             title: "Projetos".into(),
+            editable: true,
             emoticon: None,
             contacts: true,
             non_contacts: false,
@@ -1620,6 +1656,7 @@ fn folder_unread_fixture_data() -> (Vec<DialogRow>, Vec<Folder>) {
         Folder {
             id: 3,
             title: "Não lidas".into(),
+            editable: true,
             emoticon: None,
             contacts: true,
             non_contacts: true,
@@ -2551,6 +2588,7 @@ fn worker(
                     }),
                 },
                 Request::Contacts
+                | Request::SaveFolder(_)
                 | Request::NotificationPreferences(_)
                 | Request::ActiveChat(_)
                 | Request::RequestCode(_)
@@ -3025,6 +3063,12 @@ fn online_worker(
                     .block_on(actions::contacts(&telegram))
                     .map_err(live_error);
                 sink.publish(Update::Contacts(contacts));
+            }
+            Request::SaveFolder(folder) => {
+                let result = runtime
+                    .block_on(online::save_folder(&telegram, &folder))
+                    .map_err(live_error);
+                sink.publish(Update::FolderSaved(result));
             }
             Request::PeerInfo(peer) => {
                 let sink = sink.clone();
@@ -4838,6 +4882,9 @@ pub struct CacheChat {
     window_title: Option<String>,
     folders: Vec<Folder>,
     active_folder: Option<i32>,
+    folder_editor: Option<FolderEditor>,
+    folder_save_pending: bool,
+    folder_editor_fixture: bool,
     archived: bool,
     peer: Option<i64>,
     peer_info: HashMap<i64, online::PeerInfo>,
@@ -5174,6 +5221,7 @@ impl CacheChat {
         audio_fixture: bool,
         sticker_history_fixture: bool,
         folder_unread_fixture: bool,
+        folder_editor_fixture: bool,
         read_state_menu_fixture: bool,
         passcode_lock_fixture: bool,
         download_progress_fixture: bool,
@@ -5262,6 +5310,7 @@ impl CacheChat {
             || audio_fixture
             || sticker_history_fixture
             || folder_unread_fixture
+            || folder_editor_fixture
             || read_state_menu_fixture
             || chat_context_actions_fixture
             || chat_confirmation_fixture
@@ -5286,7 +5335,8 @@ impl CacheChat {
             || service_messages_fixture
             || tray_menu_fixture
             || history_scrollbar_fixture
-            || send_as_fixture;
+            || send_as_fixture
+            || folder_editor_fixture;
         let sticker_fixture_without_isolated_home = sticker_history_fixture
             && std::env::var_os("OXIGRAM_HOME").is_none();
         let local_cache_root = if viewer_filmstrip_fixture {
@@ -5318,6 +5368,7 @@ impl CacheChat {
             || tray_menu_fixture
             || responsive_columns_fixture
             || send_as_fixture
+            || folder_editor_fixture
         {
             None
         } else {
@@ -5408,6 +5459,9 @@ impl CacheChat {
             window_title: None,
             folders: Vec::new(),
             active_folder: None,
+            folder_editor: None,
+            folder_save_pending: false,
+            folder_editor_fixture,
             archived: false,
             peer: None,
             peer_info: HashMap::new(),
@@ -6140,6 +6194,20 @@ impl CacheChat {
             app.filter();
             app.more = false;
         }
+        if folder_editor_fixture {
+            let (dialogs, folders) = folder_unread_fixture_data();
+            app.dialogs = dialogs;
+            app.folders = folders;
+            app.active_folder = None;
+            app.archived = false;
+            app.chat_filter = ChatListFilter::All;
+            app.search.clear();
+            app.filter();
+            app.more = false;
+            app.folder_editor = Some(FolderEditor::new(
+                app.folders.iter().find(|folder| folder.id == 2),
+            ));
+        }
         if voice_recording_fixture {
             let peer = app.peer.unwrap_or(-71);
             app.voice = Some(VoiceDraft {
@@ -6503,6 +6571,18 @@ impl CacheChat {
         self.archived = false;
         self.search.clear();
         self.filter();
+    }
+
+    fn open_folder_editor(&mut self, id: Option<i32>) {
+        let existing = id.and_then(|id| self.folders.iter().find(|folder| folder.id == id));
+        if let Some(folder) = existing
+            && !folder.editable
+        {
+            self.folder_editor = Some(FolderEditor::new(Some(folder)));
+            return;
+        }
+        self.folder_editor = Some(FolderEditor::new(existing));
+        self.folder_save_pending = false;
     }
 
     fn open(&mut self, peer: i64) {
@@ -7238,6 +7318,28 @@ impl CacheChat {
                     self.filter();
                 }
                 Update::Folders(Err(err)) => self.error = Some(err),
+                Update::FolderSaved(result) => {
+                    self.folder_save_pending = false;
+                    match result {
+                        Ok(folders) => {
+                            self.folders = folders;
+                            if self
+                                .active_folder
+                                .is_some_and(|id| !self.folders.iter().any(|folder| folder.id == id))
+                            {
+                                self.active_folder = None;
+                            }
+                            self.folder_editor = None;
+                            self.filter();
+                            self.notify("Folder saved to Telegram.");
+                        }
+                        Err(error) => {
+                            if let Some(editor) = self.folder_editor.as_mut() {
+                                editor.error = Some(error);
+                            }
+                        }
+                    }
+                }
                 Update::PeerInfo(peer, result) => match result {
                     Ok(info) => {
                         self.peer_info.insert(peer, info);
@@ -11379,6 +11481,213 @@ impl CacheChat {
         }
     }
 
+    fn folder_editor_window(&mut self, ctx: &egui::Context) {
+        let Some(mut editor) = self.folder_editor.take() else {
+            return;
+        };
+        let mut peers: Vec<(i64, String, String)> = self
+            .dialogs
+            .iter()
+            .map(|row| {
+                (
+                    row.id,
+                    dialog_title(row).to_owned(),
+                    match row.kind.as_str() {
+                        "group" => "Grupo".to_owned(),
+                        "channel" => "Canal".to_owned(),
+                        "saved" => "Mensagens salvas".to_owned(),
+                        _ if row.bot => "Bot".to_owned(),
+                        _ if row.contact => "Contato".to_owned(),
+                        _ => "Pessoa".to_owned(),
+                    },
+                )
+            })
+            .collect();
+        let mut candidate_ids: HashSet<i64> = peers.iter().map(|(id, _, _)| *id).collect();
+        for id in editor.folder.include.iter().chain(&editor.folder.exclude) {
+            if candidate_ids.insert(*id) {
+                peers.push((*id, format!("Conversa {id}"), "não carregada".into()));
+            }
+        }
+        peers.sort_by(|a, b| {
+            let selected = |id: i64| {
+                editor.folder.include.contains(&id) || editor.folder.exclude.contains(&id)
+            };
+            selected(b.0)
+                .cmp(&selected(a.0))
+                .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
+        });
+
+        let theme = crate::dev_style::current(ctx);
+        let frame = egui::Frame::popup(&ctx.global_style())
+            .fill(theme.colors.window_bg)
+            .inner_margin(egui::Margin::same(20))
+            .corner_radius(10)
+            .stroke(egui::Stroke::new(1.0, theme.colors.border));
+        let create = editor.folder.id == 0;
+        let title = if create { "Nova pasta" } else { "Editar pasta" };
+        let title_valid = !editor.folder.title.trim().is_empty()
+            && editor.folder.title.encode_utf16().count() <= 12;
+        let folder_limit = create && self.folders.iter().filter(|folder| folder.editable).count() >= 10;
+        let can_save = self.live
+            && self.connected
+            && !self.folder_editor_fixture
+            && editor.folder.editable
+            && !self.folder_save_pending
+            && title_valid
+            && !folder_limit;
+        let mut close = false;
+        let mut save = false;
+        let modal = egui::Modal::new(egui::Id::unique("chat_folder_editor"))
+            .frame(frame)
+            .backdrop_color(Color32::from_black_alpha(170))
+            .show(ctx, |ui| {
+                ui.set_width(780.0);
+                ui.heading(title);
+                ui.add_space(8.0);
+                ui.label("Nome da pasta");
+                ui.add(
+                    egui::TextEdit::singleline(&mut editor.folder.title)
+                        .hint_text("Ex.: Projetos")
+                        .char_limit(12)
+                        .desired_width(f32::INFINITY),
+                );
+                ui.add_space(12.0);
+                ui.label(egui::RichText::new("Tipos de conversa").strong());
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut editor.folder.contacts, "Contatos");
+                    ui.checkbox(&mut editor.folder.non_contacts, "Não contatos");
+                    ui.checkbox(&mut editor.folder.groups, "Grupos");
+                    ui.checkbox(&mut editor.folder.channels, "Canais");
+                    ui.checkbox(&mut editor.folder.bots, "Bots");
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut editor.folder.exclude_muted, "Excluir silenciadas");
+                    ui.checkbox(&mut editor.folder.exclude_read, "Excluir lidas");
+                    ui.checkbox(&mut editor.folder.exclude_archived, "Excluir arquivadas");
+                });
+                ui.add_space(8.0);
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Incluir ou excluir conversas").strong());
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            ui.add(
+                                egui::TextEdit::singleline(&mut editor.query)
+                                    .hint_text("Buscar conversas")
+                                    .desired_width(190.0),
+                            );
+                        },
+                    );
+                });
+                ui.weak("Selecione regras individuais; conversas excluídas sempre ficam de fora.");
+                let matching = peers
+                    .iter()
+                    .filter(|(_, name, kind)| {
+                        editor.query.trim().is_empty()
+                            || name
+                                .to_lowercase()
+                                .contains(&editor.query.trim().to_lowercase())
+                            || kind
+                                .to_lowercase()
+                                .contains(&editor.query.trim().to_lowercase())
+                    })
+                    .collect::<Vec<_>>();
+                let has_matching = !matching.is_empty();
+                egui::ScrollArea::vertical()
+                    .id_salt("chat_folder_peer_rules")
+                    .max_height(280.0)
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for (id, name, kind) in matching {
+                            ui.horizontal(|ui| {
+                                ui.label(name);
+                                ui.weak(kind);
+                                ui.with_layout(
+                                    egui::Layout::right_to_left(egui::Align::Center),
+                                    |ui| {
+                                        let excluded = editor.folder.exclude.contains(id);
+                                        if ui.selectable_label(excluded, "Excluir").clicked() {
+                                            if excluded {
+                                                editor.folder.exclude.retain(|peer| peer != id);
+                                            } else if !editor.folder.exclude.contains(id) {
+                                                editor.folder.exclude.push(*id);
+                                            }
+                                        }
+                                        let included = editor.folder.include.contains(id);
+                                        if ui.selectable_label(included, "Incluir").clicked() {
+                                            if included {
+                                                editor.folder.include.retain(|peer| peer != id);
+                                            } else if !editor.folder.include.contains(id) {
+                                                editor.folder.include.push(*id);
+                                            }
+                                        }
+                                    },
+                                );
+                            });
+                            ui.separator();
+                        }
+                        if !has_matching {
+                            ui.add_space(12.0);
+                            ui.weak("Nenhuma conversa encontrada.");
+                        }
+                    });
+
+                if self.folder_editor_fixture {
+                    ui.add_space(4.0);
+                    ui.weak("Prévia sintética: nenhuma alteração será enviada ao Telegram.");
+                } else if !editor.folder.editable {
+                    ui.add_space(4.0);
+                    ui.weak("Listas compartilhadas não podem ser editadas como pastas.");
+                } else if !self.live || !self.connected {
+                    ui.add_space(4.0);
+                    ui.weak("Conecte-se ao Telegram para salvar esta pasta.");
+                }
+                if folder_limit {
+                    ui.colored_label(theme.colors.danger, "O Telegram permite até 10 pastas.");
+                }
+                if let Some(error) = editor.error.as_deref() {
+                    ui.colored_label(theme.colors.danger, error);
+                }
+                ui.add_space(12.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancelar").clicked() {
+                        close = true;
+                    }
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            let label = if self.folder_save_pending {
+                                "Salvando…"
+                            } else {
+                                "Salvar pasta"
+                            };
+                            if ui.add_enabled(can_save, egui::Button::new(label)).clicked() {
+                                save = true;
+                            }
+                        },
+                    );
+                });
+            });
+        if modal.should_close() {
+            close = true;
+        }
+        if save && can_save {
+            editor.folder.title = editor.folder.title.trim().to_owned();
+            if self.request.send(Request::SaveFolder(editor.folder.clone())).is_ok() {
+                self.folder_save_pending = true;
+            } else {
+                editor.error = Some("Não foi possível iniciar o salvamento.".into());
+            }
+        }
+        if !close {
+            self.folder_editor = Some(editor);
+        } else {
+            self.folder_save_pending = false;
+        }
+    }
+
     fn selected_message_text(&self) -> String {
         self.history
             .iter()
@@ -12014,6 +12323,7 @@ impl CacheChat {
                 self.enter_global_search();
             }
         }
+        let mut edit_folder = None;
         if !self.archived {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.0;
@@ -12056,6 +12366,12 @@ impl CacheChat {
                             selected,
                             egui::RichText::new(title).size(theme.typography.small),
                         );
+                        response.context_menu(|ui| {
+                            if ui.button("Editar pasta").clicked() {
+                                edit_folder = Some(Some(id));
+                                ui.close();
+                            }
+                        });
                         let badge_clicked = if unread > 0 {
                             let width = crate::widgets::badge_width(ui.painter(), unread)
                                 .unwrap_or(19.0);
@@ -12082,7 +12398,13 @@ impl CacheChat {
                         }
                     }
                 }
+                if ui.small_button("+").on_hover_text("Criar pasta").clicked() {
+                    edit_folder = Some(None);
+                }
             });
+        }
+        if let Some(id) = edit_folder {
+            self.open_folder_editor(id);
         }
         if !self.archived && self.search.is_empty() && self.dialogs.iter().any(|row| row.archived) {
             let (rect, response) = ui.allocate_exact_size(
@@ -15503,6 +15825,7 @@ impl eframe::App for CacheChat {
         self.settings_window(ui.ctx());
         self.logout_confirmation(ui.ctx());
         self.chat_context_confirmation_window(ui.ctx());
+        self.folder_editor_window(ui.ctx());
         if let Some((message, expires)) = self.notice.as_ref() {
             if let Some(remaining) = expires.checked_duration_since(Instant::now()) {
                 ui.ctx().request_repaint_after(remaining);

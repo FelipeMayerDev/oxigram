@@ -156,6 +156,7 @@ mod tests {
         Folder {
             id: 2,
             title: "Работа".into(),
+            editable: true,
             emoticon: None,
             contacts: true,
             non_contacts: false,

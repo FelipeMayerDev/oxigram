@@ -60,6 +60,16 @@ Na execução conectada, o menu restaura a janela, silencia ou reativa todas as 
 
 ## Histórico local
 
+O editor de pastas permite criar e alterar o nome, os tipos de conversa e as regras de inclusão e exclusão. As alterações salvas são enviadas ao Telegram pelo núcleo; listas compartilhadas ficam somente para leitura neste editor. Para conferir a tela com conversas sintéticas, sem conectar ou modificar uma conta, use diretórios isolados:
+
+```sh
+folder_editor_root=$(mktemp -d)
+mkdir -p "$folder_editor_root/home" "$folder_editor_root/data"
+OXIGRAM_HOME="$folder_editor_root/home" XDG_DATA_HOME="$folder_editor_root/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-folder-editor
+```
+
+![Editor sintético de pastas](screenshots/folder-editor.png)
+
 Para conferir o divisor antes da primeira mensagem recebida não lida, rode a conversa fictícia em cache-only. Ela usa um limite de leitura sintético e não abre um perfil nem se conecta à rede:
 
 ```sh

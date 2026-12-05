@@ -101,6 +101,7 @@ fn main() -> eframe::Result {
     let login_fixture =
         login_phone_fixture || login_code_fixture || login_password_fixture || login_qr_fixture;
     let attachment_queue_fixture = std::env::args().any(|arg| arg == "--fixture-attachment-queue");
+    let folder_editor_fixture = std::env::args().any(|arg| arg == "--fixture-folder-editor");
     let service_messages_fixture = std::env::args().any(|arg| {
         matches!(arg.as_str(), "--fixture-service-messages" | "--fixture-service-channel")
     });
@@ -138,6 +139,7 @@ fn main() -> eframe::Result {
         || media_fixture
         || shared_media_fixture
         || folder_unread_fixture
+        || folder_editor_fixture
         || special_media_fixture
         || mute_durations_fixture
         || audio_fixture
@@ -162,6 +164,7 @@ fn main() -> eframe::Result {
         || italic_entities_fixture
         || login_fixture
         || attachment_queue_fixture
+        || folder_editor_fixture
         || service_messages_fixture
         || tray_menu_fixture
         || history_scrollbar_fixture
@@ -181,6 +184,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · system startup settings preview"
     } else if responsive_columns_fixture {
         "Oxigram · egui · colunas responsivas de demonstração"
+    } else if folder_editor_fixture {
+        "Oxigram · egui · editor de pastas sintético"
     } else if attachment_queue_fixture {
         "Oxigram · egui · fila de anexos de demonstração"
     } else if connection_status_fixture {
@@ -261,6 +266,8 @@ fn main() -> eframe::Result {
             Some("large") => "app.oxigram.egui.responsive-columns-large-preview",
             _ => "app.oxigram.egui.responsive-columns-preview",
         }
+    } else if folder_editor_fixture {
+        "app.oxigram.egui.folder-editor-preview"
     } else if attachment_queue_fixture {
         "app.oxigram.egui.attachment-queue-preview"
     } else if connection_status_fixture {
@@ -395,6 +402,7 @@ fn main() -> eframe::Result {
                     audio_fixture,
                     sticker_history_fixture,
                     folder_unread_fixture,
+                    folder_editor_fixture,
                     read_state_menu_fixture,
                     passcode_lock_fixture,
                     download_progress_fixture,

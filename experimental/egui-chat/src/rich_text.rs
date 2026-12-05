@@ -44,7 +44,14 @@ pub fn build_message_job_with_theme(
     revealed_spoiler: bool,
     max_width: f32,
     colors: Palette,
+    message_scale: f32,
 ) -> (LayoutJob, Vec<LinkSpan>, bool) {
+    let mut message = appearance::themed_font(ctx, appearance::STYLE_MESSAGE);
+    let mut strong_message = appearance::themed_font(ctx, appearance::STYLE_MESSAGE_STRONG);
+    let mut monospace = appearance::themed_font(ctx, appearance::STYLE_MONOSPACE);
+    message.size *= message_scale;
+    strong_message.size *= message_scale;
+    monospace.size *= message_scale;
     build_message_job_with_fonts(
         text,
         entities,
@@ -52,9 +59,58 @@ pub fn build_message_job_with_theme(
         revealed_spoiler,
         max_width,
         colors,
-        appearance::themed_font(ctx, appearance::STYLE_MESSAGE),
-        appearance::themed_font(ctx, appearance::STYLE_MESSAGE_STRONG),
-        appearance::themed_font(ctx, appearance::STYLE_MONOSPACE),
+        message,
+        strong_message,
+        monospace,
+    )
+}
+
+pub fn is_emoji_only(text: &str) -> bool {
+    let has_keycap = text.contains('\u{20e3}');
+    let mut has_emoji = false;
+    for ch in text.chars() {
+        if ch.is_whitespace() || is_emoji_continuation(ch) {
+            continue;
+        }
+        if is_emoji_base(ch) {
+            has_emoji = true;
+            continue;
+        }
+        if has_keycap && matches!(ch, '#' | '*' | '0'..='9') {
+            continue;
+        }
+        return false;
+    }
+    has_emoji
+}
+
+fn is_emoji_continuation(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x200d | 0xfe0e..=0xfe0f | 0x1f3fb..=0x1f3ff | 0xe0020..=0xe007f
+    )
+}
+
+fn is_emoji_base(ch: char) -> bool {
+    matches!(
+        ch as u32,
+        0x00a9
+            | 0x00ae
+            | 0x203c
+            | 0x2049
+            | 0x2122
+            | 0x2139
+            | 0x2194..=0x21ff
+            | 0x2300..=0x23ff
+            | 0x2460..=0x24ff
+            | 0x25a0..=0x27ff
+            | 0x2934..=0x2935
+            | 0x2b00..=0x2bff
+            | 0x3030
+            | 0x303d
+            | 0x3297
+            | 0x3299
+            | 0x1f000..=0x1faff
     )
 }
 

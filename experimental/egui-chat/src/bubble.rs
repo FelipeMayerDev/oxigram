@@ -247,6 +247,8 @@ impl Bubble {
         left_align_out: bool,
         revealed_spoiler: bool,
         theme: Theme,
+        message_scale: f32,
+        large_emoji: bool,
     ) -> Self {
         let row = &rows[index];
         let colors = theme.colors;
@@ -368,6 +370,12 @@ impl Bubble {
         let mut links = Vec::new();
         let mut has_spoiler = false;
         let body = if !row.text.is_empty() {
+            let message_scale = message_scale
+                * if large_emoji && rich_text::is_emoji_only(&row.text) {
+                    1.8
+                } else {
+                    1.0
+                };
             let (job, found_links, spoiler) = rich_text::build_message_job_with_theme(
                 ui.ctx(),
                 &row.text,
@@ -376,6 +384,7 @@ impl Bubble {
                 revealed_spoiler,
                 inner,
                 colors,
+                message_scale,
             );
             links = found_links;
             has_spoiler = spoiler;
@@ -688,6 +697,8 @@ impl Bubble {
         left_align_out: bool,
         revealed_spoiler: &std::collections::HashSet<(i64, i32)>,
         theme: Theme,
+        message_scale: f32,
+        large_emoji: bool,
     ) -> Self {
         let count = end - start;
         let columns = if count <= 4 { 2 } else { 3 };
@@ -716,6 +727,8 @@ impl Bubble {
             left_align_out,
             revealed_spoiler.contains(&(first.peer_id, first.id)),
             theme,
+            message_scale,
+            large_emoji,
         );
         if caption_index != start {
             let caption = Self::measure(
@@ -727,6 +740,8 @@ impl Bubble {
                 left_align_out,
                 revealed_spoiler.contains(&(rows[caption_index].peer_id, rows[caption_index].id)),
                 theme,
+                message_scale,
+                large_emoji,
             );
             bubble.body = caption.body;
             bubble.links = caption.links;
@@ -747,6 +762,8 @@ impl Bubble {
             left_align_out,
             false,
             theme,
+            message_scale,
+            large_emoji,
         );
         bubble.tail = last.tail;
         bubble.avatar = last.avatar;

@@ -18,6 +18,8 @@ mod icons;
 mod layout;
 mod photo_menu;
 mod rich_text;
+#[path = "../../../native/src/voice_recording.rs"]
+mod voice_recording;
 
 #[cfg(target_os = "linux")]
 #[allow(dead_code)]
@@ -40,6 +42,7 @@ fn main() -> eframe::Result {
     let poll_fixture = std::env::args().any(|arg| arg == "--fixture-poll");
     let audio_fixture = std::env::args().any(|arg| arg == "--fixture-audio-playback");
     let sticker_history_fixture = std::env::args().any(|arg| arg == "--fixture-sticker-history");
+    let voice_recording_fixture = std::env::args().any(|arg| arg == "--fixture-voice-recording");
     let read_state_menu_fixture = std::env::args().any(|arg| arg == "--fixture-read-state-menu");
     let passcode_lock_fixture = std::env::args().any(|arg| arg == "--fixture-passcode-lock");
     let download_progress_fixture = std::env::args()
@@ -48,6 +51,7 @@ fn main() -> eframe::Result {
         && !poll_fixture
         && !audio_fixture
         && !sticker_history_fixture
+        && !voice_recording_fixture
         && !read_state_menu_fixture
         && !passcode_lock_fixture
         && !download_progress_fixture
@@ -83,12 +87,15 @@ fn main() -> eframe::Result {
         || mute_durations_fixture
         || audio_fixture
         || sticker_history_fixture
+        || voice_recording_fixture
         || read_state_menu_fixture
         || passcode_lock_fixture
         || download_progress_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
-    let title = if read_state_menu_fixture {
+    let title = if voice_recording_fixture {
+        "Oxigram · egui · demonstração de gravação de voz"
+    } else if read_state_menu_fixture {
         "Oxigram · egui · status de leitura de demonstração"
     } else if sticker_history_fixture {
         "Oxigram · egui · stickers de demonstração"
@@ -111,7 +118,9 @@ fn main() -> eframe::Result {
     } else {
         "Oxigram · egui + FastFrame · release"
     };
-    let app_id = if read_state_menu_fixture {
+    let app_id = if voice_recording_fixture {
+        "app.oxigram.egui.voice-recording-preview"
+    } else if read_state_menu_fixture {
         "app.oxigram.egui.read-state-menu-preview"
     } else if sticker_history_fixture {
         "app.oxigram.egui.sticker-history-preview"
@@ -181,6 +190,7 @@ fn main() -> eframe::Result {
                     read_state_menu_fixture,
                     passcode_lock_fixture,
                     download_progress_fixture,
+                    voice_recording_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

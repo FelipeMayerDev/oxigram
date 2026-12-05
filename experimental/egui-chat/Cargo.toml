@@ -22,6 +22,9 @@ fastframe-fonts = { git = "https://github.com/crmne/fastframe", tag = "v0.18.0" 
 image = { version = "0.25", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 rfd = { version = "0.16", default-features = false, features = ["xdg-portal", "tokio"] }
 zeroize = "1"
+cpal = "0.16"
+opus = "0.4"
+ogg = "0.9"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gstreamer = "0.25"

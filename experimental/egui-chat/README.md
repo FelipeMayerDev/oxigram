@@ -130,6 +130,15 @@ Para conferir o estado visual de um download em andamento sem iniciar um downloa
 cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-download-progress
 ```
 
+Para pré-visualizar o composer de mensagem de voz sem abrir o microfone nem uma conta, use a fixture cache-only estática:
+
+```sh
+sandbox=$(mktemp -d)
+mkdir -p "$sandbox/home" "$sandbox/data"
+OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-voice-recording
+```
+
+No modo conectado, o botão de microfone só inicia a captura após um clique. **Parar** prepara a gravação para pré-visualização; **Enviar** usa o mesmo envio de voz do cliente nativo, e **Cancelar** descarta a captura ou a prévia.
 ## Sessão do Telegram
 
 ```sh

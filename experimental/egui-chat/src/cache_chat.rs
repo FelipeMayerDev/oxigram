@@ -16,6 +16,7 @@ use oxigram_core::{
     updates::{EventSink, UiEvent},
 };
 use rusqlite::{Connection, OpenFlags};
+use zeroize::Zeroize;
 
 use crate::appearance::{self, FolderAvatar, Icon, icon_button};
 use crate::bubble::Bubble;
@@ -614,6 +615,8 @@ impl Profile {
 }
 
 enum Request {
+    Lock,
+    Unlock(PasscodeSecret),
     Dialogs,
     Contacts,
     Avatar {
@@ -729,6 +732,10 @@ enum Request {
 }
 
 enum Update {
+    PasscodeAvailable(bool),
+    Unlock(Result<(), String>),
+    LockFailed(String),
+    LockUnavailable(String),
     Dialogs(Result<Vec<DialogRow>, String>),
     Contacts(Result<Vec<actions::Contact>, String>),
     Folders(Result<Vec<Folder>, String>),
@@ -779,6 +786,22 @@ enum Update {
     Action(Result<(), String>),
     SignedOut(Result<(), String>),
     Locked,
+}
+
+/// A passcode is held only until the core unlock attempt finishes. It is never
+/// formatted, cloned, or included in an update sent back to the UI.
+struct PasscodeSecret(String);
+
+impl PasscodeSecret {
+    fn expose(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Drop for PasscodeSecret {
+    fn drop(&mut self) {
+        self.0.zeroize();
+    }
 }
 
 enum PhotoOutput {
@@ -1652,6 +1675,8 @@ fn worker(ctx: egui::Context, live: bool) -> (mpsc::Sender<Request>, mpsc::Recei
                 | Request::PeerInfo(_)
                 | Request::GroupMembers(_)
                 | Request::BotCommands(_)
+                | Request::Lock
+                | Request::Unlock(_)
                 | Request::SignOut => continue,
                 Request::Image { key, original } => Update::Image(
                     key,
@@ -1703,6 +1728,18 @@ fn live_error(error: oxigram_core::error::UiError) -> String {
     }
 }
 
+fn passcode_error(error: &oxigram_core::error::UiError) -> String {
+    match error.code.as_str() {
+        "PASSCODE_WRONG" => "Código incorreto. Tente novamente.".into(),
+        "PASSCODE_WAIT" => format!(
+            "Muitas tentativas. Aguarde {} s antes de tentar novamente.",
+            error.wait_seconds.unwrap_or(1)
+        ),
+        "PASSCODE_DAMAGED" => "Os dados criptografados não podem ser lidos.".into(),
+        _ => error.message.clone(),
+    }
+}
+
 fn online_worker(
     profile: Result<Profile, String>,
     ctx: egui::Context,
@@ -1717,8 +1754,19 @@ fn online_worker(
             return;
         }
     };
-    if profile.protected() {
-        sink.publish(Update::Locked);
+    // Create the core handle before checking the locked state. Its constructor
+    // recognizes the existing core vault; the client must not read the DB or
+    // maintain its own passcode store.
+    let telegram = Arc::new(Telegram::new(
+        profile.config.clone(),
+        profile.data.clone(),
+        profile.media.clone(),
+    ));
+    sink.publish(Update::PasscodeAvailable(telegram.passcode_on()));
+    if profile.protected() && (!telegram.passcode_on() || !telegram.is_locked()) {
+        sink.publish(Update::LockUnavailable(
+            "Este perfil está protegido, mas o cofre local não pode ser desbloqueado aqui.".into(),
+        ));
         return;
     }
     let runtime = match tokio::runtime::Builder::new_multi_thread()
@@ -1732,47 +1780,67 @@ fn online_worker(
             return;
         }
     };
-    let telegram = Arc::new(Telegram::new(
-        profile.config.clone(),
-        profile.data.clone(),
-        profile.media.clone(),
-    ));
     telegram.ui.attach(Box::new(sink.clone()));
     let mut connected = false;
     for request in requests {
+        let request = match request {
+            Request::Lock => {
+                match runtime.block_on(telegram.lock()) {
+                    Ok(UiState::Locked) => {
+                        connected = false;
+                        sink.publish(Update::Locked);
+                    }
+                    Ok(_) => sink.publish(Update::LockFailed(
+                        "O perfil não foi bloqueado pelo núcleo.".into(),
+                    )),
+                    Err(error) => sink.publish(Update::LockFailed(live_error(error))),
+                }
+                continue;
+            }
+            Request::Unlock(passcode) => {
+                let result = runtime
+                    .block_on(telegram.unlock(passcode.expose()))
+                    .map_err(|error| passcode_error(&error));
+                if result.is_ok() {
+                    connected = false;
+                }
+                sink.publish(Update::Unlock(result));
+                // `passcode` is zeroized on drop after the core attempt.
+                drop(passcode);
+                continue;
+            }
+            request => request,
+        };
         if !connected {
             if !matches!(request, Request::Dialogs) {
                 continue;
             }
-            let result = runtime.block_on(async {
+            let state = runtime.block_on(async {
                 match tokio::time::timeout(std::time::Duration::from_secs(15), telegram.state())
                     .await
                 {
-                    Ok(Ok(UiState::Ready { me })) => Ok(me.id),
-                    Ok(Ok(UiState::Locked)) => {
-                        Err("Este perfil está protegido. Abra-o no cliente Oxigram.".into())
-                    }
-                    Ok(Ok(_)) => Err(
-                        "Entre na conta pelo cliente Oxigram e feche-o antes de conectar aqui."
-                            .into(),
-                    ),
+                    Ok(Ok(state)) => Ok(state),
                     Ok(Err(error)) => Err(live_error(error)),
                     Err(_) => Err("Tempo de conexão esgotado. Tente novamente.".into()),
                 }
             });
-            connected = result.is_ok();
-            match result {
-                Ok(self_id) => {
+            match state {
+                Ok(UiState::Ready { me }) => {
+                    connected = true;
                     sink.publish(Update::Connected(Ok(())));
                     let folders_telegram = Arc::clone(&telegram);
                     let folders_sink = sink.clone();
                     runtime.spawn(async move {
-                        let folders = online::folders(&folders_telegram, self_id)
+                        let folders = online::folders(&folders_telegram, me.id)
                             .await
                             .map_err(live_error);
                         folders_sink.publish(Update::Folders(folders));
                     });
                 }
+                Ok(UiState::Locked) => sink.publish(Update::Locked),
+                Ok(_) => sink.publish(Update::Connected(Err(
+                    "Entre na conta pelo cliente Oxigram e feche-o antes de conectar aqui.".into(),
+                ))),
                 Err(error) => sink.publish(Update::Connected(Err(error))),
             }
             if !connected {
@@ -2244,6 +2312,7 @@ fn online_worker(
                     sink.publish(Update::Clip(key, result));
                 });
             }
+            Request::Lock | Request::Unlock(_) => unreachable!("handled before connection setup"),
         }
     }
 }
@@ -3501,6 +3570,12 @@ pub struct CacheChat {
     pending_avatars: std::collections::HashSet<(i64, i64)>,
     error: Option<String>,
     locked: bool,
+    passcode_enabled: bool,
+    unlock_available: bool,
+    passcode_input: String,
+    passcode_error: Option<String>,
+    passcode_busy: bool,
+    passcode_lock_fixture: bool,
     drawer_open: bool,
     settings_open: bool,
     settings_search: String,
@@ -3627,6 +3702,7 @@ impl CacheChat {
         audio_fixture: bool,
         folder_unread_fixture: bool,
         read_state_menu_fixture: bool,
+        passcode_lock_fixture: bool,
     ) -> Self {
         let interface_scale_preference = preferences
             .interface_scale
@@ -3651,8 +3727,9 @@ impl CacheChat {
             || mute_durations_fixture
             || audio_fixture
             || folder_unread_fixture
-            || read_state_menu_fixture;
-        let local_cache_root = if read_state_menu_fixture {
+            || read_state_menu_fixture
+            || passcode_lock_fixture;
+        let local_cache_root = if read_state_menu_fixture || passcode_lock_fixture {
             None
         } else {
             Profile::locate().ok().map(|profile| profile.media)
@@ -3755,7 +3832,13 @@ impl CacheChat {
             avatar_order: VecDeque::new(),
             pending_avatars: Default::default(),
             error: audio_fixture_error,
-            locked: false,
+            locked: passcode_lock_fixture,
+            passcode_enabled: passcode_lock_fixture,
+            unlock_available: passcode_lock_fixture,
+            passcode_input: String::new(),
+            passcode_error: passcode_lock_fixture.then(|| "Código incorreto. Tente novamente.".into()),
+            passcode_busy: false,
+            passcode_lock_fixture,
             drawer_open: false,
             settings_open: settings_fixture,
             settings_search: String::new(),
@@ -3883,7 +3966,7 @@ impl CacheChat {
             app.dialogs = vec![unread, read];
             app.filter();
             app.more = false;
-        } else if synthetic_fixture {
+        } else if synthetic_fixture && !passcode_lock_fixture {
             let (mut dialog, mut history, pinned) = pinned_fixture_data();
             if mute_durations_fixture {
                 const FIXTURE_NOW: i64 = 1_796_400_000;
@@ -4596,9 +4679,230 @@ impl CacheChat {
         }
     }
 
+    fn clear_passcode_input(&mut self, ctx: &egui::Context) {
+        self.passcode_input.zeroize();
+        let id = egui::Id::unique("oxigram-passcode-input");
+        ctx.data_mut(|data| data.remove::<egui::text_edit::TextEditState>(id));
+        ctx.memory_mut(|memory| {
+            if memory.focused() == Some(id) {
+                memory.surrender_focus(id);
+                memory.stop_text_input();
+            }
+        });
+    }
+
+    fn clear_locked_view(&mut self, ctx: &egui::Context) {
+        self.dialogs.clear();
+        self.filtered.clear();
+        self.search.clear();
+        self.contacts.clear();
+        self.contacts_search.clear();
+        self.contacts_loading = false;
+        self.contacts_request_sent = false;
+        self.contacts_loaded = false;
+        self.contacts_error = None;
+        self.window_title = None;
+        self.folders.clear();
+        self.active_folder = None;
+        self.archived = false;
+        self.peer = None;
+        self.peer_info.clear();
+        self.peer_info_requested.clear();
+        self.peer_info_errors.clear();
+        self.shared_media_pending.clear();
+        self.shared_media.clear();
+        self.group_members.clear();
+        self.group_members_requested.clear();
+        self.group_members_errors.clear();
+        self.bot_commands.clear();
+        self.bot_commands_requested.clear();
+        self.bot_commands_errors.clear();
+        self.member_search.clear();
+        self.revision = self.revision.wrapping_add(1);
+        self.history.clear();
+        self.layout.clear();
+        self.offsets.clear();
+        self.offsets.push(0.0);
+        self.reply_highlight = None;
+        self.pending_jump = None;
+        self.scroll_to_message = None;
+        self.pinned = Pinned::default();
+        self.revealed_spoilers.clear();
+        self.history_established = false;
+        self.history_latest_id = None;
+        self.new_message_count = 0;
+        self.new_message_ids.clear();
+        self.pending = false;
+        self.more = false;
+        self.prepend = 0;
+        self.fixture_arrivals.clear();
+        self.fixture_started = None;
+        self.pictures = Pictures::new();
+        self.avatars.clear();
+        self.avatar_order.clear();
+        self.pending_avatars.clear();
+        self.error = None;
+        self.drawer_open = false;
+        self.settings_open = false;
+        self.settings_search.clear();
+        self.confirm_logout = false;
+        self.signing_out = false;
+        self.wallpaper_menu_open = false;
+        self.info_open = false;
+        self.shortcuts_open = false;
+        self.chat_menu_open = false;
+        self.connected = false;
+        self.drafts.clear();
+        self.draft_stashes.clear();
+        self.composing = None;
+        self.editing_draft = ComposerDraft::default();
+        self.sending = None;
+        self.attachments.clear();
+        self.picker = PickerState::new(ctx);
+        self.media_viewer = None;
+        self.media_viewer_transform.reset(None);
+        self.profile_photo_viewer = None;
+        self.confirm_delete = None;
+        self.forward = None;
+        self.forward_query.clear();
+        self.forward_target = None;
+        self.selection.clear();
+        self.photo_reactions.clear();
+        self.pending_photo_reactions.clear();
+        self.exporting_photo = false;
+        self.notice = None;
+        self.report = None;
+        self.report_flow = self.report_flow.wrapping_add(1);
+        self.search_open = false;
+        self.search_sequence = self.search_sequence.wrapping_add(1);
+        self.search_pending = false;
+        self.message_query.clear();
+        self.search_results.clear();
+        self.global_search_open = false;
+        self.global_query.clear();
+        self.global_sequence = self.global_sequence.wrapping_add(1);
+        self.global_pending = false;
+        self.global_due = None;
+        self.global_error = None;
+        self.global_chats.clear();
+        self.global_messages.clear();
+        self.global_total = 0;
+        self.global_focus_requested = false;
+        #[cfg(target_os = "linux")]
+        {
+            self.manual_clip = None;
+            self.wanted_clip = None;
+            self.pending_clip = None;
+            self.failed_clip = None;
+            self.playing = None;
+        }
+        self.clear_passcode_input(ctx);
+        self.passcode_busy = false;
+        ctx.memory_mut(|memory| memory.stop_text_input());
+        // TextEditState includes undo history; drop it with the other transient
+        // widget data so a cleared draft or search cannot be restored.
+        ctx.data_mut(|data| data.clear());
+    }
+
+    fn submit_passcode(&mut self, ctx: &egui::Context) {
+        if self.passcode_busy || !self.unlock_available {
+            self.clear_passcode_input(ctx);
+            return;
+        }
+        let mut passcode = std::mem::take(&mut self.passcode_input);
+        let id = egui::Id::unique("oxigram-passcode-input");
+        ctx.data_mut(|data| data.remove::<egui::text_edit::TextEditState>(id));
+        ctx.memory_mut(|memory| {
+            if memory.focused() == Some(id) {
+                memory.surrender_focus(id);
+                memory.stop_text_input();
+            }
+        });
+        if self.passcode_lock_fixture {
+            drop(PasscodeSecret(passcode));
+            self.passcode_error = Some("Código incorreto. Tente novamente.".into());
+            ctx.request_repaint();
+            return;
+        }
+        if passcode.is_empty() {
+            passcode.zeroize();
+            self.passcode_error = Some("Digite o código para desbloquear.".into());
+            return;
+        }
+        self.passcode_error = None;
+        self.passcode_busy = true;
+        if self
+            .request
+            .send(Request::Unlock(PasscodeSecret(std::mem::take(&mut passcode))))
+            .is_err()
+        {
+            passcode.zeroize();
+            self.passcode_busy = false;
+            self.passcode_error = Some("Não foi possível verificar o código agora.".into());
+        }
+        passcode.zeroize();
+        ctx.request_repaint();
+    }
+
+    fn lock_profile(&mut self, ctx: &egui::Context) {
+        if !self.passcode_enabled || self.passcode_lock_fixture || self.locked {
+            return;
+        }
+        self.locked = true;
+        self.unlock_available = true;
+        self.passcode_error = None;
+        self.clear_locked_view(ctx);
+        if self.request.send(Request::Lock).is_err() {
+            self.locked = false;
+            self.passcode_error = Some("Não foi possível bloquear este perfil.".into());
+            let _ = self.request.send(Request::Dialogs);
+        }
+    }
+
     fn receive(&mut self, ctx: &egui::Context) {
         while let Ok(update) = self.updates.try_recv() {
+            if self.locked
+                && !matches!(
+                    &update,
+                    Update::PasscodeAvailable(_)
+                        | Update::Unlock(_)
+                        | Update::LockFailed(_)
+                        | Update::LockUnavailable(_)
+                        | Update::Locked
+                )
+            {
+                continue;
+            }
             match update {
+                Update::PasscodeAvailable(enabled) => {
+                    self.passcode_enabled = enabled;
+                    self.unlock_available = enabled;
+                }
+                Update::Unlock(Ok(())) => {
+                    self.passcode_busy = false;
+                    self.passcode_error = None;
+                    self.locked = false;
+                    self.clear_passcode_input(ctx);
+                    let _ = self.request.send(Request::Dialogs);
+                }
+                Update::Unlock(Err(error)) => {
+                    self.passcode_busy = false;
+                    self.clear_passcode_input(ctx);
+                    self.passcode_error = Some(error);
+                }
+                Update::LockFailed(error) => {
+                    self.locked = false;
+                    self.passcode_busy = false;
+                    self.error = Some(format!("Não foi possível bloquear o perfil. {error}"));
+                    self.passcode_error = None;
+                    let _ = self.request.send(Request::Dialogs);
+                }
+                Update::LockUnavailable(error) => {
+                    self.locked = true;
+                    self.unlock_available = false;
+                    self.passcode_error = Some(error);
+                    self.clear_locked_view(ctx);
+                }
                 Update::Dialogs(Ok(dialogs)) => {
                     self.dialogs = dialogs;
                     self.filter();
@@ -4907,18 +5211,11 @@ impl CacheChat {
                 }
                 Update::Locked => {
                     self.locked = true;
-                    self.dialogs.clear();
-                    self.filtered.clear();
-                    self.contacts.clear();
-                    self.contacts_loading = false;
-                    self.contacts_request_sent = false;
-                    self.contacts_error = Some("Este perfil está protegido. Abra-o no cliente Oxigram.".into());
-                    self.history.clear();
-                    self.layout.clear();
-                    self.pictures = Pictures::new();
-                    self.avatars.clear();
-                    self.avatar_order.clear();
-                    self.pending_avatars.clear();
+                    self.passcode_busy = false;
+                    self.passcode_error = (!self.unlock_available).then(|| {
+                        "Abra este perfil no cliente Oxigram para desbloqueá-lo.".into()
+                    });
+                    self.clear_locked_view(ctx);
                 }
                 _ => {}
             }
@@ -6428,6 +6725,7 @@ impl CacheChat {
                     ("Ctrl+Alt+End", "Ir para a última conversa"),
                     ("Ctrl+Shift+↑ / ↓", "Pasta anterior ou próxima (conectado)"),
                     ("Ctrl+J", "Mostrar pessoas e contatos"),
+                    ("Ctrl+L", "Bloquear o perfil protegido"),
                     ("Ctrl+R", "Marcar conversa como lida"),
                     ("Ctrl+S", "Guardar ou restaurar rascunho"),
                     ("Ctrl+\\", "Abrir menu da conversa"),
@@ -9731,6 +10029,100 @@ fn visible(offsets: &[f32], top: f32, bottom: f32) -> std::ops::Range<usize> {
     start..end
 }
 
+impl CacheChat {
+    fn passcode_screen(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let theme = crate::dev_style::current(&ctx);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(theme.colors.window_bg))
+            .show(ui, |ui| {
+                let available = ui.available_size();
+                let card_width = available.x.min(430.0).max(300.0);
+                ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
+                    ui.add_space(((available.y - 390.0) * 0.5).max(24.0));
+                    egui::Frame::new()
+                        .fill(theme.colors.input_bg)
+                        .stroke(egui::Stroke::new(1.0, theme.colors.border))
+                        .corner_radius(16)
+                        .inner_margin(egui::Margin::same(30))
+                        .show(ui, |ui| {
+                            ui.set_width(card_width - 60.0);
+                            ui.vertical_centered(|ui| {
+                                ui.label(egui::RichText::new("🔒").size(38.0));
+                                ui.add_space(12.0);
+                                ui.heading("Perfil protegido");
+                                ui.add_space(6.0);
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Digite o código de acesso para continuar.",
+                                    )
+                                    .color(theme.colors.muted),
+                                );
+                                ui.add_space(24.0);
+
+                                if self.unlock_available {
+                                    let response = ui
+                                        .add_enabled_ui(!self.passcode_busy, |ui| {
+                                            ui.add_sized(
+                                                vec2(ui.available_width(), 44.0),
+                                                egui::TextEdit::singleline(
+                                                    &mut self.passcode_input,
+                                                )
+                                                .id(egui::Id::unique(
+                                                    "oxigram-passcode-input",
+                                                ))
+                                                .password(true)
+                                                .hint_text("Código de acesso"),
+                                            )
+                                        })
+                                        .inner;
+                                    let enter = response.has_focus()
+                                        && ui.input(|input| input.key_pressed(egui::Key::Enter));
+                                    if self.passcode_busy {
+                                        ui.add_space(12.0);
+                                        ui.horizontal(|ui| {
+                                            ui.spinner();
+                                            ui.label("Verificando código…");
+                                        });
+                                    }
+                                    if let Some(error) = &self.passcode_error {
+                                        ui.add_space(10.0);
+                                        ui.colored_label(theme.colors.danger, error);
+                                    }
+                                    ui.add_space(14.0);
+                                    let button_width = ui.available_width();
+                                    let unlock = ui.add_enabled(
+                                        !self.passcode_busy,
+                                        egui::Button::new("Desbloquear")
+                                            .fill(theme.colors.active_button)
+                                            .min_size(vec2(button_width, 42.0)),
+                                    );
+                                    if unlock.clicked() || enter {
+                                        self.submit_passcode(&ctx);
+                                    }
+                                } else {
+                                    ui.add_space(16.0);
+                                    let message = self.passcode_error.as_deref().unwrap_or(
+                                        "Abra este perfil no cliente Oxigram para desbloqueá-lo.",
+                                    );
+                                    ui.colored_label(theme.colors.danger, message);
+                                }
+
+                                ui.add_space(24.0);
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Os dados locais ficam criptografados enquanto o perfil está bloqueado.",
+                                    )
+                                    .small()
+                                    .color(theme.colors.muted),
+                                );
+                            });
+                        });
+                });
+            });
+    }
+}
+
 impl eframe::App for CacheChat {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if !self.window_position_checked {
@@ -9754,11 +10146,14 @@ impl eframe::App for CacheChat {
         {
             self.reply_highlight = None;
         }
+        let lock_shortcut = self.passcode_enabled
+            && !ui.ctx().text_edit_focused()
+            && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::L));
+        if lock_shortcut {
+            self.lock_profile(ui.ctx());
+        }
         if self.locked {
-            egui::CentralPanel::default().show(ui, |ui| {
-                ui.heading("Perfil protegido");
-                ui.label("Abra este perfil no cliente Oxigram.");
-            });
+            self.passcode_screen(ui);
             self.update_window_title(ui.ctx());
             return;
         }

@@ -100,6 +100,8 @@ cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture
 
 O cache de conversas guarda o nome e o indicador de contato, mas não usernames, membros de grupos ou comandos de bots. No modo conectado, menções usam os membros já carregados e comandos usam `bot_commands`; no cache, menções e hashtags usam contatos, remetentes e mensagens locais. A fixture `--fixture-autocomplete` fornece candidatos sintéticos só para prévia visual.
 
+Para pré-visualizar a tela de bloqueio sem abrir um perfil local, use `cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-passcode-lock`. A fixture é somente visual e não valida um código.
+
 Para conferir as abas de mídia compartilhada com dados sintéticos (incluindo uma mensagem de voz padrão) e a imagem de exemplo incluída no repositório, rode:
 
 ```sh

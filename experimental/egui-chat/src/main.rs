@@ -40,10 +40,12 @@ fn main() -> eframe::Result {
     let poll_fixture = std::env::args().any(|arg| arg == "--fixture-poll");
     let audio_fixture = std::env::args().any(|arg| arg == "--fixture-audio-playback");
     let read_state_menu_fixture = std::env::args().any(|arg| arg == "--fixture-read-state-menu");
+    let passcode_lock_fixture = std::env::args().any(|arg| arg == "--fixture-passcode-lock");
     let live = !document_fixture
         && !poll_fixture
         && !audio_fixture
         && !read_state_menu_fixture
+        && !passcode_lock_fixture
         && std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
@@ -76,6 +78,7 @@ fn main() -> eframe::Result {
         || mute_durations_fixture
         || audio_fixture
         || read_state_menu_fixture
+        || passcode_lock_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
     let title = if read_state_menu_fixture {
@@ -84,6 +87,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · mídia especial de demonstração"
     } else if contacts_fixture {
         "Oxigram · egui · contatos de demonstração"
+    } else if passcode_lock_fixture {
+        "Oxigram · egui · tela de bloqueio de demonstração"
     } else if live {
         "Oxigram · egui + FastFrame · Telegram"
     } else if document_fixture {
@@ -103,6 +108,8 @@ fn main() -> eframe::Result {
         "app.oxigram.egui.special-media-preview"
     } else if contacts_fixture {
         "app.oxigram.egui.contacts-preview"
+    } else if passcode_lock_fixture {
+        "app.oxigram.egui.passcode-preview"
     } else if live {
         "app.oxigram.egui.live"
     } else if cached {
@@ -160,6 +167,7 @@ fn main() -> eframe::Result {
                     audio_fixture,
                     folder_unread_fixture,
                     read_state_menu_fixture,
+                    passcode_lock_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

@@ -4763,6 +4763,7 @@ pub struct CacheChat {
     drawer_open: bool,
     settings_open: bool,
     settings_search: String,
+    settings_general: bool,
     settings_data_storage: bool,
     settings_security: bool,
     settings_proxy: bool,
@@ -4785,6 +4786,7 @@ pub struct CacheChat {
     proxy_pending_remove: Option<usize>,
     proxy_settings_fixture: bool,
     settings_shortcuts: bool,
+    autostart: bool,
     shortcut_bindings: BTreeMap<crate::shortcuts::ShortcutAction, crate::shortcuts::ShortcutBinding>,
     shortcut_capture: Option<crate::shortcuts::ShortcutAction>,
     shortcut_conflict: Option<String>,
@@ -5002,6 +5004,7 @@ impl CacheChat {
         document_fixture: bool,
         poll_fixture: bool,
         settings_fixture: bool,
+        autostart_settings_fixture: bool,
         new_messages_fixture: bool,
         history_date_pill_fixture: bool,
         contacts_fixture: bool,
@@ -5081,6 +5084,7 @@ impl CacheChat {
             || document_fixture
             || poll_fixture
             || settings_fixture
+            || autostart_settings_fixture
             || new_messages_fixture
             || history_date_pill_fixture
             || contacts_fixture
@@ -5137,6 +5141,7 @@ impl CacheChat {
             || login_fixture
             || attachment_queue_fixture
             || history_scrollbar_fixture
+            || autostart_settings_fixture
         {
             None
         } else {
@@ -5295,11 +5300,13 @@ impl CacheChat {
             last_user_activity: Instant::now(),
             drawer_open: false,
             settings_open: settings_fixture
+                || autostart_settings_fixture
                 || proxy_settings_fixture
                 || notifications_fixture
                 || shortcut_editor_fixture
                 || passcode_autolock_fixture,
             settings_search: String::new(),
+            settings_general: autostart_settings_fixture,
             settings_data_storage: settings_fixture && !notifications_fixture,
             settings_security: passcode_autolock_fixture,
             settings_proxy: proxy_settings_fixture && !notifications_fixture,
@@ -5322,6 +5329,7 @@ impl CacheChat {
             proxy_pending_remove: None,
             proxy_settings_fixture,
             settings_shortcuts: shortcut_editor_fixture,
+            autostart: !autostart_settings_fixture && preferences.autostart,
             shortcut_bindings,
             shortcut_capture: None,
             shortcut_conflict: None,
@@ -9445,6 +9453,7 @@ impl CacheChat {
                 if ui.button("Customize in Settings").clicked() {
                     self.shortcuts_open = false;
                     self.settings_open = true;
+                    self.settings_general = false;
                     self.settings_data_storage = false;
                     self.settings_security = false;
                     self.settings_shortcuts = true;
@@ -9637,6 +9646,9 @@ impl CacheChat {
                                     ui.separator();
                                     ui.add_space(6.0);
                                     let query = self.settings_search.trim().to_lowercase();
+                                    let show_general = query.is_empty()
+                                        || "general startup autostart start with the system"
+                                            .contains(&query);
                                     let show_chat =
                                         query.is_empty() || "chat settings".contains(&query);
                                     let show_data =
@@ -9650,10 +9662,28 @@ impl CacheChat {
                                         || "keyboard shortcuts".contains(&query);
                                     let show_security = query.is_empty()
                                         || "privacy security passcode auto-lock".contains(&query);
+                                    if show_general {
+                                        let row = egui::Button::new("General")
+                                            .selected(self.settings_general)
+                                            .corner_radius(7);
+                                        if ui
+                                            .add_sized(vec2(ui.available_width(), 38.0), row)
+                                            .clicked()
+                                        {
+                                            self.settings_general = true;
+                                            self.settings_data_storage = false;
+                                            self.settings_security = false;
+                                            self.settings_proxy = false;
+                                            self.settings_notifications = false;
+                                            self.settings_shortcuts = false;
+                                            self.settings_search.clear();
+                                        }
+                                    }
                                     if show_chat {
                                         let row = egui::Button::new("Chat Settings")
                                             .selected(
-                                                !self.settings_data_storage
+                                                !self.settings_general
+                                                    && !self.settings_data_storage
                                                     && !self.settings_security
                                                     && !self.settings_proxy
                                                     && !self.settings_notifications
@@ -9664,6 +9694,7 @@ impl CacheChat {
                                             .add_sized(vec2(ui.available_width(), 38.0), row)
                                             .clicked()
                                         {
+                                            self.settings_general = false;
                                             self.settings_data_storage = false;
                                             self.settings_security = false;
                                             self.settings_proxy = false;
@@ -9680,6 +9711,7 @@ impl CacheChat {
                                             .add_sized(vec2(ui.available_width(), 38.0), row)
                                             .clicked()
                                         {
+                                            self.settings_general = false;
                                             self.settings_data_storage = false;
                                             self.settings_security = false;
                                             self.settings_proxy = false;
@@ -9708,6 +9740,7 @@ impl CacheChat {
                                             .clicked()
                                         {
                                             self.open_proxy_settings();
+                                            self.settings_general = false;
                                             self.settings_security = false;
                                         }
                                     }
@@ -9719,6 +9752,7 @@ impl CacheChat {
                                             .add_sized(vec2(ui.available_width(), 38.0), row)
                                             .clicked()
                                         {
+                                            self.settings_general = false;
                                             self.settings_data_storage = false;
                                             self.settings_security = true;
                                             self.settings_proxy = false;
@@ -9735,6 +9769,7 @@ impl CacheChat {
                                             .add_sized(vec2(ui.available_width(), 38.0), row)
                                             .clicked()
                                         {
+                                            self.settings_general = false;
                                             self.settings_data_storage = false;
                                             self.settings_security = false;
                                             self.settings_proxy = false;
@@ -9744,6 +9779,7 @@ impl CacheChat {
                                         }
                                     }
                                     if !show_chat
+                                        && !show_general
                                         && !show_data
                                         && !show_proxy
                                         && !show_notifications
@@ -9762,7 +9798,15 @@ impl CacheChat {
                         ui.set_min_height((size.y - 20.0).max(0.0));
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
-                                if self.settings_security {
+                                if self.settings_general {
+                                    ui.heading("General");
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Choose how Oxigram starts on this device.",
+                                        )
+                                        .color(theme.colors.muted),
+                                    );
+                                } else if self.settings_security {
                                     ui.heading("Privacy & Security");
                                     ui.label(
                                         egui::RichText::new(
@@ -9829,7 +9873,62 @@ impl CacheChat {
                             );
                         });
                         ui.add_space(22.0);
-                        if self.settings_security {
+                        if self.settings_general {
+                            egui::Frame::new()
+                                .fill(theme.colors.input_bg)
+                                .stroke(egui::Stroke::new(1.0, theme.colors.border))
+                                .corner_radius(10)
+                                .inner_margin(egui::Margin::same(18))
+                                .show(ui, |ui| {
+                                    if self.cache_only {
+                                        ui.horizontal(|ui| {
+                                            let (checkbox, _) = ui.allocate_exact_size(
+                                                vec2(18.0, 18.0),
+                                                egui::Sense::hover(),
+                                            );
+                                            ui.painter().rect_filled(
+                                                checkbox,
+                                                3,
+                                                theme.colors.input_bg,
+                                            );
+                                            ui.painter().rect_stroke(
+                                                checkbox,
+                                                3,
+                                                egui::Stroke::new(1.0, theme.colors.muted),
+                                                egui::StrokeKind::Inside,
+                                            );
+                                            ui.label(
+                                                egui::RichText::new("Start with the system")
+                                                    .size(15.0)
+                                                    .strong(),
+                                            );
+                                        });
+                                    } else {
+                                        let changed = ui
+                                            .checkbox(
+                                                &mut self.autostart,
+                                                egui::RichText::new("Start with the system")
+                                                    .size(15.0)
+                                                    .strong(),
+                                            )
+                                            .changed();
+                                        if changed {
+                                            crate::autostart::set(self.autostart);
+                                        }
+                                    }
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Start Oxigram automatically when you sign in to your device.",
+                                        )
+                                        .color(theme.colors.muted),
+                                    );
+                                    if self.cache_only {
+                                        ui.add_space(10.0);
+                                        ui.weak("Unavailable in cache-only previews.");
+                                    }
+                                });
+                        } else if self.settings_security {
                             egui::Frame::new()
                                 .fill(theme.colors.input_bg)
                                 .stroke(egui::Stroke::new(1.0, theme.colors.border))
@@ -10202,6 +10301,7 @@ impl CacheChat {
     }
 
     fn open_data_storage(&mut self) {
+        self.settings_general = false;
         self.settings_data_storage = true;
         self.settings_security = false;
         self.settings_proxy = false;
@@ -14875,6 +14975,7 @@ impl eframe::App for CacheChat {
                 notification_sender: self.notification_preferences.show_sender,
                 message_preview: self.notification_preferences.show_preview,
                 include_muted_chats: self.notification_preferences.include_muted,
+                autostart: self.autostart,
                 shortcut_bindings: self.shortcut_bindings.clone(),
                 auto_lock_duration: self.auto_lock_duration,
             },

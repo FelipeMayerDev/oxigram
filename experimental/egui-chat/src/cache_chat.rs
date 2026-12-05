@@ -889,6 +889,73 @@ fn pinned_fixture_data() -> (DialogRow, Vec<MessageRow>, Pinned) {
     (dialog, messages, pinned)
 }
 
+fn poll_fixture_data() -> (DialogRow, Vec<MessageRow>) {
+    const PEER: i64 = -75;
+    const FIXTURE_NOW: i64 = 1_796_400_000;
+    let mut context = fixture_message(PEER, 1, "Vamos escolher uma atividade para a próxima pausa.", FIXTURE_NOW - 180);
+    context.sender_id = Some(-76);
+    context.sender_name = "Marina".into();
+
+    let mut poll = fixture_message(PEER, 2, "", FIXTURE_NOW);
+    poll.sender_id = Some(-76);
+    poll.sender_name = "Marina".into();
+    poll.kind = "poll".into();
+    poll.poll = Some(oxigram_core::store::chats::PollData {
+        question: "Qual atividade fazemos na próxima pausa?".into(),
+        options: vec![
+            oxigram_core::store::chats::PollOption {
+                text: "Uma caminhada curta".into(),
+                result: Some(oxigram_core::store::chats::PollOptionResult {
+                    voters: Some(8),
+                    chosen: false,
+                    correct: false,
+                }),
+            },
+            oxigram_core::store::chats::PollOption {
+                text: "Jogo de perguntas".into(),
+                result: Some(oxigram_core::store::chats::PollOptionResult {
+                    voters: Some(5),
+                    chosen: true,
+                    correct: false,
+                }),
+            },
+            oxigram_core::store::chats::PollOption {
+                text: "Pausa para desenho".into(),
+                result: Some(oxigram_core::store::chats::PollOptionResult {
+                    voters: Some(3),
+                    chosen: false,
+                    correct: false,
+                }),
+            },
+        ],
+        total_voters: Some(16),
+        closed: false,
+    });
+
+    let dialog = DialogRow {
+        id: PEER,
+        kind: "group".into(),
+        title: "Grupo de demonstração".into(),
+        last_text: "Qual atividade fazemos na próxima pausa?".into(),
+        last_date: FIXTURE_NOW,
+        last_outgoing: false,
+        last_id: 2,
+        unread: 0,
+        details: Default::default(),
+        pinned: false,
+        archived: false,
+        photo_id: None,
+        read_outbox: 0,
+        unread_reactions: 0,
+        muted: false,
+        contact: false,
+        bot: false,
+        presence: None,
+        can_post: true,
+    };
+    (dialog, vec![context, poll])
+}
+
 fn document_fixture_data() -> (DialogRow, Vec<MessageRow>) {
     let peer = -73;
     let now = std::time::SystemTime::now()
@@ -1123,6 +1190,7 @@ fn fixture_message(peer: i64, id: i32, text: &str, date: i64) -> MessageRow {
         entities: Vec::new(),
         web: None,
         buttons: Vec::new(),
+        poll: None,
     }
 }
 
@@ -3202,6 +3270,7 @@ impl CacheChat {
         preferences: crate::layout::Preferences,
         pinned_fixture: bool,
         document_fixture: bool,
+        poll_fixture: bool,
         settings_fixture: bool,
         new_messages_fixture: bool,
         contacts_fixture: bool,
@@ -3212,6 +3281,7 @@ impl CacheChat {
     ) -> Self {
         let synthetic_fixture = pinned_fixture
             || document_fixture
+            || poll_fixture
             || settings_fixture
             || new_messages_fixture
             || contacts_fixture
@@ -3379,7 +3449,16 @@ impl CacheChat {
             #[cfg(target_os = "linux")]
             playing: None,
         };
-        if document_fixture {
+        if poll_fixture {
+            let (dialog, history) = poll_fixture_data();
+            app.peer = Some(dialog.id);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            app.filter();
+            app.more = false;
+        } else if document_fixture {
             let (dialog, history) = document_fixture_data();
             app.peer = Some(dialog.id);
             app.dialogs = vec![dialog];

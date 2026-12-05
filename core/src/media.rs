@@ -12,6 +12,7 @@ use grammers_client::tl;
 use grammers_session::types::PeerRef;
 
 use crate::error::UiError;
+use crate::store::chats::{PollData, PollOption, PollOptionResult};
 
 /// Longest side, in pixels, of the thumbnail picked for display.
 const MAX_THUMB_SIDE: i32 = 800;
@@ -146,6 +147,59 @@ pub fn describe(message: &Message) -> MediaInfo {
         Some(Media::Dice(_)) => MediaInfo::plain("dice"),
         Some(_) => MediaInfo::plain("media"),
     }
+}
+
+/// Poll data from the message's raw media, including only result fields
+/// Telegram sent with that message. This is deliberately not persisted in the
+/// shared positional SQLite message row.
+pub fn poll_data(message: &Message) -> Option<PollData> {
+    let Some(Media::Poll(poll)) = message.media() else {
+        return None;
+    };
+
+    let tl::enums::TextWithEntities::Entities(question) = &poll.raw.question;
+    let results = poll
+        .raw_results
+        .results
+        .as_ref()
+        .into_iter()
+        .flatten()
+        .map(|result| match result {
+            tl::enums::PollAnswerVoters::Voters(result) => result,
+        })
+        .map(|result| {
+            (
+                result.option.clone(),
+                PollOptionResult {
+                    voters: result.voters,
+                    chosen: result.chosen,
+                    correct: result.correct,
+                },
+            )
+        })
+        .collect::<std::collections::HashMap<_, _>>();
+    let options = poll
+        .raw
+        .answers
+        .iter()
+        .filter_map(|answer| match answer {
+            tl::enums::PollAnswer::Answer(answer) => {
+                let tl::enums::TextWithEntities::Entities(text) = &answer.text;
+                Some(PollOption {
+                    text: text.text.clone(),
+                    result: results.get(&answer.option).cloned(),
+                })
+            }
+            tl::enums::PollAnswer::InputPollAnswer(_) => None,
+        })
+        .collect();
+
+    Some(PollData {
+        question: question.text.clone(),
+        options,
+        total_voters: poll.raw_results.total_voters,
+        closed: poll.raw.closed,
+    })
 }
 
 /// Self-destructing ("view once" or timed) media, which is never stored.

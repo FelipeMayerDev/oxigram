@@ -37,7 +37,8 @@ fn main() -> eframe::Result {
     let fonts = fastframe_fonts::FontSetup::default().definitions();
     let rendering = fastframe_text::detect();
     let document_fixture = std::env::args().any(|arg| arg == "--fixture-document");
-    let live = !document_fixture && std::env::args().any(|arg| arg == "--live");
+    let poll_fixture = std::env::args().any(|arg| arg == "--fixture-poll");
+    let live = !document_fixture && !poll_fixture && std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
     let settings_fixture = std::env::args().any(|arg| arg == "--fixture-settings");
@@ -50,6 +51,7 @@ fn main() -> eframe::Result {
     let cached = live
         || pinned_fixture
         || document_fixture
+        || poll_fixture
         || settings_fixture
         || new_messages_fixture
         || contacts_fixture
@@ -117,6 +119,7 @@ fn main() -> eframe::Result {
                     preferences,
                     pinned_fixture,
                     document_fixture,
+                    poll_fixture,
                     settings_fixture,
                     new_messages_fixture,
                     contacts_fixture,

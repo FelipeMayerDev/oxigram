@@ -24,6 +24,7 @@ pub struct Bubble {
     reply_color: Color32,
     body: Option<Arc<Galley>>,
     document_card: Option<DocumentCard>,
+    poll_card: Option<PollCard>,
     pub links: Vec<LinkSpan>,
     pub has_spoiler: bool,
     preview: Vec<Arc<Galley>>,
@@ -84,6 +85,26 @@ struct DocumentCard {
     details: Arc<Galley>,
     width: f32,
     icon_color: Color32,
+}
+
+#[derive(Clone)]
+struct PollCard {
+    heading: Arc<Galley>,
+    question: Arc<Galley>,
+    total_voters: Option<Arc<Galley>>,
+    options: Vec<PollOptionCard>,
+    width: f32,
+    height: f32,
+}
+
+#[derive(Clone)]
+struct PollOptionCard {
+    label: Arc<Galley>,
+    result: Option<Arc<Galley>>,
+    fraction: Option<f32>,
+    chosen: bool,
+    correct: bool,
+    height: f32,
 }
 
 impl DocumentCard {
@@ -156,6 +177,91 @@ impl DocumentCard {
             width,
             icon_color,
         }
+    }
+}
+
+impl PollCard {
+    fn measure(ui: &Ui, poll: &chats::PollData, available: f32, theme: Theme) -> Self {
+        let width = available.min(360.0).max(120.0);
+        let content_width = (width - 24.0).max(72.0);
+        let heading = ui.painter().layout_no_wrap(
+            if poll.closed { "ENQUETE ENCERRADA" } else { "ENQUETE" }.to_owned(),
+            appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION_STRONG),
+            theme.colors.accent,
+        );
+        let question = ui.painter().layout(
+            poll.question.clone(),
+            appearance::themed_font(ui.ctx(), appearance::STYLE_BODY_STRONG),
+            theme.colors.text,
+            content_width,
+        );
+        let total_voters = poll.total_voters.map(|count| {
+            ui.painter().layout_no_wrap(
+                format!("{} votos", rich_text::format_compact_count(count)),
+                appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
+                theme.colors.muted,
+            )
+        });
+        let options = poll
+            .options
+            .iter()
+            .map(|option| {
+                let label = ui.painter().layout(
+                    option.text.clone(),
+                    appearance::themed_font(ui.ctx(), appearance::STYLE_BODY),
+                    theme.colors.text,
+                    content_width,
+                );
+                let meaningful_result = option.result.as_ref().filter(|result| {
+                    result.voters.is_some() || result.chosen || result.correct
+                });
+                let result = meaningful_result.map(|result| {
+                    let mut parts = Vec::new();
+                    if let Some(voters) = result.voters {
+                        let mut label = format!("{} votos", rich_text::format_compact_count(voters));
+                        if let Some(total) = poll.total_voters.filter(|total| *total > 0) {
+                            let percent = ((i64::from(voters.max(0)) * 100 + i64::from(total) / 2)
+                                / i64::from(total))
+                                .clamp(0, 100);
+                            label.push_str(&format!(" · {percent}%"));
+                        }
+                        parts.push(label);
+                    }
+                    if result.chosen {
+                        parts.push("Sua resposta".to_owned());
+                    }
+                    if result.correct {
+                        parts.push("Correta".to_owned());
+                    }
+                    ui.painter().layout_no_wrap(
+                        parts.join(" · "),
+                        appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
+                        if result.correct { theme.colors.accent } else { theme.colors.muted },
+                    )
+                });
+                let fraction = option.result.as_ref().and_then(|result| {
+                    let voters = result.voters?;
+                    let total = poll.total_voters.filter(|total| *total > 0)?;
+                    Some((voters.max(0) as f32 / total as f32).clamp(0.0, 1.0))
+                });
+                let height = label.size().y
+                    + result.as_ref().map_or(0.0, |result| result.size().y + 5.0 + 5.0)
+                    + if fraction.is_some() { 5.0 } else { 0.0 };
+                PollOptionCard {
+                    label,
+                    result,
+                    fraction,
+                    chosen: option.result.as_ref().is_some_and(|result| result.chosen),
+                    correct: option.result.as_ref().is_some_and(|result| result.correct),
+                    height,
+                }
+            })
+            .collect::<Vec<_>>();
+        let options_height = options.iter().map(|option| option.height + 8.0).sum::<f32>();
+        let height = 10.0 + heading.size().y + 7.0 + question.size().y + 10.0
+            + options_height
+            - if options.is_empty() { 8.0 } else { 0.0 };
+        Self { heading, question, total_voters, options, width, height }
     }
 }
 
@@ -472,7 +578,11 @@ impl Bubble {
             links = found_links;
             has_spoiler = spoiler;
             Some(ui.painter().layout_job(job))
-        } else if row.kind != "document" && !has_media && !(row.kind == "voice" && row.duration > 0) {
+        } else if row.kind != "document"
+            && row.poll.is_none()
+            && !has_media
+            && !(row.kind == "voice" && row.duration > 0)
+        {
             attachment_label(row).map(|label| {
                 layout_plain(
                     &label,
@@ -487,6 +597,10 @@ impl Bubble {
 
         let document_card = (row.kind == "document" && !has_media)
             .then(|| DocumentCard::measure(ui, row, inner.min(300.0), theme));
+        let poll_card = row
+            .poll
+            .as_ref()
+            .map(|poll| PollCard::measure(ui, poll, inner, theme));
 
         let preview = row
             .web
@@ -592,6 +706,7 @@ impl Bubble {
         // Inline time if single-line body (or last line of multi-line body) has room on the right.
         let (inline_time, inline_width) = if !has_media
             && document_card.is_none()
+            && poll_card.is_none()
             && preview.is_empty()
             && voice_label.is_none()
             && reactions.is_empty()
@@ -629,6 +744,7 @@ impl Bubble {
             reply_w,
             body.as_ref().map_or(0.0, |b| b.size().x),
             document_card.as_ref().map_or(0.0, |card| card.width),
+            poll_card.as_ref().map_or(0.0, |card| card.width),
             voice_message.as_ref().map_or(0.0, VoiceMessage::width),
             voice_label.as_ref().map_or(0.0, |v| v.size().x),
             reactions_line_w,
@@ -637,7 +753,9 @@ impl Bubble {
         .chain(preview.iter().map(|g| g.size().x + 14.0))
         .fold(0.0_f32, f32::max);
 
-        let width = if standalone_media {
+        let width = if let Some(card) = &poll_card {
+            (card.width + pad_x * 2.0).min(limit).ceil()
+        } else if standalone_media {
             let ratio = if row.image_w > 0 && row.image_h > 0 {
                 row.image_w as f32 / row.image_h as f32
             } else {
@@ -709,6 +827,9 @@ impl Bubble {
             if document_card.is_some() {
                 h += DocumentCard::HEIGHT + if body.is_some() { 6.0 } else { 4.0 };
             }
+            if let Some(card) = &poll_card {
+                h += card.height + if body.is_some() { 6.0 } else { 4.0 };
+            }
             if let Some(b) = &body {
                 h += b.size().y + 2.0;
             }
@@ -756,6 +877,7 @@ impl Bubble {
             reply_color,
             body,
             document_card,
+            poll_card,
             links,
             has_spoiler,
             preview,
@@ -1215,6 +1337,69 @@ impl Bubble {
             if let Some(voice) = &self.voice_label {
                 p.galley(pos2(inner_x, y), voice.clone(), colors.accent);
                 y += voice.size().y + 4.0;
+            }
+
+            if let Some(card) = &self.poll_card {
+                let card_width = card.width.min(inner_w);
+                let card_rect = Rect::from_min_size(
+                    pos2(inner_x, y),
+                    vec2(card_width, card.height),
+                );
+                let card_fill = if row.outgoing {
+                    colors.reply_out_bg
+                } else {
+                    colors.reply_in_bg
+                };
+                p.rect_filled(card_rect, 8, card_fill);
+                let content_x = card_rect.left() + 12.0;
+                let content_width = (card_rect.width() - 24.0).max(40.0);
+                let mut card_y = card_rect.top() + 10.0;
+                p.galley(pos2(content_x, card_y), card.heading.clone(), colors.accent);
+                if let Some(total) = &card.total_voters {
+                    p.galley(
+                        pos2(card_rect.right() - 12.0 - total.size().x, card_y),
+                        total.clone(),
+                        colors.muted,
+                    );
+                }
+                card_y += card.heading.size().y + 7.0;
+                p.galley(pos2(content_x, card_y), card.question.clone(), colors.text);
+                card_y += card.question.size().y + 10.0;
+                for option in &card.options {
+                    let label_color = if option.chosen || option.correct {
+                        colors.accent
+                    } else {
+                        colors.text
+                    };
+                    p.galley(pos2(content_x, card_y), option.label.clone(), label_color);
+                    card_y += option.label.size().y;
+                    if let Some(result) = &option.result {
+                        p.galley(pos2(content_x, card_y + 4.0), result.clone(), colors.muted);
+                        card_y += result.size().y + 5.0;
+                        if let Some(fraction) = option.fraction {
+                            let bar = Rect::from_min_size(
+                                pos2(content_x, card_y),
+                                vec2(content_width, 4.0),
+                            );
+                            p.rect_filled(bar, 2, colors.text.gamma_multiply(0.12));
+                            p.rect_filled(
+                                Rect::from_min_size(
+                                    bar.min,
+                                    vec2(bar.width() * fraction, bar.height()),
+                                ),
+                                2,
+                                if option.chosen || option.correct {
+                                    colors.accent
+                                } else {
+                                    colors.badge
+                                },
+                            );
+                            card_y += 5.0;
+                        }
+                    }
+                    card_y += 8.0;
+                }
+                y += card.height + if self.body.is_some() { 6.0 } else { 4.0 };
             }
 
             if is_preview {

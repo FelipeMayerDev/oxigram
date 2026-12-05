@@ -216,6 +216,8 @@ fn build_message_job_with_fonts(
             } else {
                 fg
             },
+            // egui applies a synthetic glyph slant, so the bundled regular and semibold
+            // faces cover italic entities without a separate italic font asset.
             italics: italic,
             underline: if underline {
                 Stroke::new(1.0, if is_link { link_fg } else { fg })

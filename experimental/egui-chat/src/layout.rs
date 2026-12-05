@@ -121,6 +121,10 @@ pub struct Preferences {
     pub wallpaper_pattern: bool,
     pub interface_scale: Option<u32>,
     pub proxies: Vec<oxigram_core::proxy::ProxyConfig>,
+    pub desktop_notifications: bool,
+    pub notification_sender: bool,
+    pub message_preview: bool,
+    pub include_muted_chats: bool,
 }
 
 impl Default for Preferences {
@@ -132,6 +136,10 @@ impl Default for Preferences {
             wallpaper_pattern: false,
             interface_scale: None,
             proxies: Vec::new(),
+            desktop_notifications: true,
+            notification_sender: true,
+            message_preview: true,
+            include_muted_chats: false,
         }
     }
 }

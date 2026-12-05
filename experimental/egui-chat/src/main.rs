@@ -50,6 +50,7 @@ fn main() -> eframe::Result {
     let media_fixture = std::env::args().any(|arg| arg == "--fixture-media");
     let shared_media_fixture = std::env::args().any(|arg| arg == "--fixture-info-media");
     let special_media_fixture = std::env::args().any(|arg| arg == "--fixture-special-media");
+    let mute_durations_fixture = std::env::args().any(|arg| arg == "--fixture-mute-durations");
     let cached = live
         || pinned_fixture
         || document_fixture
@@ -62,6 +63,7 @@ fn main() -> eframe::Result {
         || media_fixture
         || shared_media_fixture
         || special_media_fixture
+        || mute_durations_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
     let title = if special_media_fixture {
@@ -72,6 +74,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui + FastFrame · Telegram"
     } else if document_fixture {
         "Oxigram · egui + FastFrame · documento de demonstração"
+    } else if mute_durations_fixture {
+        "Oxigram · egui + FastFrame · silenciamento de demonstração"
     } else if cached {
         "Oxigram · egui + FastFrame · histórico local"
     } else if cfg!(debug_assertions) {
@@ -135,6 +139,7 @@ fn main() -> eframe::Result {
                     media_fixture,
                     shared_media_fixture,
                     special_media_fixture,
+                    mute_durations_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

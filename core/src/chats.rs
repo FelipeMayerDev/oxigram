@@ -217,6 +217,17 @@ pub async fn group_members(tg: &Telegram, peer_id: i64) -> Result<Vec<GroupMembe
 
 /// Turns notifications for a chat off for good, or back on.
 pub async fn set_muted(tg: &Telegram, peer_id: i64, muted: bool) -> Result<(), UiError> {
+    set_mute_until(tg, peer_id, if muted { i32::MAX } else { 0 }).await
+}
+
+/// Mutes a chat until the supplied Telegram timestamp, or unmutes it at zero.
+/// The cache stores only whether notifications are currently muted, not the
+/// selected duration.
+pub async fn set_mute_until(
+    tg: &Telegram,
+    peer_id: i64,
+    mute_until: i32,
+) -> Result<(), UiError> {
     let handles = tg.handles().await?;
     let peer = resolve_peer(&handles, peer_id).await?;
     let request = tl::functions::account::UpdateNotifySettings {
@@ -227,8 +238,7 @@ pub async fn set_muted(tg: &Telegram, peer_id: i64, muted: bool) -> Result<(), U
         settings: tl::types::InputPeerNotifySettings {
             show_previews: None,
             silent: None,
-            // Telegram's "forever" is the largest 32-bit time.
-            mute_until: Some(if muted { i32::MAX } else { 0 }),
+            mute_until: Some(mute_until),
             sound: None,
             stories_muted: None,
             stories_hide_sender: None,
@@ -237,6 +247,7 @@ pub async fn set_muted(tg: &Telegram, peer_id: i64, muted: bool) -> Result<(), U
         .into(),
     };
     handles.client.invoke(&request).await?;
+    let muted = i64::from(mute_until) > unix_timestamp();
     with_db(&handles.db, |conn| cache::set_muted(conn, peer_id, muted))?;
     Ok(())
 }
@@ -736,11 +747,16 @@ const MEDIA_FILTERS: [(&str, tl::enums::MessagesFilter); 7] = [
 
 fn is_muted(settings: &tl::enums::PeerNotifySettings) -> bool {
     let tl::enums::PeerNotifySettings::Settings(settings) = settings;
-    let now = std::time::SystemTime::now()
+    settings
+        .mute_until
+        .is_some_and(|until| i64::from(until) > unix_timestamp())
+}
+
+fn unix_timestamp() -> i64 {
+    std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
-        .unwrap_or_default();
-    settings.mute_until.is_some_and(|until| i64::from(until) > now)
+        .unwrap_or_default()
 }
 
 fn invite_link(invite: Option<tl::enums::ExportedChatInvite>) -> Option<String> {

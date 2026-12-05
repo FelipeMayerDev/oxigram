@@ -709,7 +709,7 @@ enum Request {
     },
     Mute {
         peer: i64,
-        muted: bool,
+        mute_until: i32,
     },
     PeerInfo(i64),
     GroupMembers(i64),
@@ -1958,9 +1958,9 @@ fn online_worker(
                 });
                 sink.publish(Update::Dialogs(result.map_err(live_error)));
             }
-            Request::Mute { peer, muted } => {
+            Request::Mute { peer, mute_until } => {
                 let result = runtime.block_on(async {
-                    online::set_muted(&telegram, peer, muted).await?;
+                    online::set_mute_until(&telegram, peer, mute_until).await?;
                     online::cached_dialogs(&telegram).await
                 });
                 sink.publish(Update::Dialogs(result.map_err(live_error)));
@@ -2511,6 +2511,14 @@ fn dialog_date(unix: i64) -> String {
     } else {
         date.format("%d/%m").to_string()
     }
+}
+
+fn mute_until_after(seconds: u64) -> i32 {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    i32::try_from(now.saturating_add(seconds)).unwrap_or(i32::MAX - 1)
 }
 
 fn local_time(unix: i64) -> String {
@@ -3246,6 +3254,7 @@ pub struct CacheChat {
     message_query: String,
     search_results: Vec<MessageRow>,
     global_search_fixture: bool,
+    mute_durations_fixture: bool,
     global_search_open: bool,
     global_query: String,
     global_tab: GlobalSearchTab,
@@ -3315,6 +3324,7 @@ impl CacheChat {
         media_fixture: bool,
         shared_media_fixture: bool,
         special_media_fixture: bool,
+        mute_durations_fixture: bool,
     ) -> Self {
         let interface_scale_preference = preferences
             .interface_scale
@@ -3334,7 +3344,8 @@ impl CacheChat {
             || autocomplete_fixture
             || media_fixture
             || shared_media_fixture
-            || special_media_fixture;
+            || special_media_fixture
+            || mute_durations_fixture;
         let (request, updates) = if synthetic_fixture {
             let (request, _incoming) = mpsc::channel();
             let (_outgoing, updates) = mpsc::channel();
@@ -3463,6 +3474,7 @@ impl CacheChat {
             message_query: String::new(),
             search_results: Vec::new(),
             global_search_fixture,
+            mute_durations_fixture,
             global_search_open: global_search_fixture,
             global_query: if global_search_fixture {
                 "reunião".into()
@@ -3505,7 +3517,15 @@ impl CacheChat {
             app.filter();
             app.more = false;
         } else if synthetic_fixture {
-            let (dialog, history, pinned) = pinned_fixture_data();
+            let (mut dialog, mut history, pinned) = pinned_fixture_data();
+            if mute_durations_fixture {
+                const FIXTURE_NOW: i64 = 1_796_400_000;
+                dialog.last_date = FIXTURE_NOW;
+                let history_len = history.len();
+                for (index, row) in history.iter_mut().enumerate() {
+                    row.date = FIXTURE_NOW - (history_len - index - 1) as i64 * 300;
+                }
+            }
             app.peer = Some(dialog.id);
             app.dialogs = vec![dialog];
             app.history = history;
@@ -7556,24 +7576,30 @@ impl CacheChat {
                             theme,
                         );
                     }
-                    if self.connected {
+                    if self.mute_durations_fixture && self.peer == Some(row.id) {
+                        let popup_id = egui::Popup::default_response_id(&response);
+                        egui::Popup::open_id(ui.ctx(), popup_id);
+                    }
+                    if self.connected || self.mute_durations_fixture {
+                        let connected = self.connected;
                         crate::widgets::menu(ui, &response, |items| {
-                            let label = if row.archived {
-                                "Desarquivar"
-                            } else {
-                                "Arquivar"
-                            };
-                            let icon = if row.archived {
-                                Icon::Unarchive
-                            } else {
-                                Icon::Archive
-                            };
-                            if items.item(icon, label) {
-                                let _ = self.request.send(Request::Archive {
-                                    peer: row.id,
-                                    archived: !row.archived,
-                                });
-                            }
+                            if connected {
+                                let archive_label = if row.archived {
+                                    "Desarquivar"
+                                } else {
+                                    "Arquivar"
+                                };
+                                let archive_icon = if row.archived {
+                                    Icon::Unarchive
+                                } else {
+                                    Icon::Archive
+                                };
+                                if items.item(archive_icon, archive_label) {
+                                    let _ = self.request.send(Request::Archive {
+                                        peer: row.id,
+                                        archived: !row.archived,
+                                    });
+                                }
                                 let pin_label = if row.pinned { "Desafixar" } else { "Fixar" };
                                 let pin_icon = if row.pinned { Icon::Unpin } else { Icon::Pin };
                                 if items.item(pin_icon, pin_label) {
@@ -7582,14 +7608,43 @@ impl CacheChat {
                                         pinned: !row.pinned,
                                     });
                                 }
-                                let mute_label = if row.muted { "Ativar som" } else { "Silenciar" };
-                                let mute_icon = if row.muted { Icon::Unmute } else { Icon::Mute };
-                                if items.item(mute_icon, mute_label) {
+                            }
+                            if row.muted {
+                                if items.item(Icon::Unmute, "Ativar som") && connected {
                                     let _ = self.request.send(Request::Mute {
                                         peer: row.id,
-                                        muted: !row.muted,
+                                        mute_until: 0,
                                     });
                                 }
+                            } else {
+                                let mut mute_until = None;
+                                items.submenu("Silenciar por", |ui| {
+                                    for (label, until) in [
+                                        ("1 hora", mute_until_after(60 * 60)),
+                                        ("8 horas", mute_until_after(8 * 60 * 60)),
+                                        ("2 dias", mute_until_after(2 * 24 * 60 * 60)),
+                                        ("Para sempre", i32::MAX),
+                                    ] {
+                                        if ui
+                                            .add_enabled(connected, egui::Button::new(label))
+                                            .clicked()
+                                        {
+                                            mute_until = Some(until);
+                                            ui.close();
+                                        }
+                                    }
+                                    if !connected {
+                                        ui.separator();
+                                        ui.weak("Conecte-se para alterar notificações");
+                                    }
+                                });
+                                if let Some(mute_until) = mute_until {
+                                    let _ = self.request.send(Request::Mute {
+                                        peer: row.id,
+                                        mute_until,
+                                    });
+                                }
+                            }
                         });
                     }
                     if response.clicked() {

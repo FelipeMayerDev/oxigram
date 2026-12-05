@@ -730,6 +730,7 @@ enum Request {
     SetProxy(ProxyConfig),
     NotificationPreferences(NotificationPreferences),
     ActiveChat(Option<i64>),
+    RequestCode(String),
     Dialogs,
     CacheSize,
     ClearCache,
@@ -860,6 +861,10 @@ enum Request {
 
 enum Update {
     PasscodeAvailable(bool),
+    PhoneRequired,
+    LoginNeedsKeys,
+    CodeSent { phone: String, via: String },
+    LoginError(String),
     Unlock(Result<(), String>),
     ProxyUpdated(Result<(), String>),
     LockFailed(String),
@@ -2351,6 +2356,7 @@ fn worker(
                 Request::Contacts
                 | Request::NotificationPreferences(_)
                 | Request::ActiveChat(_)
+                | Request::RequestCode(_)
                 | Request::Send { .. }
                 | Request::PrepareVoice { .. }
                 | Request::SendVoice { .. }
@@ -2526,6 +2532,20 @@ fn online_worker(
                 telegram.ui.set_active_chat(peer_id);
                 continue;
             }
+            Request::RequestCode(phone) => {
+                match runtime.block_on(telegram.request_code(&phone)) {
+                    Ok(UiState::NeedCode { sent }) => sink.publish(Update::CodeSent {
+                        phone: sent.phone,
+                        via: sent.via,
+                    }),
+                    Ok(UiState::NeedKeys) => sink.publish(Update::LoginNeedsKeys),
+                    Ok(_) => sink.publish(Update::LoginError(
+                        "The phone sign-in step is not available in the current state.".into(),
+                    )),
+                    Err(error) => sink.publish(Update::LoginError(live_error(error))),
+                }
+                continue;
+            }
             Request::Lock => {
                 match runtime.block_on(telegram.lock()) {
                     Ok(UiState::Locked) => {
@@ -2593,8 +2613,10 @@ fn online_worker(
                     });
                 }
                 Ok(UiState::Locked) => sink.publish(Update::Locked),
+                Ok(UiState::NeedPhone) => sink.publish(Update::PhoneRequired),
+                Ok(UiState::NeedKeys) => sink.publish(Update::LoginNeedsKeys),
                 Ok(_) => sink.publish(Update::Connected(Err(
-                    "Entre na conta pelo cliente Oxigram e feche-o antes de conectar aqui.".into(),
+                    "Continue signing in from the phone screen.".into(),
                 ))),
                 Err(error) => sink.publish(Update::Connected(Err(error))),
             }
@@ -3142,7 +3164,8 @@ fn online_worker(
             | Request::Unlock(_)
             | Request::SetProxy(_)
             | Request::NotificationPreferences(_)
-            | Request::ActiveChat(_) => {
+            | Request::ActiveChat(_)
+            | Request::RequestCode(_) => {
                 unreachable!("handled before connection setup")
             }
         }
@@ -4532,6 +4555,14 @@ pub struct CacheChat {
     audio_playing: Option<(MediaKey, crate::chat_playback::Playback)>,
     #[cfg(target_os = "linux")]
     failed_audio: Option<MediaKey>,
+    phone_login_stage: Option<PhoneLoginStage>,
+    phone_login_fixture: bool,
+    phone_country_iso: String,
+    phone_country_search: String,
+    phone_number: String,
+    phone_request_pending: bool,
+    phone_error: Option<String>,
+    phone_sent: Option<(String, String)>,
 }
 
 #[derive(Clone, Copy)]
@@ -4622,6 +4653,13 @@ enum ShortcutCaptureResult {
     Bind(crate::shortcuts::ShortcutBinding),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PhoneLoginStage {
+    EnterPhone,
+    NeedsKeys,
+    CodeSent,
+}
+
 impl CacheChat {
     pub fn new(
         ctx: &egui::Context,
@@ -4660,6 +4698,7 @@ impl CacheChat {
         unread_divider_fixture: bool,
         connection_status_fixture: bool,
         italic_entities_fixture: bool,
+        login_fixture: bool,
     ) -> Self {
         let mut shortcut_bindings = if shortcut_editor_fixture {
             BTreeMap::new()
@@ -4686,6 +4725,17 @@ impl CacheChat {
         } else {
             preferences.auto_lock_duration
         };
+        let phone_country_iso = if login_fixture {
+            "US"
+        } else {
+            ["LC_ALL", "LC_MESSAGES", "LANG"]
+                .into_iter()
+                .find_map(|key| std::env::var(key).ok())
+                .as_deref()
+                .and_then(crate::countries::from_locale)
+                .map_or("US", |country| country.iso)
+        }
+        .to_owned();
         if let Some(scale) = interface_scale_preference {
             crate::dev_style::set_user_interface_scale(ctx, scale);
         }
@@ -4720,7 +4770,8 @@ impl CacheChat {
             || passcode_autolock_fixture
             || connection_status_fixture
             || unread_divider_fixture
-            || italic_entities_fixture;
+            || italic_entities_fixture
+            || login_fixture;
         let sticker_fixture_without_isolated_home = sticker_history_fixture
             && std::env::var_os("OXIGRAM_HOME").is_none();
         let local_cache_root = if viewer_filmstrip_fixture {
@@ -4741,6 +4792,7 @@ impl CacheChat {
             || passcode_autolock_fixture
             || unread_divider_fixture
             || italic_entities_fixture
+            || login_fixture
         {
             None
         } else {
@@ -5029,6 +5081,18 @@ impl CacheChat {
             audio_playing: None,
             #[cfg(target_os = "linux")]
             failed_audio: None,
+            phone_login_stage: login_fixture.then_some(PhoneLoginStage::EnterPhone),
+            phone_login_fixture: login_fixture,
+            phone_country_iso,
+            phone_country_search: String::new(),
+            phone_number: if login_fixture {
+                "202 555 0147".into()
+            } else {
+                String::new()
+            },
+            phone_request_pending: false,
+            phone_error: None,
+            phone_sent: None,
         };
         if unread_divider_fixture {
             let (dialog, history) = unread_divider_fixture_data();
@@ -6203,6 +6267,25 @@ impl CacheChat {
                 Update::PasscodeAvailable(enabled) => {
                     self.passcode_enabled = enabled;
                     self.unlock_available = enabled;
+                }
+                Update::PhoneRequired => {
+                    self.phone_login_stage = Some(PhoneLoginStage::EnterPhone);
+                    self.phone_request_pending = false;
+                    self.phone_error = None;
+                }
+                Update::LoginNeedsKeys => {
+                    self.phone_login_stage = Some(PhoneLoginStage::NeedsKeys);
+                    self.phone_request_pending = false;
+                }
+                Update::CodeSent { phone, via } => {
+                    self.phone_login_stage = Some(PhoneLoginStage::CodeSent);
+                    self.phone_request_pending = false;
+                    self.phone_error = None;
+                    self.phone_sent = Some((phone, via));
+                }
+                Update::LoginError(error) => {
+                    self.phone_request_pending = false;
+                    self.phone_error = Some(error);
                 }
                 Update::Unlock(Ok(())) => {
                     self.passcode_busy = false;
@@ -12696,6 +12779,276 @@ fn visible(offsets: &[f32], top: f32, bottom: f32) -> std::ops::Range<usize> {
 }
 
 impl CacheChat {
+    fn request_phone_code(&mut self) {
+        if self.phone_login_fixture
+            || self.phone_request_pending
+            || self.phone_login_stage != Some(PhoneLoginStage::EnterPhone)
+        {
+            return;
+        }
+        let input = self.phone_number.trim();
+        let digits = crate::countries::digits(input);
+        if !(5..=15).contains(&digits.len()) {
+            self.phone_error = Some("Enter a phone number with 5 to 15 digits.".into());
+            return;
+        }
+        let phone = if input.starts_with('+') {
+            format!("+{digits}")
+        } else {
+            let Some(country) = crate::countries::by_iso(&self.phone_country_iso)
+                .or_else(|| crate::countries::by_iso("US"))
+            else {
+                self.phone_error = Some("Choose a country first.".into());
+                return;
+            };
+            format!("+{}{}", country.dial, digits)
+        };
+
+        self.phone_error = None;
+        self.phone_sent = None;
+        self.phone_request_pending = true;
+        if self.request.send(Request::RequestCode(phone)).is_err() {
+            self.phone_request_pending = false;
+            self.phone_error = Some("The sign-in service is unavailable.".into());
+        }
+    }
+
+    fn phone_login_screen(&mut self, ui: &mut Ui) {
+        let theme = crate::dev_style::current(ui.ctx());
+        let available = ui.available_size();
+        let card_width = available.x.min(440.0).max(300.0);
+        let top_space = ((available.y - 540.0) * 0.5).max(20.0);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(theme.colors.window_bg))
+            .show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(top_space);
+                    egui::Frame::new()
+                        .fill(theme.colors.input_bg)
+                        .stroke(egui::Stroke::new(1.0, theme.colors.border))
+                        .corner_radius(18)
+                        .inner_margin(egui::Margin::same(30))
+                        .show(ui, |ui| {
+                            ui.set_width(card_width - 60.0);
+                            ui.vertical_centered(|ui| {
+                                ui.label(
+                                    egui::RichText::new("✈")
+                                        .size(40.0)
+                                        .color(theme.colors.accent),
+                                );
+                                ui.add_space(5.0);
+                                ui.heading("Telegram");
+                                ui.add_space(3.0);
+                                ui.label(
+                                    egui::RichText::new("Sign in with your phone number")
+                                        .color(theme.colors.muted),
+                                );
+                                if self.phone_login_fixture {
+                                    ui.add_space(12.0);
+                                    ui.label(
+                                        egui::RichText::new("PREVIEW · SYNTHETIC SAMPLE ONLY")
+                                            .small()
+                                            .strong()
+                                            .color(theme.colors.accent),
+                                    );
+                                }
+                                ui.add_space(28.0);
+
+                                ui.with_layout(
+                                    egui::Layout::top_down(egui::Align::Min),
+                                    |ui| {
+                                        ui.label(
+                                            egui::RichText::new("Country")
+                                                .small()
+                                                .color(theme.colors.muted),
+                                        );
+                                        let country = crate::countries::by_iso(
+                                            &self.phone_country_iso,
+                                        )
+                                        .or_else(|| crate::countries::by_iso("US"));
+                                        let selected_country = country.map_or_else(
+                                            || "Choose a country".to_owned(),
+                                            |country| {
+                                                format!(
+                                                    "{}  {}  (+{})",
+                                                    country.iso,
+                                                    country.name,
+                                                    country.dial
+                                                )
+                                            },
+                                        );
+                                        let mut picked_country = None;
+                                        egui::ComboBox::from_id_salt("phone-login-country")
+                                            .selected_text(selected_country)
+                                            .width(ui.available_width())
+                                            .show_ui(ui, |ui| {
+                                                ui.add_sized(
+                                                    vec2(ui.available_width(), 34.0),
+                                                    egui::TextEdit::singleline(
+                                                        &mut self.phone_country_search,
+                                                    )
+                                                    .hint_text("Search countries"),
+                                                );
+                                                let countries = crate::countries::search(
+                                                    &self.phone_country_search,
+                                                    |country| country.name.to_owned(),
+                                                );
+                                                egui::ScrollArea::vertical()
+                                                    .max_height(220.0)
+                                                    .show(ui, |ui| {
+                                                        for country in countries {
+                                                            let label = format!(
+                                                                "{}  {}  (+{})",
+                                                                country.iso,
+                                                                country.name,
+                                                                country.dial
+                                                            );
+                                                            if ui
+                                                                .selectable_label(
+                                                                    self.phone_country_iso
+                                                                        == country.iso,
+                                                                    label,
+                                                                )
+                                                                .clicked()
+                                                            {
+                                                                picked_country =
+                                                                    Some(country.iso.to_owned());
+                                                                ui.close();
+                                                            }
+                                                        }
+                                                    });
+                                            });
+                                        if let Some(iso) = picked_country {
+                                            self.phone_country_iso = iso;
+                                            self.phone_country_search.clear();
+                                            if let Some(country) = crate::countries::by_iso(
+                                                &self.phone_country_iso,
+                                            ) {
+                                                self.phone_number = crate::countries::format(
+                                                    country,
+                                                    &crate::countries::digits(&self.phone_number),
+                                                );
+                                            }
+                                            self.phone_error = None;
+                                        }
+
+                                        ui.add_space(16.0);
+                                        ui.label(
+                                            egui::RichText::new("Phone number")
+                                                .small()
+                                                .color(theme.colors.muted),
+                                        );
+                                        let country = crate::countries::by_iso(
+                                            &self.phone_country_iso,
+                                        )
+                                        .or_else(|| crate::countries::by_iso("US"));
+                                        let phone_edit = ui.add_sized(
+                                            vec2(ui.available_width(), 46.0),
+                                            egui::TextEdit::singleline(&mut self.phone_number)
+                                                .hint_text("Phone number")
+                                                .font(FontId::proportional(18.0)),
+                                        );
+                                        if phone_edit.changed() {
+                                            if self.phone_number.trim_start().starts_with('+') {
+                                                if let Some((country, rest)) =
+                                                    crate::countries::split(&self.phone_number)
+                                                {
+                                                    self.phone_country_iso =
+                                                        country.iso.to_owned();
+                                                    self.phone_number =
+                                                        crate::countries::format(country, &rest);
+                                                } else {
+                                                    self.phone_number = format!(
+                                                        "+{}",
+                                                        crate::countries::digits(
+                                                            &self.phone_number
+                                                        )
+                                                    );
+                                                }
+                                            } else if let Some(country) = country {
+                                                self.phone_number = crate::countries::format(
+                                                    country,
+                                                    &crate::countries::digits(&self.phone_number),
+                                                );
+                                            } else {
+                                                self.phone_number = crate::countries::digits(
+                                                    &self.phone_number,
+                                                );
+                                            }
+                                            self.phone_error = None;
+                                        }
+
+                                        ui.add_space(8.0);
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "We’ll send a login code to this number.",
+                                            )
+                                            .small()
+                                            .color(theme.colors.muted),
+                                        );
+                                        if let Some(error) = &self.phone_error {
+                                            ui.add_space(8.0);
+                                            ui.colored_label(theme.colors.danger, error);
+                                        }
+                                        if self.phone_login_stage
+                                            == Some(PhoneLoginStage::NeedsKeys)
+                                        {
+                                            ui.add_space(8.0);
+                                            ui.colored_label(
+                                                theme.colors.danger,
+                                                "API keys are not configured for this profile.",
+                                            );
+                                        }
+                                        if self.phone_request_pending {
+                                            ui.add_space(12.0);
+                                            ui.horizontal(|ui| {
+                                                ui.spinner();
+                                                ui.label("Requesting login code…");
+                                            });
+                                        }
+                                        if self.phone_login_stage
+                                            == Some(PhoneLoginStage::CodeSent)
+                                        {
+                                            ui.add_space(12.0);
+                                            if let Some((phone, via)) = &self.phone_sent {
+                                                ui.label(format!(
+                                                    "Code request sent to {phone} ({via})."
+                                                ));
+                                            }
+                                        }
+                                        ui.add_space(22.0);
+                                        let can_request = !self.phone_login_fixture
+                                            && self.phone_login_stage
+                                                == Some(PhoneLoginStage::EnterPhone)
+                                            && !self.phone_request_pending
+                                            && !self.phone_number.is_empty();
+                                        let next = ui.add_enabled(
+                                            can_request,
+                                            egui::Button::new("Next")
+                                                .fill(theme.colors.active_button)
+                                                .min_size(vec2(ui.available_width(), 46.0)),
+                                        );
+                                        if next.clicked() {
+                                            self.request_phone_code();
+                                        }
+                                        if self.phone_login_fixture {
+                                            ui.add_space(12.0);
+                                            ui.label(
+                                                egui::RichText::new(
+                                                    "This preview is inert. No login request will be sent.",
+                                                )
+                                                .small()
+                                                .color(theme.colors.muted),
+                                            );
+                                        }
+                                    },
+                                );
+                            });
+                        });
+                });
+            });
+    }
+
     fn passcode_screen(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let theme = crate::dev_style::current(&ctx);
@@ -12816,6 +13169,10 @@ impl eframe::App for CacheChat {
         if self.locked {
             self.passcode_screen(ui);
             self.update_window_title(ui.ctx());
+            return;
+        }
+        if self.phone_login_stage.is_some() {
+            self.phone_login_screen(ui);
             return;
         }
         let can_use_chat_shortcut = !self.search_open

@@ -10,6 +10,16 @@ Use **Medir rolagem** ou acrescente `-- --benchmark` para percorrer 40.000 ponto
 
 É possível alternar o autoplay e acompanhar a escala ao mover a janela entre monitores. As mensagens reutilizam o mesmo conjunto de mídia. O protótipo mede a interface com esse conjunto controlado, sem carregar histórico de uma conta ou baixar arquivos.
 
+## Entrada de telefone
+
+Para conferir a primeira tela de entrada sem abrir um perfil nem pedir um código, use a fixture estática. O número de exemplo é sintético, e o botão **Next** fica inativo:
+
+```sh
+fixture_root=$(mktemp -d)
+mkdir -p "$fixture_root/home" "$fixture_root/data"
+OXIGRAM_HOME="$fixture_root/home" XDG_DATA_HOME="$fixture_root/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-login
+```
+
 ## Histórico local
 
 Para conferir o divisor antes da primeira mensagem recebida não lida, rode a conversa fictícia em cache-only. Ela usa um limite de leitura sintético e não abre um perfil nem se conecta à rede:
@@ -222,7 +232,7 @@ A fixture exibe **Updating…** na conversa sintética. No uso normal, o indicad
 cargo run --release --locked --manifest-path experimental/egui-chat/Cargo.toml -- --live
 ```
 
-Use um perfil já autenticado e feche o cliente Slint antes de clicar em **Conectar**. O núcleo aplica o mesmo bloqueio de sessão usado pelo cliente principal. Este modo usa histórico e atualizações do Telegram, envia texto ou um arquivo arrastado à janela (até 64 MB), e oferece respostas, edição de texto simples, reações, encaminhamento, exclusão com confirmação e arquivamento. No Linux, um vídeo ou GIF visível de até 20 MB pode tocar sem som.
+Use o perfil do Oxigram e feche o cliente Slint antes de conectar. Se o perfil ainda não estiver autenticado, a tela de telefone reutiliza os países e a formatação do cliente nativo; **Next** valida localmente e só então pede um código ao núcleo. Este modo usa histórico e atualizações do Telegram, envia texto ou um arquivo arrastado à janela (até 64 MB), e oferece respostas, edição de texto simples, reações, encaminhamento, exclusão com confirmação e arquivamento. No Linux, um vídeo ou GIF visível de até 20 MB pode tocar sem som.
 
 ## Hot reload do tema
 

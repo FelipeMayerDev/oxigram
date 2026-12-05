@@ -42,6 +42,12 @@ Para conferir o botão flutuante de mensagens novas sem abrir um perfil ou usar 
 cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-new-messages
 ```
 
+Para conferir a data flutuante do histórico com mensagens sintéticas distribuídas por três dias, sem abrir um perfil local ou usar dados do Telegram:
+
+```sh
+cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-history-date-pill
+```
+
 A lista de contatos também tem uma prévia sintética determinística, sem abrir um perfil local ou usar dados do Telegram:
 
 ```sh

@@ -1390,7 +1390,7 @@ pub fn paint_date_pill(
     let galley = p.layout_no_wrap(
         label.to_owned(),
         appearance::themed_font(p.ctx(), appearance::STYLE_CAPTION),
-        Color32::WHITE,
+        theme.colors.text,
     );
     let w = (galley.size().x + 22.0).max(60.0);
     let rect = Rect::from_center_size(pos2(center_x, center_y), vec2(w, 23.0));
@@ -1398,7 +1398,7 @@ pub fn paint_date_pill(
     p.galley(
         rect.center() - galley.size() * 0.5,
         galley,
-        Color32::WHITE,
+        theme.colors.text,
     );
 }
 

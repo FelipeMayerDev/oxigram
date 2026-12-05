@@ -1003,6 +1003,61 @@ fn new_messages_fixture_data() -> (DialogRow, Vec<MessageRow>, VecDeque<(Duratio
     (dialog, history, arrivals)
 }
 
+fn history_date_pill_fixture_data() -> (DialogRow, Vec<MessageRow>) {
+    const PEER: i64 = -75;
+    const FIXTURE_NOW: i64 = 1_796_400_000;
+    const HISTORY_LINES: &[&str] = &[
+        "A pauta da equipe está organizada por etapas.",
+        "Separei os exemplos para revisar cada parte.",
+        "As anotações usam somente dados de demonstração.",
+        "A próxima versão já está pronta para conferência.",
+        "O resumo ficou no histórico da conversa fictícia.",
+        "A interface mantém a posição ao carregar mensagens.",
+    ];
+
+    let history = (1..=30)
+        .map(|id| {
+            let zero_based = i64::from(id - 1);
+            let day = zero_based / 10;
+            let within_day = zero_based % 10;
+            let date = FIXTURE_NOW - 2 * 86_400 + day * 86_400 + within_day * 360;
+            let mut message = fixture_message(
+                PEER,
+                id,
+                HISTORY_LINES[(id as usize - 1) % HISTORY_LINES.len()],
+                date,
+            );
+            if !message.outgoing {
+                message.sender_id = Some(-76);
+                message.sender_name = "Integrante".into();
+            }
+            message
+        })
+        .collect::<Vec<_>>();
+    let dialog = DialogRow {
+        id: PEER,
+        kind: "group".into(),
+        title: "Histórico · demonstração".into(),
+        last_text: history.last().map_or_else(String::new, |row| row.text.clone()),
+        last_date: history.last().map_or(FIXTURE_NOW, |row| row.date),
+        last_outgoing: history.last().is_some_and(|row| row.outgoing),
+        last_id: 30,
+        unread: 0,
+        details: Default::default(),
+        pinned: false,
+        archived: false,
+        photo_id: None,
+        read_outbox: 30,
+        unread_reactions: 0,
+        muted: false,
+        contact: false,
+        bot: false,
+        presence: None,
+        can_post: true,
+    };
+    (dialog, history)
+}
+
 fn contacts_fixture_data() -> Vec<actions::Contact> {
     use oxigram_core::store::chats::Presence;
 
@@ -3204,6 +3259,7 @@ impl CacheChat {
         document_fixture: bool,
         settings_fixture: bool,
         new_messages_fixture: bool,
+        history_date_pill_fixture: bool,
         contacts_fixture: bool,
         global_search_fixture: bool,
         autocomplete_fixture: bool,
@@ -3214,6 +3270,7 @@ impl CacheChat {
             || document_fixture
             || settings_fixture
             || new_messages_fixture
+            || history_date_pill_fixture
             || contacts_fixture
             || global_search_fixture
             || autocomplete_fixture
@@ -3283,7 +3340,7 @@ impl CacheChat {
             pinned: Pinned::default(),
             revealed_spoilers: HashSet::new(),
             at_bottom: true,
-            force_latest: !new_messages_fixture,
+            force_latest: !(new_messages_fixture || history_date_pill_fixture),
             history_established: false,
             history_latest_id: None,
             new_message_count: 0,
@@ -3488,6 +3545,18 @@ impl CacheChat {
             app.history_established = true;
             app.history_latest_id = app.history.last().map(|row| row.id);
             app.fixture_arrivals = arrivals;
+            app.at_bottom = false;
+            app.filter();
+            app.more = false;
+        }
+        if history_date_pill_fixture {
+            let (dialog, history) = history_date_pill_fixture_data();
+            app.peer = Some(dialog.id);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.pinned = Pinned::default();
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
             app.at_bottom = false;
             app.filter();
             app.more = false;
@@ -8503,21 +8572,29 @@ impl CacheChat {
         }
         self.prepend = 0;
         let mut jump_to_reply = None;
+        let mut first_visible_date = None;
         let scroll_output = scroll.show_viewport(ui, |ui, viewport| {
             self.previous_top = viewport.min.y;
             let (rect, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), total), egui::Sense::hover());
-            let visible = visible(&self.offsets, viewport.min.y, viewport.max.y);
+            let visible_rows = visible(&self.offsets, viewport.min.y, viewport.max.y);
+            first_visible_date = visible_rows
+                .clone()
+                .filter(|index| !self.layout[*index].is_hidden())
+                .filter_map(|index| self.history.get(index))
+                .find_map(|row| {
+                    crate::bubble::local_date(row.date).map(crate::rich_text::format_day_pill)
+                });
             #[cfg(target_os = "linux")]
             {
-                let mut animation_end = visible.end;
-                for index in visible.clone() {
+                let mut animation_end = visible_rows.end;
+                for index in visible_rows.clone() {
                     animation_end = animation_end.max(album_end(&self.history, index));
                 }
-                self.animate(ui.ctx(), visible.start..animation_end);
+                self.animate(ui.ctx(), visible_rows.start..animation_end);
             }
             let mut interaction_targets = Vec::new();
-            for layout_index in visible {
+            for layout_index in visible_rows {
                 let bubble = &self.layout[layout_index];
                 if bubble.is_hidden() {
                     continue;
@@ -8873,6 +8950,23 @@ impl CacheChat {
             }
 
         });
+        if let Some(label) = first_visible_date {
+            let history_rect = scroll_output.inner_rect;
+            let painter = ui
+                .ctx()
+                .layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    egui::Id::NULL.with(("history-date-pill", self.peer)),
+                ))
+                .with_clip_rect(history_rect);
+            crate::bubble::paint_date_pill(
+                &painter,
+                history_rect.center().x,
+                history_rect.top() + 16.0,
+                &label,
+                theme,
+            );
+        }
         let max_scroll = (scroll_output.content_size.y - scroll_output.inner_rect.height()).max(0.0);
         self.at_bottom = scroll_output.state.clamped_offset().y >= max_scroll - 1.0;
         self.jump_to_latest_control(ui.ctx(), scroll_output.inner_rect);

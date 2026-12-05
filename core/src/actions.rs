@@ -425,12 +425,13 @@ fn forwarding_random_ids(count: usize) -> Result<Vec<i64>, UiError> {
 }
 
 /// One row of the contacts list.
-#[derive(serde::Serialize)]
+#[derive(Clone, Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Contact {
     /// Also the ID of the private chat with them.
     pub id: i64,
     pub title: String,
+    pub username: Option<String>,
     pub photo_id: Option<String>,
     pub presence: Option<cache::Presence>,
 }
@@ -481,6 +482,7 @@ pub async fn contacts(tg: &Telegram) -> Result<Vec<Contact>, UiError> {
             Some(Contact {
                 id,
                 title,
+                username: user.username.filter(|username| !username.is_empty()),
                 photo_id,
                 presence,
             })

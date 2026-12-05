@@ -28,6 +28,12 @@ Para conferir a barra de mensagens fixadas sem abrir um perfil ou usar dados do 
 cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-pinned
 ```
 
+A lista de contatos também tem uma prévia sintética determinística, sem abrir um perfil local ou usar dados do Telegram:
+
+```sh
+cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-contacts
+```
+
 Para ver a busca global com resultados determinísticos de chats e mensagens, use a fixture sintética em memória. Ela não abre um perfil local nem usa uma conta:
 
 ```sh

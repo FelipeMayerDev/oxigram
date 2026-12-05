@@ -50,6 +50,9 @@ pub enum Icon {
     Contacts,
     Saved,
     Settings,
+    Animations,
+    Lock,
+    LogOut,
     Photo,
     Video,
     File,
@@ -417,6 +420,24 @@ pub fn draw(p: &Painter, center: Pos2, icon: Icon, size: f32, color: Color32) {
         Icon::Settings => {
             p.circle_stroke(center, 3.2 * s, stroke);
             p.circle_stroke(center, 6.5 * s, Stroke::new(1.5 * s, color));
+        }
+        Icon::Animations => {
+            p.circle_stroke(center, 6.4 * s, thin);
+            p.circle_filled(pt(0.0, -6.4), 1.5 * s, color);
+            p.circle_filled(pt(5.5, 3.2), 1.5 * s, color);
+            p.circle_filled(pt(-5.5, 3.2), 1.5 * s, color);
+            poly(&[(-2.4, -1.8), (0.0, 0.8), (2.7, -2.2)], thin);
+        }
+        Icon::Lock => {
+            rect_s(0.0, 2.2, 13.0, 10.0, 2.0, thin);
+            poly(&[(-4.0, -2.2), (-4.0, -4.4), (-2.8, -6.5), (0.0, -7.4), (2.8, -6.5), (4.0, -4.4), (4.0, -2.2)], thin);
+            p.circle_filled(pt(0.0, 1.6), 1.1 * s, color);
+            poly(&[(0.0, 2.8), (0.0, 4.6)], thin);
+        }
+        Icon::LogOut => {
+            rect_s(-3.6, 0.0, 8.0, 15.0, 1.0, thin);
+            poly(&[(0.0, 0.0), (8.0, 0.0)], stroke);
+            poly(&[(4.8, -3.2), (8.0, 0.0), (4.8, 3.2)], stroke);
         }
         Icon::Photo => {
             rect_s(0.0, 0.0, 14.5, 12.0, 2.0, thin);

@@ -35,6 +35,12 @@ const COMPOSER_EMOJIS: &[&str] = &[
     "🔥", "🎉", "✅", "🌟", "👋", "🙈", "💯", "🤝", "😴", "🤗",
 ];
 const ONLINE_GREEN: Color32 = Color32::from_rgb(0x46, 0xba, 0x43);
+const DRAWER_WIDTH: f32 = 250.0;
+const DRAWER_PANEL: Color32 = Color32::from_rgb(0x17, 0x21, 0x2B);
+const DRAWER_SCRIM: Color32 = Color32::from_rgb(0x07, 0x0B, 0x11);
+const DRAWER_HOVER: Color32 = Color32::from_rgb(0x26, 0x36, 0x45);
+const DRAWER_MUTED: Color32 = Color32::from_rgb(0x9A, 0xA8, 0xB5);
+const DRAWER_DANGER: Color32 = Color32::from_rgb(0xEF, 0x53, 0x5B);
 type MediaKey = (i64, i32);
 
 fn channel_peer(peer: i64) -> bool {
@@ -249,6 +255,7 @@ enum Request {
     },
     PeerInfo(i64),
     GroupMembers(i64),
+    SignOut,
     Page {
         peer: i64,
         before: Option<i32>,
@@ -295,6 +302,7 @@ enum Update {
         result: Result<Option<MessageRow>, String>,
     },
     Action(Result<(), String>),
+    SignedOut(Result<(), String>),
     Locked,
 }
 
@@ -533,7 +541,8 @@ fn worker(ctx: egui::Context, live: bool) -> (mpsc::Sender<Request>, mpsc::Recei
                 | Request::PinDialog { .. }
                 | Request::Mute { .. }
                 | Request::PeerInfo(_)
-                | Request::GroupMembers(_) => continue,
+                | Request::GroupMembers(_)
+                | Request::SignOut => continue,
                 Request::Image { key, original } => Update::Image(
                     key,
                     profile
@@ -948,6 +957,14 @@ fn online_worker(
                 });
                 sink.publish(Update::Dialogs(result.map_err(live_error)));
             }
+            Request::SignOut => {
+                let result = runtime
+                    .block_on(telegram.sign_out())
+                    .map(|_| ())
+                    .map_err(live_error);
+                sink.publish(Update::SignedOut(result));
+                return;
+            }
             Request::Image { key, original } => {
                 let root = profile.media.clone();
                 let sink = sink.clone();
@@ -1184,6 +1201,80 @@ fn list_line(ui: &Ui, start: Pos2, width: f32, value: &str, font: FontId, color:
     ui.painter().galley(start, galley, color);
 }
 
+fn drawer_row(
+    ui: &mut Ui,
+    id: &'static str,
+    icon: Icon,
+    label: &str,
+    enabled: bool,
+    trailing: Option<&str>,
+    danger: bool,
+    opacity: f32,
+    disabled_hint: Option<&str>,
+) -> egui::Response {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), egui::Sense::hover());
+    let response = ui.interact(
+        rect,
+        ui.scope_id().with(id),
+        if enabled { egui::Sense::click() } else { egui::Sense::hover() },
+    );
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
+    if enabled && response.hovered() {
+        ui.painter()
+            .rect_filled(rect, 7, DRAWER_HOVER.gamma_multiply(opacity));
+    }
+    let icon_color = if danger && enabled {
+        DRAWER_DANGER.gamma_multiply(opacity)
+    } else if enabled {
+        Color32::from_rgb(0xD4, 0xDD, 0xE5).gamma_multiply(opacity)
+    } else {
+        DRAWER_MUTED.gamma_multiply(opacity * 0.58)
+    };
+    crate::icons::draw(
+        ui.painter(),
+        pos2(rect.left() + 25.0, rect.center().y),
+        icon,
+        18.0,
+        icon_color,
+    );
+    ui.painter().text(
+        pos2(rect.left() + 48.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        appearance::themed_font(ui.ctx(), appearance::STYLE_MENU),
+        if danger && enabled {
+            DRAWER_DANGER.gamma_multiply(opacity)
+        } else if enabled {
+            Color32::from_rgb(0xE6, 0xEB, 0xF0).gamma_multiply(opacity)
+        } else {
+            DRAWER_MUTED.gamma_multiply(opacity * 0.66)
+        },
+    );
+    if let Some(trailing) = trailing {
+        ui.painter().text(
+            pos2(rect.right() - 13.0, rect.center().y),
+            Align2::RIGHT_CENTER,
+            trailing,
+            appearance::themed_font(ui.ctx(), appearance::STYLE_TINY),
+            DRAWER_MUTED.gamma_multiply(opacity * if enabled { 0.9 } else { 0.66 }),
+        );
+    }
+    if !enabled && let Some(hint) = disabled_hint {
+        response.on_hover_text(hint)
+    } else {
+        response
+    }
+}
+
+fn drawer_separator(ui: &mut Ui, opacity: f32) {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 13.0), egui::Sense::hover());
+    ui.painter().hline(
+        (rect.left() + 16.0)..=(rect.right() - 16.0),
+        rect.center().y,
+        egui::Stroke::new(1.0, Color32::from_rgb(0x34, 0x43, 0x50).gamma_multiply(opacity)),
+    );
+}
+
 
 fn dialog_title(row: &DialogRow) -> &str {
     if row.kind == "saved" {
@@ -1345,6 +1436,9 @@ pub struct CacheChat {
     pending_avatars: std::collections::HashSet<(i64, i64)>,
     error: Option<String>,
     locked: bool,
+    drawer_open: bool,
+    confirm_logout: bool,
+    signing_out: bool,
     wallpaper: TextureHandle,
     live: bool,
     info_open: bool,
@@ -1449,6 +1543,9 @@ impl CacheChat {
             pending_avatars: Default::default(),
             error: None,
             locked: false,
+            drawer_open: false,
+            confirm_logout: false,
+            signing_out: false,
             wallpaper: appearance::pattern(ctx),
             live,
             info_open,
@@ -1717,6 +1814,15 @@ impl CacheChat {
         self.filter();
     }
 
+    fn open_contacts(&mut self) {
+        self.drawer_open = false;
+        self.archived = false;
+        self.active_folder = None;
+        self.chat_filter = ChatListFilter::People;
+        self.search.clear();
+        self.filter();
+    }
+
     fn page(&mut self, before: Option<i32>) {
         if let Some(peer) = self.peer {
             self.pending = self
@@ -1850,6 +1956,14 @@ impl CacheChat {
                         self.load_pinned(peer);
                     }
                 }
+                Update::SignedOut(result) => match result {
+                    Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                    Err(error) => {
+                        self.signing_out = false;
+                        self.confirm_logout = false;
+                        self.error = Some(format!("Não foi possível sair da conta. {error}"));
+                    }
+                },
                 Update::Search { sequence, rows } if self.search_sequence == sequence => {
                     self.search_pending = false;
                     match rows {
@@ -3100,6 +3214,388 @@ impl CacheChat {
         });
     }
 
+    fn navigation_drawer(&mut self, ctx: &egui::Context) {
+        let progress = ctx.animate_bool(
+            egui::Id::unique("main-navigation-drawer"),
+            self.drawer_open,
+        );
+        if progress <= 0.0 {
+            return;
+        }
+        if progress < 1.0 {
+            ctx.request_repaint();
+        }
+
+        let viewport = ctx.content_rect();
+        egui::Area::new(egui::Id::unique("main-navigation-scrim"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(viewport.min)
+            .constrain(false)
+            .show(ctx, |ui| {
+                let (rect, response) =
+                    ui.allocate_exact_size(viewport.size(), egui::Sense::click());
+                let alpha = (progress * 164.0).round() as u8;
+                ui.painter().rect_filled(
+                    rect,
+                    0,
+                    Color32::from_rgba_unmultiplied(
+                        DRAWER_SCRIM.r(),
+                        DRAWER_SCRIM.g(),
+                        DRAWER_SCRIM.b(),
+                        alpha,
+                    ),
+                );
+                if self.drawer_open && response.clicked() {
+                    self.drawer_open = false;
+                }
+            });
+
+        let panel_pos = pos2(viewport.left() - DRAWER_WIDTH * (1.0 - progress), viewport.top());
+        egui::Area::new(egui::Id::unique("main-navigation-panel"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(panel_pos)
+            .default_size(vec2(DRAWER_WIDTH, viewport.height()))
+            .constrain(false)
+            .show(ctx, |area| {
+                egui::Frame::new()
+                    .fill(DRAWER_PANEL)
+                    .inner_margin(egui::Margin::same(0))
+                    .show(area, |ui| {
+                        ui.set_min_size(vec2(DRAWER_WIDTH, viewport.height()));
+                        ui.set_max_size(vec2(DRAWER_WIDTH, viewport.height()));
+                        let opacity = progress;
+                        let (header, _) = ui.allocate_exact_size(
+                            vec2(DRAWER_WIDTH, 138.0),
+                            egui::Sense::hover(),
+                        );
+                        let painter = ui.painter();
+                        let avatar = pos2(header.left() + 38.0, header.top() + 39.0);
+                        painter.circle_filled(
+                            avatar,
+                            25.0,
+                            Color32::from_rgb(0x2A, 0xAB, 0xEE).gamma_multiply(opacity),
+                        );
+                        painter.circle_stroke(
+                            avatar,
+                            25.0,
+                            egui::Stroke::new(
+                                1.0,
+                                Color32::from_white_alpha(56).gamma_multiply(opacity),
+                            ),
+                        );
+                        painter.text(
+                            avatar,
+                            Align2::CENTER_CENTER,
+                            "MS",
+                            FontId::proportional(17.0),
+                            Color32::WHITE.gamma_multiply(opacity),
+                        );
+                        painter.text(
+                            pos2(header.left() + 18.0, header.top() + 87.0),
+                            Align2::LEFT_CENTER,
+                            "Maya Silva",
+                            appearance::themed_font(ui.ctx(), appearance::STYLE_HEADING),
+                            Color32::WHITE.gamma_multiply(opacity),
+                        );
+                        painter.text(
+                            pos2(header.left() + 18.0, header.top() + 111.0),
+                            Align2::LEFT_CENTER,
+                            "@maya.silva · Demonstração",
+                            appearance::themed_font(ui.ctx(), appearance::STYLE_SMALL),
+                            DRAWER_MUTED.gamma_multiply(opacity),
+                        );
+
+                        let can_interact = self.drawer_open && progress > 0.95;
+                        egui::ScrollArea::vertical()
+                            .id_salt("main-navigation-items")
+                            .max_height((viewport.height() - 220.0).max(120.0))
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                ui.set_width(DRAWER_WIDTH);
+                                let response = drawer_row(
+                                    ui,
+                                    "drawer-new-group",
+                                    Icon::Group,
+                                    "Novo grupo",
+                                    false,
+                                    Some("Indisponível"),
+                                    false,
+                                    opacity,
+                                    Some("Criação de grupos não está disponível nesta visualização."),
+                                );
+                                drop(response);
+                                let response = drawer_row(
+                                    ui,
+                                    "drawer-new-channel",
+                                    Icon::Channel,
+                                    "Novo canal",
+                                    false,
+                                    Some("Indisponível"),
+                                    false,
+                                    opacity,
+                                    Some("Criação de canais não está disponível nesta visualização."),
+                                );
+                                drop(response);
+                                if drawer_row(
+                                    ui,
+                                    "drawer-contacts",
+                                    Icon::Contacts,
+                                    "Contatos",
+                                    can_interact,
+                                    None,
+                                    false,
+                                    opacity,
+                                    None,
+                                )
+                                .clicked()
+                                {
+                                    self.open_contacts();
+                                }
+
+                                drawer_separator(ui, opacity);
+                                let refresh = if self.connected {
+                                    "Sincronizar"
+                                } else if self.live {
+                                    "Conectar"
+                                } else {
+                                    "Atualizar cache"
+                                };
+                                if drawer_row(
+                                    ui,
+                                    "drawer-refresh",
+                                    Icon::Refresh,
+                                    refresh,
+                                    can_interact,
+                                    None,
+                                    false,
+                                    opacity,
+                                    None,
+                                )
+                                .clicked()
+                                {
+                                    self.drawer_open = false;
+                                    self.refresh();
+                                }
+                                if drawer_row(
+                                    ui,
+                                    "drawer-archived",
+                                    Icon::Archive,
+                                    "Arquivados",
+                                    can_interact,
+                                    Some("Ctrl+9"),
+                                    false,
+                                    opacity,
+                                    None,
+                                )
+                                .clicked()
+                                {
+                                    self.drawer_open = false;
+                                    self.open_archived_chats();
+                                }
+                                if drawer_row(
+                                    ui,
+                                    "drawer-shortcuts",
+                                    Icon::InfoSidebar,
+                                    "Atalhos do teclado",
+                                    can_interact,
+                                    None,
+                                    false,
+                                    opacity,
+                                    None,
+                                )
+                                .clicked()
+                                {
+                                    self.drawer_open = false;
+                                    self.shortcuts_open = true;
+                                }
+
+                                drawer_separator(ui, opacity);
+                                let response = drawer_row(
+                                    ui,
+                                    "drawer-settings",
+                                    Icon::Settings,
+                                    "Configurações",
+                                    false,
+                                    Some("Indisponível"),
+                                    false,
+                                    opacity,
+                                    Some("Configurações não estão disponíveis nesta visualização."),
+                                );
+                                drop(response);
+                                #[cfg(target_os = "linux")]
+                                {
+                                    let enabled = can_interact && self.connected;
+                                    let state = if !self.connected {
+                                        "Indisponível"
+                                    } else if self.autoplay {
+                                        "Ativadas"
+                                    } else {
+                                        "Desativadas"
+                                    };
+                                    if drawer_row(
+                                        ui,
+                                        "drawer-animations",
+                                        Icon::Animations,
+                                        "Animações",
+                                        enabled,
+                                        Some(state),
+                                        false,
+                                        opacity,
+                                        Some("A reprodução automática exige conexão com o Telegram."),
+                                    )
+                                    .clicked()
+                                    {
+                                        self.autoplay = !self.autoplay;
+                                    }
+                                }
+                                #[cfg(not(target_os = "linux"))]
+                                {
+                                    let response = drawer_row(
+                                        ui,
+                                        "drawer-animations",
+                                        Icon::Animations,
+                                        "Animações",
+                                        false,
+                                        Some("Indisponível"),
+                                        false,
+                                        opacity,
+                                        Some("Animações não estão disponíveis nesta visualização."),
+                                    );
+                                    drop(response);
+                                }
+                                if self.live && self.connected {
+                                    let response = drawer_row(
+                                        ui,
+                                        "drawer-lock-telegram",
+                                        Icon::Lock,
+                                        "Bloquear Telegram",
+                                        false,
+                                        Some("Indisponível"),
+                                        false,
+                                        opacity,
+                                        Some("O bloqueio de sessão não está disponível nesta visualização."),
+                                    );
+                                    drop(response);
+                                }
+                            });
+
+                        ui.with_layout(
+                            egui::Layout::bottom_up(egui::Align::Min),
+                            |ui| {
+                                ui.add_space(8.0);
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "Oxigram · v{}",
+                                        env!("CARGO_PKG_VERSION")
+                                    ))
+                                    .size(11.0)
+                                    .color(DRAWER_MUTED.gamma_multiply(opacity * 0.8)),
+                                );
+                                ui.add_space(4.0);
+                                let logout_enabled = can_interact
+                                    && (!self.live || self.connected)
+                                    && !self.signing_out;
+                                let logout_state = if self.signing_out {
+                                    Some("Em andamento")
+                                } else if self.live && !self.connected {
+                                    Some("Indisponível")
+                                } else {
+                                    None
+                                };
+                                let logout_hint = if self.signing_out {
+                                    Some("O encerramento da sessão está em andamento.")
+                                } else if self.live && !self.connected {
+                                    Some("Conecte-se ao Telegram antes de sair da conta.")
+                                } else {
+                                    None
+                                };
+                                if drawer_row(
+                                    ui,
+                                    "drawer-logout",
+                                    Icon::LogOut,
+                                    "Sair",
+                                    logout_enabled,
+                                    logout_state,
+                                    true,
+                                    opacity,
+                                    logout_hint,
+                                )
+                                .clicked()
+                                {
+                                    self.drawer_open = false;
+                                    self.confirm_logout = true;
+                                }
+                                ui.add_space(8.0);
+                            },
+                        );
+                    });
+            });
+    }
+
+    fn logout_confirmation(&mut self, ctx: &egui::Context) {
+        if !self.confirm_logout {
+            return;
+        }
+        let frame = egui::Frame::popup(&ctx.global_style())
+            .fill(DRAWER_PANEL)
+            .inner_margin(egui::Margin::same(18))
+            .corner_radius(8)
+            .stroke(egui::Stroke::new(1.0, Color32::from_rgb(0x34, 0x43, 0x50)));
+        let modal = egui::Modal::new(egui::Id::unique("confirm-cache-window-close"))
+            .frame(frame)
+            .show(ctx, |ui| {
+                ui.set_width(356.0);
+                ui.heading(if self.live {
+                    "Sair do Telegram?"
+                } else {
+                    "Sair do Oxigram?"
+                });
+                ui.add_space(8.0);
+                if self.live {
+                    ui.label("A sessão atual do Telegram será encerrada e os dados locais da conta serão esquecidos.");
+                } else {
+                    ui.label("Isso fecha apenas esta janela de histórico em cache. A sessão do Telegram não será encerrada.");
+                }
+                if self.signing_out {
+                    ui.add_space(14.0);
+                    ui.label("Encerrando a sessão do Telegram…");
+                }
+                ui.add_space(18.0);
+                ui.horizontal(|ui| {
+                    if ui.add_enabled(!self.signing_out, egui::Button::new("Cancelar")).clicked() {
+                        self.confirm_logout = false;
+                    }
+                    if ui
+                        .add_enabled(
+                            !self.signing_out,
+                            egui::Button::new(egui::RichText::new(if self.live {
+                                "Sair"
+                            } else {
+                                "Fechar janela"
+                            }).color(Color32::WHITE))
+                            .fill(DRAWER_DANGER),
+                        )
+                        .clicked()
+                    {
+                        if self.live {
+                            if self.request.send(Request::SignOut).is_ok() {
+                                self.signing_out = true;
+                            } else {
+                                self.confirm_logout = false;
+                                self.error = Some("Não foi possível iniciar o encerramento da sessão.".into());
+                            }
+                        } else {
+                            self.confirm_logout = false;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                    }
+                });
+            });
+        if modal.should_close() && !self.signing_out {
+            self.confirm_logout = false;
+        }
+    }
+
     fn selected_message_text(&self) -> String {
         self.history
             .iter()
@@ -3149,24 +3645,9 @@ impl CacheChat {
                 colors.text,
             );
         } else {
-            crate::widgets::menu(ui, &menu, |items| {
-                let refresh = if self.connected {
-                    "Sincronizar"
-                } else if self.live {
-                    "Conectar"
-                } else {
-                    "Atualizar cache"
-                };
-                if items.item(Icon::Refresh, refresh) {
-                    self.refresh();
-                }
-                if items.item_with_shortcut(Icon::Archive, "Arquivados", "Ctrl+9") {
-                    self.open_archived_chats();
-                }
-                if items.item(Icon::InfoSidebar, "Atalhos do teclado") {
-                    self.shortcuts_open = true;
-                }
-            });
+            if menu.clicked() {
+                self.drawer_open = !self.drawer_open;
+            }
             let search = Rect::from_min_max(
                 pos2(
                     header.left() + 54.0,
@@ -4755,6 +5236,8 @@ impl eframe::App for CacheChat {
         }
         let can_use_chat_shortcut = !self.search_open
             && !self.shortcuts_open
+            && !self.drawer_open
+            && !self.confirm_logout
             && self.media_viewer.is_none()
             && self.profile_photo_viewer.is_none()
             && self.report.is_none()
@@ -4823,11 +5306,7 @@ impl eframe::App for CacheChat {
         let show_contacts = can_use_global_shortcut
             && ui.input_mut(|input| input.consume_key(egui::Modifiers::CTRL, egui::Key::J));
         if show_contacts {
-            self.archived = false;
-            self.active_folder = None;
-            self.chat_filter = ChatListFilter::People;
-            self.search.clear();
-            self.filter();
+            self.open_contacts();
         }
         let previous_folder = can_use_global_shortcut
             && !self.folders.is_empty()
@@ -4986,6 +5465,8 @@ impl eframe::App for CacheChat {
             }
         }
         self.action_windows(ui.ctx());
+        self.navigation_drawer(ui.ctx());
+        self.logout_confirmation(ui.ctx());
         if let Some((message, expires)) = self.notice.as_ref() {
             if let Some(remaining) = expires.checked_duration_since(Instant::now()) {
                 ui.ctx().request_repaint_after(remaining);

@@ -75,7 +75,9 @@ fn main() -> eframe::Result {
     let login_phone_fixture = std::env::args().any(|arg| arg == "--fixture-login");
     let login_code_fixture = std::env::args().any(|arg| arg == "--fixture-login-code");
     let login_password_fixture = std::env::args().any(|arg| arg == "--fixture-login-password");
-    let login_fixture = login_phone_fixture || login_code_fixture || login_password_fixture;
+    let login_qr_fixture = std::env::args().any(|arg| arg == "--fixture-login-qr");
+    let login_fixture =
+        login_phone_fixture || login_code_fixture || login_password_fixture || login_qr_fixture;
     let attachment_queue_fixture = std::env::args().any(|arg| arg == "--fixture-attachment-queue");
     let live = !typing_preview_fixture
         && !reply_preview_fixture
@@ -161,6 +163,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · fila de anexos de demonstração"
     } else if connection_status_fixture {
         "Oxigram · egui · status de conexão de demonstração"
+    } else if login_qr_fixture {
+        "Oxigram · egui · QR sign-in preview"
     } else if login_password_fixture {
         "Oxigram · egui · two-step verification preview"
     } else if login_code_fixture {
@@ -220,6 +224,8 @@ fn main() -> eframe::Result {
         "app.oxigram.egui.attachment-queue-preview"
     } else if connection_status_fixture {
         "app.oxigram.egui.connection-status-preview"
+    } else if login_qr_fixture {
+        "app.oxigram.egui.login-qr-preview"
     } else if login_password_fixture {
         "app.oxigram.egui.login-password-preview"
     } else if login_code_fixture {
@@ -351,6 +357,7 @@ fn main() -> eframe::Result {
                     attachment_queue_fixture,
                     chat_context_actions_fixture,
                     history_scrollbar_fixture,
+                    login_qr_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

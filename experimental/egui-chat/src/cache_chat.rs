@@ -733,6 +733,7 @@ enum Request {
     NotificationPreferences(NotificationPreferences),
     ActiveChat(Option<i64>),
     RequestCode(String),
+    QrLogin,
     SubmitLoginCode(String),
     SubmitLoginPassword(String),
     BackToPhone(PhoneLoginStage),
@@ -889,6 +890,12 @@ enum Update {
         via: String,
         length: Option<usize>,
     },
+    QrReady {
+        path: String,
+        size: i32,
+        expires: i64,
+    },
+    QrLoginError(String),
     LoginNeedsPassword(Option<String>),
     LoginAuthenticated,
     LoginError {
@@ -2422,6 +2429,7 @@ fn worker(
                 | Request::NotificationPreferences(_)
                 | Request::ActiveChat(_)
                 | Request::RequestCode(_)
+                | Request::QrLogin
                 | Request::SubmitLoginCode(_)
                 | Request::SubmitLoginPassword(_)
                 | Request::BackToPhone(_)
@@ -2649,6 +2657,28 @@ fn online_worker(
                         message: login_error_text(error),
                         stage: PhoneLoginStage::EnterPhone,
                     }),
+                }
+                continue;
+            }
+            Request::QrLogin => {
+                match runtime.block_on(telegram.qr_login()) {
+                    Ok(UiState::NeedQr { path, size, expires }) => {
+                        sink.publish(Update::QrReady { path, size, expires });
+                    }
+                    Ok(UiState::Ready { me }) => {
+                        connected = true;
+                        publish_login_ready(&telegram, &runtime, &sink, me);
+                    }
+                    Ok(UiState::NeedPassword { hint }) => {
+                        sink.publish(Update::LoginNeedsPassword(hint));
+                    }
+                    Ok(UiState::NeedPhone) => sink.publish(Update::PhoneRequired),
+                    Ok(UiState::NeedKeys) => sink.publish(Update::LoginNeedsKeys),
+                    Ok(UiState::Locked) => sink.publish(Update::Locked),
+                    Ok(_) => sink.publish(Update::QrLoginError(
+                        "The QR sign-in step is not available in the current state.".into(),
+                    )),
+                    Err(error) => sink.publish(Update::QrLoginError(login_error_text(error))),
                 }
                 continue;
             }
@@ -3388,6 +3418,7 @@ fn online_worker(
             | Request::NotificationPreferences(_)
             | Request::ActiveChat(_)
             | Request::RequestCode(_)
+            | Request::QrLogin
             | Request::SubmitLoginCode(_)
             | Request::SubmitLoginPassword(_)
             | Request::BackToPhone(_) => {
@@ -4857,6 +4888,12 @@ pub struct CacheChat {
     login_request_pending: bool,
     phone_error: Option<String>,
     phone_sent: Option<(String, String)>,
+    qr_login_visible: bool,
+    qr_login_path: Option<String>,
+    qr_login_size: i32,
+    qr_login_expires: Option<i64>,
+    qr_login_next_poll: Option<Instant>,
+    qr_login_error: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -4999,6 +5036,7 @@ impl CacheChat {
         attachment_queue_fixture: bool,
         chat_context_actions_fixture: bool,
         history_scrollbar_fixture: bool,
+        login_qr_fixture: bool,
     ) -> Self {
         let mut shortcut_bindings = if shortcut_editor_fixture {
             BTreeMap::new()
@@ -5391,7 +5429,9 @@ impl CacheChat {
             audio_playing: None,
             #[cfg(target_os = "linux")]
             failed_audio: None,
-            phone_login_stage: if login_password_fixture {
+            phone_login_stage: if login_qr_fixture {
+                None
+            } else if login_password_fixture {
                 Some(PhoneLoginStage::EnterPassword)
             } else if login_code_fixture {
                 Some(PhoneLoginStage::EnterCode)
@@ -5422,6 +5462,12 @@ impl CacheChat {
             phone_error: None,
             phone_sent: (login_code_fixture || login_password_fixture)
                 .then(|| ("+1 202 555 0147".into(), "Telegram".into())),
+            qr_login_visible: login_qr_fixture,
+            qr_login_path: None,
+            qr_login_size: 0,
+            qr_login_expires: None,
+            qr_login_next_poll: None,
+            qr_login_error: None,
         };
         if unread_divider_fixture {
             let (dialog, history) = unread_divider_fixture_data();
@@ -6664,6 +6710,11 @@ impl CacheChat {
                     self.unlock_available = enabled;
                 }
                 Update::PhoneRequired => {
+                    self.qr_login_visible = false;
+                    self.qr_login_path = None;
+                    self.qr_login_expires = None;
+                    self.qr_login_next_poll = None;
+                    self.qr_login_error = None;
                     self.phone_login_stage = Some(PhoneLoginStage::EnterPhone);
                     self.login_request_pending = false;
                     self.phone_error = None;
@@ -6674,6 +6725,10 @@ impl CacheChat {
                     self.phone_sent = None;
                 }
                 Update::LoginNeedsKeys => {
+                    self.qr_login_visible = false;
+                    self.qr_login_path = None;
+                    self.qr_login_expires = None;
+                    self.qr_login_next_poll = None;
                     self.phone_login_stage = Some(PhoneLoginStage::NeedsKeys);
                     self.login_request_pending = false;
                 }
@@ -6691,7 +6746,27 @@ impl CacheChat {
                     self.phone_password.zeroize();
                     self.phone_password_hint = None;
                 }
+                Update::QrReady { path, size, expires } => {
+                    self.qr_login_visible = true;
+                    self.qr_login_path = Some(path);
+                    self.qr_login_size = size;
+                    self.qr_login_expires = Some(expires);
+                    self.qr_login_next_poll = Some(Instant::now() + Duration::from_secs(5));
+                    self.qr_login_error = None;
+                    self.login_request_pending = false;
+                    self.phone_login_stage = None;
+                }
+                Update::QrLoginError(message) => {
+                    self.qr_login_error = Some(message);
+                    self.qr_login_next_poll = None;
+                    self.login_request_pending = false;
+                }
                 Update::LoginNeedsPassword(hint) => {
+                    self.qr_login_visible = false;
+                    self.qr_login_path = None;
+                    self.qr_login_expires = None;
+                    self.qr_login_next_poll = None;
+                    self.qr_login_error = None;
                     self.phone_login_stage = Some(PhoneLoginStage::EnterPassword);
                     self.login_request_pending = false;
                     self.phone_error = None;
@@ -6700,6 +6775,11 @@ impl CacheChat {
                     self.phone_password_hint = hint;
                 }
                 Update::LoginAuthenticated => {
+                    self.qr_login_visible = false;
+                    self.qr_login_path = None;
+                    self.qr_login_expires = None;
+                    self.qr_login_next_poll = None;
+                    self.qr_login_error = None;
                     self.phone_login_stage = None;
                     self.login_request_pending = false;
                     self.phone_error = None;
@@ -6711,6 +6791,10 @@ impl CacheChat {
                     let _ = self.request.send(Request::Dialogs);
                 }
                 Update::LoginError { message, stage } => {
+                    self.qr_login_visible = false;
+                    self.qr_login_path = None;
+                    self.qr_login_expires = None;
+                    self.qr_login_next_poll = None;
                     self.phone_login_stage = Some(stage);
                     self.login_request_pending = false;
                     self.phone_error = Some(message);
@@ -13510,7 +13594,156 @@ fn visible(offsets: &[f32], top: f32, bottom: f32) -> std::ops::Range<usize> {
     start..end
 }
 
+fn draw_qr_path(ui: &mut Ui, side: f32, path: &str, size: i32) {
+    ui.horizontal(|ui| {
+        ui.add_space(((ui.available_width() - side) * 0.5).max(0.0));
+        let (rect, _) = ui.allocate_exact_size(vec2(side, side), egui::Sense::hover());
+        let painter = ui.painter();
+        painter.rect_filled(rect, 4.0, Color32::WHITE);
+        painter.rect_stroke(
+            rect,
+            4.0,
+            egui::Stroke::new(1.0, Color32::from_gray(190)),
+            egui::StrokeKind::Inside,
+        );
+        if size <= 0 {
+            return;
+        }
+        let cell = side / size as f32;
+        for command in path.split('z').filter(|command| !command.is_empty()) {
+            let Some(command) = command.strip_prefix('M') else {
+                continue;
+            };
+            let Some((x, y)) = command.split_once(' ') else {
+                continue;
+            };
+            let Some((y, _)) = y.split_once("h1v1h-1") else {
+                continue;
+            };
+            let (Ok(x), Ok(y)) = (x.parse::<i32>(), y.parse::<i32>()) else {
+                continue;
+            };
+            if x < 0 || y < 0 || x >= size || y >= size {
+                continue;
+            }
+            let module = Rect::from_min_size(
+                rect.min + vec2(x as f32 * cell, y as f32 * cell),
+                vec2(cell + 0.02, cell + 0.02),
+            );
+            painter.rect_filled(module, 0.0, Color32::from_rgb(20, 31, 43));
+        }
+    });
+}
+
+fn draw_qr_placeholder(ui: &mut Ui, side: f32) {
+    ui.horizontal(|ui| {
+        ui.add_space(((ui.available_width() - side) * 0.5).max(0.0));
+        let (rect, _) = ui.allocate_exact_size(vec2(side, side), egui::Sense::hover());
+        let painter = ui.painter();
+        painter.rect_filled(rect, 4.0, Color32::WHITE);
+        painter.rect_stroke(
+            rect,
+            4.0,
+            egui::Stroke::new(1.0, Color32::from_gray(190)),
+            egui::StrokeKind::Inside,
+        );
+        let cell = side / 15.0;
+        for y in 1..14 {
+            for x in 1..14 {
+                if (x * 7 + y * 11 + x * y) % 4 == 0 {
+                    painter.rect_filled(
+                        Rect::from_min_size(
+                            rect.min + vec2(x as f32 * cell, y as f32 * cell),
+                            vec2(cell - 1.0, cell - 1.0),
+                        ),
+                        0.0,
+                        Color32::from_gray(135),
+                    );
+                }
+            }
+        }
+        let label = Rect::from_center_size(rect.center(), vec2(side * 0.62, 52.0));
+        painter.rect_filled(label, 4.0, Color32::WHITE);
+        painter.text(
+            rect.center(),
+            egui::Align2::CENTER_CENTER,
+            "DEMO",
+            FontId::proportional(25.0),
+            Color32::from_rgb(174, 68, 63),
+        );
+    });
+}
+
 impl CacheChat {
+    fn open_qr_login(&mut self) {
+        if self.phone_login_fixture
+            || self.login_request_pending
+            || self.phone_login_stage != Some(PhoneLoginStage::EnterPhone)
+        {
+            return;
+        }
+        self.qr_login_visible = true;
+        self.phone_login_stage = None;
+        self.qr_login_path = None;
+        self.qr_login_expires = None;
+        self.qr_login_error = None;
+        self.request_qr_login();
+    }
+
+    fn request_qr_login(&mut self) {
+        if self.phone_login_fixture || self.login_request_pending || !self.qr_login_visible {
+            return;
+        }
+        self.qr_login_error = None;
+        self.qr_login_next_poll = None;
+        self.login_request_pending = true;
+        if self.request.send(Request::QrLogin).is_err() {
+            self.login_request_pending = false;
+            self.qr_login_error = Some("The sign-in service is unavailable.".into());
+        }
+    }
+
+    fn return_to_phone_from_qr(&mut self) {
+        if self.phone_login_fixture {
+            self.qr_login_visible = false;
+            self.qr_login_path = None;
+            self.qr_login_expires = None;
+            self.qr_login_next_poll = None;
+            self.qr_login_error = None;
+            self.phone_login_stage = Some(PhoneLoginStage::EnterPhone);
+            return;
+        }
+        if self.login_request_pending || !self.qr_login_visible {
+            return;
+        }
+        self.qr_login_next_poll = None;
+        self.login_request_pending = true;
+        if self
+            .request
+            .send(Request::BackToPhone(PhoneLoginStage::EnterPhone))
+            .is_err()
+        {
+            self.login_request_pending = false;
+            self.qr_login_error = Some("The sign-in service is unavailable.".into());
+        }
+    }
+
+    fn tick_qr_login(&mut self, ctx: &egui::Context) {
+        if self.phone_login_fixture || !self.qr_login_visible {
+            return;
+        }
+        if self
+            .qr_login_next_poll
+            .is_some_and(|next| next <= Instant::now())
+        {
+            self.request_qr_login();
+        } else if self.qr_login_expires.is_some() {
+            ctx.request_repaint_after(Duration::from_secs(1));
+        } else if let Some(next) = self.qr_login_next_poll {
+            ctx.request_repaint_after(next.saturating_duration_since(Instant::now()));
+        }
+    }
+
     fn request_phone_code(&mut self) {
         if self.phone_login_fixture
             || self.login_request_pending
@@ -13839,6 +14072,25 @@ impl CacheChat {
                                         if next.clicked() {
                                             self.request_phone_code();
                                         }
+                                        ui.add_space(10.0);
+                                        ui.label(
+                                            egui::RichText::new("or")
+                                                .small()
+                                                .color(theme.colors.muted),
+                                        );
+                                        ui.add_space(6.0);
+                                        let can_start_qr = !self.phone_login_fixture
+                                            && !self.login_request_pending
+                                            && self.phone_login_stage
+                                                == Some(PhoneLoginStage::EnterPhone);
+                                        let qr = ui.add_enabled(
+                                            can_start_qr,
+                                            egui::Button::new("Sign in with QR code")
+                                                .min_size(vec2(ui.available_width(), 40.0)),
+                                        );
+                                        if qr.clicked() {
+                                            self.open_qr_login();
+                                        }
                                         if self.phone_login_fixture {
                                             ui.add_space(12.0);
                                             ui.label(
@@ -13851,6 +14103,143 @@ impl CacheChat {
                                         }
                                     },
                                 );
+                            });
+                        });
+                });
+            });
+    }
+
+    fn qr_login_screen(&mut self, ui: &mut Ui) {
+        let theme = crate::dev_style::current(ui.ctx());
+        let available = ui.available_size();
+        let card_width = available.x.min(480.0).max(320.0);
+        let top_space = ((available.y - 700.0) * 0.5).max(12.0);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs() as i64;
+        let remaining = self.qr_login_expires.map(|expires| expires - now);
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(theme.colors.window_bg))
+            .show(ui, |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(top_space);
+                    egui::Frame::new()
+                        .fill(theme.colors.input_bg)
+                        .stroke(egui::Stroke::new(1.0, theme.colors.border))
+                        .corner_radius(18)
+                        .inner_margin(egui::Margin::same(20))
+                        .show(ui, |ui| {
+                            ui.set_width(card_width - 52.0);
+                            ui.vertical_centered(|ui| {
+                                ui.label(
+                                    egui::RichText::new("▦")
+                                        .size(38.0)
+                                        .color(theme.colors.accent),
+                                );
+                                ui.add_space(5.0);
+                                ui.heading("Sign in with QR code");
+                                ui.add_space(5.0);
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Scan with Telegram on your phone",
+                                    )
+                                    .color(theme.colors.muted),
+                                );
+                                if self.phone_login_fixture {
+                                    ui.add_space(10.0);
+                                    ui.label(
+                                        egui::RichText::new("PREVIEW · SYNTHETIC SAMPLE ONLY")
+                                            .small()
+                                            .strong()
+                                            .color(theme.colors.accent),
+                                    );
+                                }
+
+                                ui.add_space(10.0);
+                                if self.phone_login_fixture {
+                                    draw_qr_placeholder(ui, 168.0);
+                                    ui.add_space(6.0);
+                                    ui.label(
+                                        egui::RichText::new("NONFUNCTIONAL QR PLACEHOLDER")
+                                            .small()
+                                            .strong()
+                                            .color(theme.colors.danger),
+                                    );
+                                } else if remaining.is_some_and(|seconds| seconds > 0)
+                                    && let Some(path) = &self.qr_login_path
+                                {
+                                    draw_qr_path(ui, 168.0, path, self.qr_login_size);
+                                } else {
+                                    ui.add_space(12.0);
+                                    ui.label(
+                                        egui::RichText::new(if self.login_request_pending {
+                                            "Creating a QR code…"
+                                        } else {
+                                            "Your QR code has expired."
+                                        })
+                                        .color(theme.colors.muted),
+                                    );
+                                    ui.add_space(12.0);
+                                }
+
+                                ui.add_space(6.0);
+                                if let Some(error) = &self.qr_login_error {
+                                    ui.colored_label(theme.colors.danger, error);
+                                } else if self.phone_login_fixture {
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "This preview is inert. No QR token or login request was created.",
+                                        )
+                                        .small()
+                                        .color(theme.colors.muted),
+                                    );
+                                } else if let Some(seconds) = remaining {
+                                    if seconds > 0 {
+                                        ui.label(
+                                            egui::RichText::new(format!(
+                                                "QR code expires in {seconds} seconds"
+                                            ))
+                                            .small()
+                                            .color(theme.colors.muted),
+                                        );
+                                    } else {
+                                        ui.label(
+                                            egui::RichText::new("QR code expired")
+                                                .small()
+                                                .color(theme.colors.danger),
+                                        );
+                                    }
+                                } else if self.login_request_pending {
+                                    ui.horizontal(|ui| {
+                                        ui.spinner();
+                                        ui.label("Requesting a QR code…");
+                                    });
+                                }
+
+                                ui.add_space(10.0);
+                                let refresh = ui.add_enabled(
+                                    !self.phone_login_fixture && !self.login_request_pending,
+                                    egui::Button::new(if remaining.is_some_and(|s| s <= 0) {
+                                        "Get a new QR code"
+                                    } else {
+                                        "Refresh QR code"
+                                    })
+                                    .fill(theme.colors.active_button)
+                                    .min_size(vec2(ui.available_width(), 44.0)),
+                                );
+                                if refresh.clicked() {
+                                    self.request_qr_login();
+                                }
+                                ui.add_space(6.0);
+                                let back = ui.add_enabled(
+                                    self.phone_login_fixture || !self.login_request_pending,
+                                    egui::Button::new("Use phone number")
+                                        .min_size(vec2(ui.available_width(), 40.0)),
+                                );
+                                if back.clicked() {
+                                    self.return_to_phone_from_qr();
+                                }
                             });
                         });
                 });
@@ -14215,6 +14604,11 @@ impl eframe::App for CacheChat {
         if self.locked {
             self.passcode_screen(ui);
             self.update_window_title(ui.ctx());
+            return;
+        }
+        self.tick_qr_login(ui.ctx());
+        if self.qr_login_visible {
+            self.qr_login_screen(ui);
             return;
         }
         if self.phone_login_stage.is_some() {

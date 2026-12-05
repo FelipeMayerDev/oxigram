@@ -597,7 +597,7 @@ fn show_state(result: Result<UiState, UiError>) {
             signin::show_code(&ui, &sent);
             "code"
         }
-        UiState::NeedQr { path, size } => {
+        UiState::NeedQr { path, size, .. } => {
             signin::show_qr(&ui, &path, size);
             "qr"
         }

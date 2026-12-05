@@ -11,6 +11,7 @@ mod appearance;
 mod bubble;
 mod cache_chat;
 mod composer_format;
+mod confirmation_dialog;
 #[cfg(target_os = "linux")]
 mod chat_playback;
 mod dev_style;
@@ -52,6 +53,8 @@ fn main() -> eframe::Result {
     let read_state_menu_fixture = std::env::args().any(|arg| arg == "--fixture-read-state-menu");
     let chat_context_actions_fixture = std::env::args()
         .any(|arg| arg == "--fixture-chat-context-actions");
+    let chat_confirmation_fixture = std::env::args()
+        .any(|arg| arg == "--fixture-chat-confirmation");
     let passcode_lock_fixture = std::env::args().any(|arg| arg == "--fixture-passcode-lock");
     let passcode_autolock_fixture = std::env::args().any(|arg| arg == "--fixture-passcode-autolock");
     let history_scrollbar_fixture = std::env::args()
@@ -88,6 +91,7 @@ fn main() -> eframe::Result {
         && !voice_recording_fixture
         && !read_state_menu_fixture
         && !chat_context_actions_fixture
+        && !chat_confirmation_fixture
         && !passcode_lock_fixture
         && !passcode_autolock_fixture
         && !history_scrollbar_fixture
@@ -139,6 +143,7 @@ fn main() -> eframe::Result {
         || voice_recording_fixture
         || read_state_menu_fixture
         || chat_context_actions_fixture
+        || chat_confirmation_fixture
         || passcode_lock_fixture
         || passcode_autolock_fixture
         || download_progress_fixture
@@ -187,6 +192,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · status de leitura de demonstração"
     } else if chat_context_actions_fixture {
         "Oxigram · egui · ações de conversa de demonstração"
+    } else if chat_confirmation_fixture {
+        "Oxigram · egui · confirmação de demonstração"
     } else if sticker_history_fixture {
         "Oxigram · egui · stickers de demonstração"
     } else if proxy_settings_fixture {
@@ -244,6 +251,8 @@ fn main() -> eframe::Result {
         "app.oxigram.egui.read-state-menu-preview"
     } else if chat_context_actions_fixture {
         "app.oxigram.egui.chat-context-actions-preview"
+    } else if chat_confirmation_fixture {
+        "app.oxigram.egui.chat-confirmation-preview"
     } else if sticker_history_fixture {
         "app.oxigram.egui.sticker-history-preview"
     } else if proxy_settings_fixture {
@@ -356,6 +365,7 @@ fn main() -> eframe::Result {
                     login_password_fixture,
                     attachment_queue_fixture,
                     chat_context_actions_fixture,
+                    chat_confirmation_fixture,
                     history_scrollbar_fixture,
                     login_qr_fixture,
                 )))

@@ -196,6 +196,16 @@ cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture
 
 A página Chat Settings contém controles separados para a escala da interface e o tamanho do texto das mensagens. A escala da interface oferece as opções do Telegram Desktop, de 75% a 300%.
 
+Para conferir **My Account** com valores inteiramente fictícios e em diretórios isolados, rode a fixture estática. Ela não abre um perfil, não conecta à rede nem solicita autenticação; os botões **Copy** copiam somente os valores de exemplo:
+
+```sh
+my_account_root=$(mktemp -d)
+mkdir -p "$my_account_root/home" "$my_account_root/data"
+OXIGRAM_HOME="$my_account_root/home" XDG_DATA_HOME="$my_account_root/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-my-account
+```
+
+![Prévia sintética da página My Account](screenshots/my-account.png)
+
 Para pré-visualizar **Start with the system** sem abrir um perfil, use a fixture cache-only. O controle aparece desativado nesta prévia e nunca cria nem remove uma entrada de inicialização do sistema:
 
 ```sh

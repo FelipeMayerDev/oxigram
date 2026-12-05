@@ -53,6 +53,7 @@ fn main() -> eframe::Result {
     let audio_fixture = std::env::args().any(|arg| arg == "--fixture-audio-playback");
     let autostart_settings_fixture =
         std::env::args().any(|arg| arg == "--fixture-settings-autostart");
+    let my_account_fixture = std::env::args().any(|arg| arg == "--fixture-my-account");
     let sticker_history_fixture = std::env::args().any(|arg| arg == "--fixture-sticker-history");
     let voice_recording_fixture = std::env::args().any(|arg| arg == "--fixture-voice-recording");
     let viewer_filmstrip_fixture = std::env::args().any(|arg| arg == "--fixture-viewer-filmstrip");
@@ -130,6 +131,7 @@ fn main() -> eframe::Result {
         || poll_fixture
         || settings_fixture
         || autostart_settings_fixture
+        || my_account_fixture
         || new_messages_fixture
         || history_date_pill_fixture
         || contacts_fixture
@@ -182,6 +184,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · mensagens de serviço de demonstração"
     } else if autostart_settings_fixture {
         "Oxigram · egui · system startup settings preview"
+    } else if my_account_fixture {
+        "Oxigram · egui · My Account preview"
     } else if responsive_columns_fixture {
         "Oxigram · egui · colunas responsivas de demonstração"
     } else if folder_editor_fixture {
@@ -251,6 +255,8 @@ fn main() -> eframe::Result {
     };
     let app_id = if send_as_fixture {
         "app.oxigram.egui.send-as-preview"
+    } else if my_account_fixture {
+        "app.oxigram.egui.my-account-preview"
     } else if history_scrollbar_fixture {
         "app.oxigram.egui.history-scrollbar-preview"
     } else if tray_menu_fixture {
@@ -433,6 +439,7 @@ fn main() -> eframe::Result {
                     tray_menu_fixture,
                     responsive_columns_fixture,
                     send_as_fixture,
+                    my_account_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

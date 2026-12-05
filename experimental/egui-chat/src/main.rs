@@ -90,7 +90,7 @@ fn main() -> eframe::Result {
                     ctx,
                     live,
                     dev,
-                    preferences.info_open,
+                    preferences,
                     pinned_fixture,
                 )))
             } else {

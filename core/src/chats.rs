@@ -8,6 +8,7 @@ use grammers_client::peer::{Dialog, Peer};
 use grammers_client::tl;
 use grammers_session::Session;
 use grammers_session::types::{PeerId, PeerKind, PeerRef};
+use ring::rand::{SecureRandom, SystemRandom};
 use serde::Serialize;
 
 use crate::error::UiError;
@@ -29,6 +30,16 @@ pub struct DialogPage {
     pub dialogs: Vec<DialogRow>,
     /// No more dialogs on the server after this page.
     pub done: bool,
+}
+
+/// A sender identity Telegram permits for one channel or supergroup.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SendAsIdentity {
+    /// Bot-API-style peer ID, for passing the explicit selection back to core.
+    pub id: i64,
+    pub title: String,
+    pub is_self: bool,
 }
 
 /// How a chat is presented: enough to draw its row in the list.
@@ -257,6 +268,7 @@ pub async fn send_message(
     peer_id: i64,
     text: &str,
     reply_to: Option<i32>,
+    send_as_id: Option<i64>,
 ) -> Result<MessageRow, UiError> {
     let text = text.trim();
     if text.is_empty() {
@@ -270,11 +282,63 @@ pub async fn send_message(
     let peer = resolve_peer(&handles, peer_id).await?;
     // **bold**, __italic__, `code`… as typed in Telegram Desktop.
     let (plain, entities) = crate::markup::parse(text);
-    let message = grammers_client::message::InputMessage::new()
-        .text(plain)
-        .fmt_entities(entities)
-        .reply_to(reply_to);
-    let sent = handles.client.send_message(peer, message).await?;
+    let Some(send_as_id) = send_as_id else {
+        let message = grammers_client::message::InputMessage::new()
+            .text(plain)
+            .fmt_entities(entities)
+            .reply_to(reply_to);
+        let sent = handles.client.send_message(peer, message).await?;
+        return save_sent_message(&handles, peer_id, reply_to, sent);
+    };
+
+    let send_as = resolve_send_as(&handles, &peer, send_as_id).await?;
+    let random_id = random_message_id()?;
+    let updates = handles
+        .client
+        .invoke(&tl::functions::messages::SendMessage {
+            no_webpage: false,
+            silent: false,
+            background: false,
+            clear_draft: false,
+            noforwards: false,
+            update_stickersets_order: false,
+            invert_media: false,
+            allow_paid_floodskip: false,
+            peer: (&peer).into(),
+            reply_to: reply_to.map(input_reply_to),
+            message: plain,
+            random_id,
+            reply_markup: None,
+            entities: (!entities.is_empty()).then_some(entities),
+            schedule_date: None,
+            schedule_repeat_period: None,
+            send_as: Some(send_as),
+            quick_reply_shortcut: None,
+            effect: None,
+            allow_paid_stars: None,
+            suggested_post: None,
+            rich_message: None,
+        })
+        .await?;
+    let message_id = sent_message_id(updates, random_id)
+        .ok_or_else(|| UiError::new("SEND_FAILED", "Telegram did not return the sent message"))?;
+    let sent = handles
+        .client
+        .get_messages_by_id(peer, &[message_id])
+        .await?
+        .into_iter()
+        .next()
+        .flatten()
+        .ok_or_else(|| UiError::new("SEND_FAILED", "Telegram did not return the sent message"))?;
+    save_sent_message(&handles, peer_id, reply_to, sent)
+}
+
+fn save_sent_message(
+    handles: &Handles,
+    peer_id: i64,
+    reply_to: Option<i32>,
+    sent: Message,
+) -> Result<MessageRow, UiError> {
     let mut row = message_row(&sent, peer_id);
     // The short update for a sent message carries no reply header.
     if row.reply_to_id.is_none() {
@@ -284,6 +348,171 @@ pub async fn send_message(
         cache::save_messages(conn, std::slice::from_ref(&row))
     })?;
     Ok(row)
+}
+
+/// Sender identities Telegram permits for one channel or supergroup. Premium-
+/// only entries are omitted when the current account is not Premium.
+pub async fn send_as_identities(
+    tg: &Telegram,
+    peer_id: i64,
+) -> Result<Vec<SendAsIdentity>, UiError> {
+    let handles = tg.handles().await?;
+    let peer = resolve_peer(&handles, peer_id).await?;
+    send_as_identities_for(&handles, &peer).await
+}
+
+async fn send_as_identities_for(
+    handles: &Handles,
+    peer: &PeerRef,
+) -> Result<Vec<SendAsIdentity>, UiError> {
+    if peer.id.kind() != PeerKind::Channel {
+        return Ok(Vec::new());
+    }
+    let tl::enums::channels::SendAsPeers::Peers(result) = handles
+        .client
+        .invoke(&tl::functions::channels::GetSendAs {
+            for_paid_reactions: false,
+            for_live_stories: false,
+            peer: peer.into(),
+        })
+        .await?;
+
+    handles
+        .session
+        .cache_peers(
+            result
+                .users
+                .iter()
+                .cloned()
+                .map(grammers_session::types::PeerInfo::from)
+                .chain(
+                    result
+                        .chats
+                        .iter()
+                        .cloned()
+                        .map(grammers_session::types::PeerInfo::from),
+                )
+                .collect(),
+        )
+        .await
+        .map_err(UiError::internal)?;
+
+    let current_user_has_premium = result
+        .users
+        .iter()
+        .any(|user| matches!(user, tl::enums::User::User(user) if user.is_self && user.premium));
+    let mut identities = Vec::new();
+    for allowed in result.peers {
+        let tl::enums::SendAsPeer::Peer(allowed) = allowed;
+        if allowed.premium_required && !current_user_has_premium {
+            continue;
+        }
+        let (id, title, is_self) = match allowed.peer {
+            tl::enums::Peer::User(peer) => {
+                let Some(tl::enums::User::User(user)) = result.users.iter().find(
+                    |user| matches!(user, tl::enums::User::User(user) if user.id == peer.user_id),
+                ) else {
+                    continue;
+                };
+                let Some(id) = PeerId::user(peer.user_id).map(dialog_id) else {
+                    continue;
+                };
+                let title = [
+                    user.first_name.as_deref().unwrap_or(""),
+                    user.last_name.as_deref().unwrap_or(""),
+                ]
+                .into_iter()
+                .filter(|part| !part.trim().is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+                (id, title, user.is_self)
+            }
+            tl::enums::Peer::Chat(peer) => {
+                let Some(tl::enums::Chat::Chat(chat)) = result.chats.iter().find(
+                    |chat| matches!(chat, tl::enums::Chat::Chat(chat) if chat.id == peer.chat_id),
+                ) else {
+                    continue;
+                };
+                let Some(id) = PeerId::chat(peer.chat_id).map(dialog_id) else {
+                    continue;
+                };
+                (id, chat.title.clone(), false)
+            }
+            tl::enums::Peer::Channel(peer) => {
+                let Some(tl::enums::Chat::Channel(channel)) = result.chats.iter().find(|chat| {
+                    matches!(chat, tl::enums::Chat::Channel(channel) if channel.id == peer.channel_id)
+                }) else {
+                    continue;
+                };
+                let Some(id) = PeerId::channel(peer.channel_id).map(dialog_id) else {
+                    continue;
+                };
+                (id, channel.title.clone(), false)
+            }
+        };
+        let title = if title.trim().is_empty() && is_self {
+            "Sua conta".to_owned()
+        } else {
+            title
+        };
+        if !title.trim().is_empty() {
+            identities.push(SendAsIdentity { id, title, is_self });
+        }
+    }
+    Ok(identities)
+}
+
+async fn resolve_send_as(
+    handles: &Handles,
+    peer: &PeerRef,
+    send_as_id: i64,
+) -> Result<tl::enums::InputPeer, UiError> {
+    let allowed = send_as_identities_for(handles, peer).await?;
+    if !allowed.iter().any(|identity| identity.id == send_as_id) {
+        return Err(UiError::new(
+            "SEND_AS_INVALID",
+            "sender is no longer allowed for this chat",
+        ));
+    }
+    let identity = resolve_peer(handles, send_as_id).await?;
+    Ok((&identity).into())
+}
+
+fn input_reply_to(reply_to_msg_id: i32) -> tl::enums::InputReplyTo {
+    tl::types::InputReplyToMessage {
+        reply_to_msg_id,
+        top_msg_id: None,
+        reply_to_peer_id: None,
+        quote_text: None,
+        quote_entities: None,
+        quote_offset: None,
+        monoforum_peer_id: None,
+        todo_item_id: None,
+        poll_option: None,
+        quote_rich: None,
+    }
+    .into()
+}
+
+fn random_message_id() -> Result<i64, UiError> {
+    let mut bytes = [0; 8];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .map_err(|_| UiError::new("RANDOM_FAILED", "could not generate a message ID"))?;
+    Ok(i64::from_le_bytes(bytes))
+}
+
+fn sent_message_id(updates: tl::enums::Updates, random_id: i64) -> Option<i32> {
+    let updates = match updates {
+        tl::enums::Updates::Updates(updates) => updates.updates,
+        tl::enums::Updates::Combined(updates) => updates.updates,
+        tl::enums::Updates::UpdateShortSentMessage(message) => return Some(message.id),
+        _ => return None,
+    };
+    updates.into_iter().find_map(|update| match update {
+        tl::enums::Update::MessageId(message) if message.random_id == random_id => Some(message.id),
+        _ => None,
+    })
 }
 
 /// Messages of a chat by ID (for the quotes of replies to messages that

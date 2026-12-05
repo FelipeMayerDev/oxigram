@@ -2433,7 +2433,9 @@ pub struct CacheChat {
     drawer_open: bool,
     confirm_logout: bool,
     signing_out: bool,
-    wallpaper: TextureHandle,
+    wallpaper: Option<TextureHandle>,
+    wallpaper_pattern: bool,
+    wallpaper_menu_open: bool,
     live: bool,
     info_open: bool,
     shortcuts_open: bool,
@@ -2512,7 +2514,7 @@ impl CacheChat {
         ctx: &egui::Context,
         live: bool,
         dev: bool,
-        info_open: bool,
+        preferences: crate::layout::Preferences,
         pinned_fixture: bool,
         media_fixture: bool,
         shared_media_fixture: bool,
@@ -2579,9 +2581,13 @@ impl CacheChat {
             drawer_open: false,
             confirm_logout: false,
             signing_out: false,
-            wallpaper: appearance::pattern(ctx),
+            wallpaper: preferences
+                .wallpaper_pattern
+                .then(|| appearance::pattern(ctx)),
+            wallpaper_pattern: preferences.wallpaper_pattern,
+            wallpaper_menu_open: false,
             live,
-            info_open,
+            info_open: preferences.info_open,
             shortcuts_open: false,
             chat_menu_open: false,
             connected: false,
@@ -5273,9 +5279,16 @@ impl CacheChat {
     }
 
     fn show_conversation(&mut self, ui: &mut Ui, show_back: bool, can_open_info: bool) {
-        appearance::wallpaper(ui, &self.wallpaper);
+        appearance::wallpaper(ui, self.wallpaper.as_ref(), self.wallpaper_pattern);
         ui.spacing_mut().item_spacing.y = 0.0;
         self.conversation(ui, show_back, can_open_info);
+    }
+
+    fn set_wallpaper_pattern(&mut self, ctx: &egui::Context, enabled: bool) {
+        self.wallpaper_pattern = enabled;
+        if enabled && self.wallpaper.is_none() {
+            self.wallpaper = Some(appearance::pattern(ctx));
+        }
     }
 
     fn pinned_bar(&mut self, ui: &mut Ui) {
@@ -5929,7 +5942,7 @@ impl CacheChat {
             }
         }
         let title_width =
-            (header.width() - title_left - if self.peer.is_some() { 148.0 } else { 108.0 })
+            (header.width() - title_left - if self.peer.is_some() { 192.0 } else { 108.0 })
                 .max(0.0);
         list_line(
             ui,
@@ -5980,6 +5993,49 @@ impl CacheChat {
             });
         self.chat_menu_open = chat_menu_open;
         if self.peer.is_some() {
+            let wallpaper = appearance::on_hover_text(
+                appearance::icon_button_active(
+                    ui,
+                    Rect::from_center_size(
+                        header.right_center() - vec2(147.0, 0.0),
+                        vec2(36.0, 36.0),
+                    ),
+                    "chat-wallpaper",
+                    Icon::Wallpaper,
+                    self.wallpaper_pattern,
+                ),
+                if self.wallpaper_pattern {
+                    "Plano de fundo: padrão"
+                } else {
+                    "Plano de fundo: sólido"
+                },
+            );
+            let mut wallpaper_menu_open = self.wallpaper_menu_open;
+            if wallpaper.clicked() {
+                wallpaper_menu_open = !wallpaper_menu_open;
+            }
+            egui::Popup::menu(&wallpaper)
+                .open_bool(&mut wallpaper_menu_open)
+                .show(|ui| {
+                    ui.label("Plano de fundo");
+                    ui.separator();
+                    if ui
+                        .selectable_label(!self.wallpaper_pattern, "Sólido")
+                        .clicked()
+                    {
+                        self.set_wallpaper_pattern(ui.ctx(), false);
+                        ui.close();
+                    }
+                    if ui
+                        .selectable_label(self.wallpaper_pattern, "Padrão do Telegram")
+                        .clicked()
+                    {
+                        self.set_wallpaper_pattern(ui.ctx(), true);
+                        ui.close();
+                    }
+                });
+            self.wallpaper_menu_open = wallpaper_menu_open;
+
             let info = appearance::on_hover_text(
                 icon_button(
                     ui,
@@ -6899,6 +6955,7 @@ impl eframe::App for CacheChat {
             crate::layout::PREFERENCES_KEY,
             &crate::layout::Preferences {
                 info_open: self.info_open,
+                wallpaper_pattern: self.wallpaper_pattern,
             },
         );
     }

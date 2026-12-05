@@ -33,6 +33,7 @@ const THUMB_IN_FLIGHT: usize = 12;
 const TOAST_FOR: Duration = Duration::from_millis(2_500);
 const REPLY_JUMP_HIGHLIGHT_FOR: Duration = Duration::from_millis(1_500);
 const GLOBAL_SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
+const DIALOG_TYPING_TTL: Duration = Duration::from_secs(6);
 const PINNED_LIMIT: usize = 50;
 const APP_ID: &str = "app.oxigram.desktop";
 const DEMO_CACHE_SIZE: u64 = 428_000_000;
@@ -962,6 +963,13 @@ struct Pinned {
     index: usize,
 }
 
+struct DialogTyping {
+    user_id: i64,
+    action: &'static str,
+    last_id: i32,
+    updated_at: Instant,
+}
+
 impl Pinned {
     fn from_rows(rows: Vec<MessageRow>) -> Self {
         Self {
@@ -1217,6 +1225,38 @@ fn folder_unread_count(dialogs: &[DialogRow], folder: &Folder) -> i32 {
         .fold(0_i32, |count, dialog| {
             count.saturating_add(dialog.unread.max(0)).min(100)
         })
+}
+
+fn typing_preview_fixture_data() -> Vec<DialogRow> {
+    let mut direct = folder_fixture_dialog(910, "user", "Marina Costa", 0, false, false, true, 4);
+    direct.last_text = "Já revisei a proposta da tela.".into();
+    direct.last_id = 14;
+
+    let mut group = folder_fixture_dialog(
+        -911,
+        "group",
+        "Equipe de produto",
+        2,
+        false,
+        false,
+        false,
+        3,
+    );
+    group.last_text = "A próxima versão está pronta para revisão.".into();
+    group.last_id = 27;
+    group.details.last_sender = "Rafael Lima".into();
+
+    let mut archived =
+        folder_fixture_dialog(-912, "group", "Grupo arquivado", 0, true, false, false, 2);
+    archived.last_text = "A ata da reunião ficou salva aqui.".into();
+    archived.last_id = 31;
+
+    let mut saved =
+        folder_fixture_dialog(913, "saved", "Mensagens salvas", 0, false, false, false, 1);
+    saved.last_text = "Link guardado para consultar depois.".into();
+    saved.last_id = 8;
+
+    vec![direct, group, archived, saved]
 }
 
 fn document_fixture_data() -> (DialogRow, Vec<MessageRow>) {
@@ -3828,6 +3868,7 @@ pub struct CacheChat {
     request: mpsc::Sender<Request>,
     updates: mpsc::Receiver<Update>,
     dialogs: Vec<DialogRow>,
+    dialog_typing: HashMap<i64, Vec<DialogTyping>>,
     filtered: Vec<usize>,
     search: String,
     contacts: Vec<actions::Contact>,
@@ -4111,6 +4152,7 @@ impl CacheChat {
         voice_recording_fixture: bool,
         proxy_settings_fixture: bool,
         notifications_fixture: bool,
+        typing_preview_fixture: bool,
     ) -> Self {
         let interface_scale_preference = preferences
             .interface_scale
@@ -4141,7 +4183,8 @@ impl CacheChat {
             || download_progress_fixture
             || voice_recording_fixture
             || proxy_settings_fixture
-            || notifications_fixture;
+            || notifications_fixture
+            || typing_preview_fixture;
         let sticker_fixture_without_isolated_home = sticker_history_fixture
             && std::env::var_os("OXIGRAM_HOME").is_none();
         let local_cache_root = if read_state_menu_fixture
@@ -4151,6 +4194,7 @@ impl CacheChat {
             || sticker_fixture_without_isolated_home
             || proxy_settings_fixture
             || notifications_fixture
+            || typing_preview_fixture
         {
             None
         } else {
@@ -4211,6 +4255,7 @@ impl CacheChat {
             request,
             updates,
             dialogs: Vec::new(),
+            dialog_typing: HashMap::new(),
             filtered: Vec::new(),
             search: String::new(),
             contacts: Vec::new(),
@@ -4399,7 +4444,39 @@ impl CacheChat {
             #[cfg(target_os = "linux")]
             failed_audio: None,
         };
-        if poll_fixture {
+        if typing_preview_fixture {
+            app.dialogs = typing_preview_fixture_data();
+            let now = Instant::now();
+            app.dialog_typing.insert(
+                910,
+                vec![DialogTyping {
+                    user_id: 910,
+                    action: "typing",
+                    last_id: 14,
+                    updated_at: now,
+                }],
+            );
+            app.dialog_typing.insert(
+                -911,
+                vec![DialogTyping {
+                    user_id: 911,
+                    action: "voice",
+                    last_id: 27,
+                    updated_at: now,
+                }],
+            );
+            app.dialog_typing.insert(
+                -912,
+                vec![DialogTyping {
+                    user_id: 912,
+                    action: "typing",
+                    last_id: 31,
+                    updated_at: now,
+                }],
+            );
+            app.filter();
+            app.more = false;
+        } else if poll_fixture {
             let (dialog, history) = poll_fixture_data();
             app.peer = Some(dialog.id);
             app.dialogs = vec![dialog];
@@ -5859,6 +5936,96 @@ impl CacheChat {
                 _ => {}
             }
         }
+        self.prune_dialog_typing(ctx);
+    }
+
+    fn update_dialog_typing(&mut self, peer_id: i64, user_id: i64, action: &'static str) {
+        if action == "cancel" {
+            let empty = if let Some(entries) = self.dialog_typing.get_mut(&peer_id) {
+                entries.retain(|entry| entry.user_id != user_id);
+                entries.is_empty()
+            } else {
+                false
+            };
+            if empty {
+                self.dialog_typing.remove(&peer_id);
+            }
+            return;
+        }
+
+        let Some(dialog) = self.dialogs.iter().find(|dialog| dialog.id == peer_id) else {
+            return;
+        };
+        if dialog.kind == "saved" {
+            return;
+        }
+        let last_id = dialog.last_id;
+        let entries = self.dialog_typing.entry(peer_id).or_default();
+        if let Some(entry) = entries.iter_mut().find(|entry| entry.user_id == user_id) {
+            entry.action = action;
+            entry.last_id = last_id;
+            entry.updated_at = Instant::now();
+        } else {
+            entries.push(DialogTyping {
+                user_id,
+                action,
+                last_id,
+                updated_at: Instant::now(),
+            });
+        }
+    }
+
+    fn prune_dialog_typing(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        let latest_ids: HashMap<i64, i32> = self
+            .dialogs
+            .iter()
+            .map(|dialog| (dialog.id, dialog.last_id))
+            .collect();
+        for (peer_id, entries) in &mut self.dialog_typing {
+            let last_id = latest_ids.get(peer_id);
+            entries.retain(|entry| {
+                last_id == Some(&entry.last_id)
+                    && now.saturating_duration_since(entry.updated_at) < DIALOG_TYPING_TTL
+            });
+        }
+        self.dialog_typing.retain(|_, entries| !entries.is_empty());
+
+        let next_expiry = self
+            .dialog_typing
+            .values()
+            .flatten()
+            .map(|entry| {
+                DIALOG_TYPING_TTL.saturating_sub(now.saturating_duration_since(entry.updated_at))
+            })
+            .min();
+        if let Some(delay) = next_expiry {
+            ctx.request_repaint_after(delay);
+        }
+    }
+
+    fn dialog_typing_preview(&self, dialog: &DialogRow) -> Option<String> {
+        if dialog.kind == "saved" {
+            return None;
+        }
+        let now = Instant::now();
+        self.dialog_typing
+            .get(&dialog.id)?
+            .iter()
+            .filter(|entry| {
+                entry.last_id == dialog.last_id
+                    && now.saturating_duration_since(entry.updated_at) < DIALOG_TYPING_TTL
+            })
+            .max_by_key(|entry| entry.updated_at)
+            .map(|entry| match entry.action {
+                "voice" => "gravando áudio…".to_owned(),
+                "round" => "gravando vídeo…".to_owned(),
+                "video" => "enviando vídeo…".to_owned(),
+                "photo" => "enviando foto…".to_owned(),
+                "file" => "enviando arquivo…".to_owned(),
+                "sticker" => "escolhendo uma figurinha…".to_owned(),
+                _ => "digitando…".to_owned(),
+            })
     }
 
     fn upsert(&mut self, row: MessageRow) {
@@ -5874,8 +6041,14 @@ impl CacheChat {
 
     fn event(&mut self, event: UiEvent) {
         match event {
+            UiEvent::Typing {
+                peer_id,
+                user_id,
+                action,
+            } => self.update_dialog_typing(peer_id, user_id, action),
             UiEvent::Message { message, .. } => {
                 let peer_id = message.peer_id;
+                self.dialog_typing.remove(&peer_id);
                 let message_id = message.id;
                 let is_new_incoming = self.peer == Some(peer_id)
                     && !message.outgoing
@@ -9498,7 +9671,10 @@ impl CacheChat {
                             );
                         }
                     }
-                    let preview = dialog_preview(row);
+                    let typing_preview = self.dialog_typing_preview(row);
+                    let preview = typing_preview
+                        .clone()
+                        .unwrap_or_else(|| dialog_preview(row));
                     let mentions = row.details.unread_mentions > 0;
                     let unread_badge_width = if mentions && row.unread > 0 {
                         let label = if row.unread > 99 {
@@ -9535,7 +9711,9 @@ impl CacheChat {
                         rect.right() - left.x - unread_width,
                         &preview,
                         appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_PREVIEW),
-                            if active {
+                            if typing_preview.is_some() {
+                                colors.accent
+                            } else if active {
                                 colors.text_out
                             } else {
                                 colors.muted

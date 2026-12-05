@@ -129,24 +129,52 @@ pub fn restore_visible_window(ctx: &eframe::egui::Context, frame: &eframe::Frame
 pub fn restore_visible_window(_ctx: &eframe::egui::Context, _frame: &eframe::Frame) {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Columns {
+pub enum ColumnMode {
     Small,
     Medium,
     Big,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Columns {
+    pub mode: ColumnMode,
+    pub dialogs: bool,
+    pub history: bool,
+    pub info: bool,
+}
+
 impl Columns {
-    pub fn for_width(width: f32, info_open: bool, info_width: f32) -> Self {
+    pub fn for_width(width: f32, info_open: bool, info_width: f32, has_peer: bool) -> Self {
         let two_columns = MIN_DIALOG_WIDTH + MIN_HISTORY_WIDTH;
         let three_columns = two_columns + info_width.max(MIN_INFO_WIDTH);
 
         if width < two_columns {
-            Self::Small
+            Self {
+                mode: ColumnMode::Small,
+                dialogs: !has_peer,
+                history: has_peer,
+                info: false,
+            }
         } else if info_open && width >= three_columns {
-            Self::Big
+            Self {
+                mode: ColumnMode::Big,
+                dialogs: true,
+                history: true,
+                info: true,
+            }
         } else {
-            Self::Medium
+            Self {
+                mode: ColumnMode::Medium,
+                dialogs: true,
+                history: true,
+                info: false,
+            }
         }
+    }
+
+    pub fn dialog_width_limit(self, width: f32, info_visible: bool, info_width: f32) -> f32 {
+        (width - MIN_HISTORY_WIDTH - if info_visible { info_width } else { 0.0 })
+            .max(MIN_DIALOG_WIDTH)
     }
 }
 

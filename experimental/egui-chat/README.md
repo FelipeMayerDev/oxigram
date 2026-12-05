@@ -350,4 +350,14 @@ Com a janela aberta, salve as alterações em [theme.json](theme.json) para test
 
 Alterações na lógica Rust continuam exigindo recompilação.
 
-O shell alterna entre lista e conversa em janelas estreitas, duas colunas em janelas médias e Info opcional em janelas largas. `Ctrl+F` e o campo de busca da lista abrem a busca global, com as abas Chats e Messages. A lupa do cabeçalho mantém a busca na conversa. Com espaço suficiente, o avatar do cabeçalho ou `Ctrl+]` abre/fecha Informações. Os divisores redimensionáveis, o tamanho e a posição da janela e a preferência do painel Info são persistidos pelo eframe.
+O layout tem três modos: em janelas menores que 640 pt, mostra a conversa selecionada (ou a lista quando nenhuma conversa está selecionada); a partir de 640 pt, mostra lista e histórico; Info aparece quando também cabe sua largura mínima atual. Ao reduzir a janela, Info é ocultada automaticamente e volta a aparecer quando há espaço, preservando a preferência e as larguras redimensionadas pelo eframe. `Ctrl+F` e o campo de busca da lista abrem a busca global, com as abas Chats e Messages. A lupa do cabeçalho mantém a busca na conversa. Com espaço suficiente, o avatar do cabeçalho ou `Ctrl+]` abre/fecha Informações.
+
+Para conferir os três modos com conversas sintéticas, sem abrir perfil ou usar a rede:
+
+```sh
+cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-responsive-columns
+```
+
+As variantes `--fixture-responsive-columns-small`, `--fixture-responsive-columns-medium` e `--fixture-responsive-columns-large` iniciam a mesma fixture em larguras predefinidas.
+
+![Modos responsivos da lista, histórico e painel Info](screenshots/responsive-columns.png)

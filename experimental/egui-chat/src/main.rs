@@ -46,12 +46,14 @@ fn main() -> eframe::Result {
     let voice_recording_fixture = std::env::args().any(|arg| arg == "--fixture-voice-recording");
     let read_state_menu_fixture = std::env::args().any(|arg| arg == "--fixture-read-state-menu");
     let passcode_lock_fixture = std::env::args().any(|arg| arg == "--fixture-passcode-lock");
+    let reply_preview_fixture = std::env::args().any(|arg| arg == "--fixture-reply-preview");
     let download_progress_fixture = std::env::args()
         .any(|arg| arg == "--fixture-download-progress");
     let proxy_settings_fixture = std::env::args().any(|arg| arg == "--fixture-proxy-settings");
     let notifications_fixture = std::env::args().any(|arg| arg == "--fixture-notifications");
     let typing_preview_fixture = std::env::args().any(|arg| arg == "--fixture-typing-preview");
     let live = !typing_preview_fixture
+        && !reply_preview_fixture
         && !document_fixture
         && !poll_fixture
         && !audio_fixture
@@ -101,9 +103,12 @@ fn main() -> eframe::Result {
         || proxy_settings_fixture
         || notifications_fixture
         || typing_preview_fixture
+        || reply_preview_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
-    let title = if voice_recording_fixture {
+    let title = if reply_preview_fixture {
+        "Oxigram · egui · resposta de demonstração"
+    } else if voice_recording_fixture {
         "Oxigram · egui · demonstração de gravação de voz"
     } else if read_state_menu_fixture {
         "Oxigram · egui · status de leitura de demonstração"
@@ -228,6 +233,7 @@ fn main() -> eframe::Result {
                     proxy_settings_fixture,
                     notifications_fixture,
                     typing_preview_fixture,
+                    reply_preview_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

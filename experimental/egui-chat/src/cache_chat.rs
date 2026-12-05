@@ -991,6 +991,144 @@ fn pinned_preview(row: &MessageRow) -> String {
     preview.lines().next().unwrap_or_default().to_owned()
 }
 
+fn compact_preview(value: &str, limit: usize) -> String {
+    let value = value
+        .chars()
+        .filter(|character| !character.is_control())
+        .collect::<String>();
+    let value = value.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut chars = value.chars();
+    let excerpt = chars.by_ref().take(limit).collect::<String>();
+    if chars.next().is_some() {
+        format!("{excerpt}…")
+    } else {
+        excerpt
+    }
+}
+
+fn message_excerpt(row: &MessageRow, limit: usize) -> Option<String> {
+    let text = chats::mask_spoilers(&row.text, &row.entities);
+    let excerpt = compact_preview(&text, limit);
+    (!excerpt.is_empty()).then_some(excerpt)
+}
+
+fn composer_preview_text(row: &MessageRow) -> String {
+    let excerpt = message_excerpt(row, 56);
+    if row.kind == "text" || row.kind.is_empty() {
+        return excerpt.unwrap_or_else(|| "Mensagem sem texto".into());
+    }
+
+    let media = match row.kind.as_str() {
+        "photo" => "Foto".to_owned(),
+        "video" => "Vídeo".to_owned(),
+        "gif" => "GIF".to_owned(),
+        "voice" => "Mensagem de voz".to_owned(),
+        "audio" => "Áudio".to_owned(),
+        "sticker" => "Figurinha".to_owned(),
+        "document" => {
+            let name = Path::new(&row.file_name)
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned());
+            name.filter(|name| !name.is_empty())
+                .map(|name| format!("Arquivo · {}", compact_preview(&name, 32)))
+                .unwrap_or_else(|| "Arquivo".into())
+        }
+        "poll" => "Enquete".to_owned(),
+        "location" => "Localização".to_owned(),
+        "contact" => "Contato".to_owned(),
+        "dice" => "Dado".to_owned(),
+        _ => "Mídia".to_owned(),
+    };
+    excerpt.map_or(media.clone(), |caption| format!("{media} · {caption}"))
+}
+
+fn composer_preview(
+    ui: &mut Ui,
+    id: i32,
+    editing: bool,
+    row: Option<&MessageRow>,
+    thumbnail: Option<&TextureHandle>,
+) -> bool {
+    let theme = crate::dev_style::current(ui.ctx());
+    let missing = "Mensagem indisponível no histórico carregado.";
+    let mut close = false;
+    egui::Frame::new()
+        .fill(theme.colors.input_bg)
+        .stroke(egui::Stroke::new(1.0, theme.colors.border))
+        .corner_radius(8.0)
+        .inner_margin(egui::Margin::same(6))
+        .show(ui, |ui| {
+            let width = ui.available_width();
+            let (rect, _) =
+                ui.allocate_exact_size(vec2(width, 48.0), egui::Sense::hover());
+            let text_x = if let Some(texture) = thumbnail {
+                let thumb = Rect::from_min_size(rect.left_top(), vec2(48.0, 48.0));
+                ui.painter().image(
+                    texture.id(),
+                    thumb,
+                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                    Color32::WHITE,
+                );
+                rect.left() + 56.0
+            } else {
+                rect.left() + 4.0
+            };
+            let title = if editing {
+                "Editando mensagem".to_owned()
+            } else if let Some(row) = row {
+                if row.sender_name.trim().is_empty() {
+                    "Remetente indisponível".to_owned()
+                } else {
+                    compact_preview(&row.sender_name, 48)
+                }
+            } else {
+                "Respondendo".to_owned()
+            };
+            let summary = row.map(composer_preview_text).unwrap_or_else(|| missing.into());
+            let close_rect = Rect::from_min_size(
+                pos2(rect.right() - 28.0, rect.top() + 9.0),
+                vec2(24.0, 30.0),
+            );
+            let close_response = ui.interact(
+                close_rect,
+                ui.make_persistent_id(("composer-preview-close", id, editing)),
+                egui::Sense::click(),
+            );
+            if close_response.hovered() {
+                ui.painter()
+                    .rect_filled(close_rect, 5.0, theme.colors.hover_bg);
+            }
+            ui.painter().text(
+                close_rect.center(),
+                Align2::CENTER_CENTER,
+                "×",
+                FontId::proportional(18.0),
+                theme.colors.muted,
+            );
+            let text_width = (close_rect.left() - text_x - 8.0).max(0.0);
+            list_line(
+                ui,
+                pos2(text_x, rect.top() + 7.0),
+                text_width,
+                &title,
+                FontId::proportional(theme.typography.body),
+                theme.colors.accent,
+            );
+            list_line(
+                ui,
+                pos2(text_x, rect.top() + 26.0),
+                text_width,
+                &summary,
+                FontId::proportional(theme.typography.small),
+                theme.colors.text,
+            );
+            close = close_response
+                .on_hover_text("Fechar e manter o rascunho")
+                .clicked();
+        });
+    close
+}
+
 fn pinned_fixture_data() -> (DialogRow, Vec<MessageRow>, Pinned) {
     let peer = -71;
     let now = std::time::SystemTime::now()
@@ -1050,6 +1188,65 @@ fn pinned_fixture_data() -> (DialogRow, Vec<MessageRow>, Pinned) {
         can_post: true,
     };
     (dialog, messages, pinned)
+}
+
+fn reply_preview_fixture_data() -> (DialogRow, Vec<MessageRow>) {
+    const PEER: i64 = -86;
+    const FIXTURE_NOW: i64 = 1_796_400_000;
+
+    let mut reply_target = fixture_message(
+        PEER,
+        11,
+        "Capa do convite para a reunião de quinta-feira.",
+        FIXTURE_NOW - 120,
+    );
+    reply_target.sender_id = Some(-8_601);
+    reply_target.sender_name = "Lia Monteiro".into();
+    reply_target.kind = "photo".into();
+    reply_target.image_w = 1280;
+    reply_target.image_h = 720;
+
+    let mut edit_target = fixture_message(
+        PEER,
+        12,
+        "A apresentação começa às 15h.",
+        FIXTURE_NOW - 60,
+    );
+    edit_target.sender_id = Some(8_602);
+    edit_target.sender_name = "Você".into();
+    edit_target.outgoing = true;
+
+    let mut last = fixture_message(
+        PEER,
+        13,
+        "Vou enviar a versão final ainda hoje.",
+        FIXTURE_NOW,
+    );
+    last.sender_id = Some(-8_601);
+    last.sender_name = "Lia Monteiro".into();
+
+    let dialog = DialogRow {
+        id: PEER,
+        kind: "group".into(),
+        title: "Projeto Aurora · demonstração".into(),
+        last_text: last.text.clone(),
+        last_date: FIXTURE_NOW,
+        last_outgoing: false,
+        last_id: last.id,
+        unread: 0,
+        details: Default::default(),
+        pinned: false,
+        archived: false,
+        photo_id: None,
+        read_outbox: 12,
+        unread_reactions: 0,
+        muted: false,
+        contact: false,
+        bot: false,
+        presence: None,
+        can_post: true,
+    };
+    (dialog, vec![reply_target, edit_target, last])
 }
 
 fn poll_fixture_data() -> (DialogRow, Vec<MessageRow>) {
@@ -3040,6 +3237,10 @@ impl Pictures {
         self.entries.get(&key).and_then(Option::as_ref)
     }
 
+    fn cached(&self, key: MediaKey) -> Option<&TextureHandle> {
+        self.entries.get(&key).and_then(Option::as_ref)
+    }
+
     fn finish(&mut self, ctx: &egui::Context, key: MediaKey, image: Option<ColorImage>) {
         self.pending.retain(|pending| *pending != key);
         self.entries.insert(
@@ -3987,7 +4188,9 @@ pub struct CacheChat {
     draft_stashes: HashMap<i64, MessageStash>,
     composing: Option<(i32, bool)>,
     editing_draft: ComposerDraft,
+    closed_edit_drafts: HashMap<i64, ComposerDraft>,
     sending: Option<i64>,
+    sending_closed_edit_draft: Option<i64>,
     voice: Option<VoiceDraft>,
     voice_sequence: u64,
     attachments: HashMap<i64, PathBuf>,
@@ -4153,6 +4356,7 @@ impl CacheChat {
         proxy_settings_fixture: bool,
         notifications_fixture: bool,
         typing_preview_fixture: bool,
+        reply_preview_fixture: bool,
     ) -> Self {
         let interface_scale_preference = preferences
             .interface_scale
@@ -4184,7 +4388,8 @@ impl CacheChat {
             || voice_recording_fixture
             || proxy_settings_fixture
             || notifications_fixture
-            || typing_preview_fixture;
+            || typing_preview_fixture
+            || reply_preview_fixture;
         let sticker_fixture_without_isolated_home = sticker_history_fixture
             && std::env::var_os("OXIGRAM_HOME").is_none();
         let local_cache_root = if read_state_menu_fixture
@@ -4195,6 +4400,7 @@ impl CacheChat {
             || proxy_settings_fixture
             || notifications_fixture
             || typing_preview_fixture
+            || reply_preview_fixture
         {
             None
         } else {
@@ -4376,7 +4582,9 @@ impl CacheChat {
             draft_stashes: HashMap::new(),
             composing: None,
             editing_draft: ComposerDraft::default(),
+            closed_edit_drafts: HashMap::new(),
             sending: None,
+            sending_closed_edit_draft: None,
             voice: None,
             voice_sequence: 0,
             attachments: HashMap::new(),
@@ -4444,7 +4652,35 @@ impl CacheChat {
             #[cfg(target_os = "linux")]
             failed_audio: None,
         };
-        if typing_preview_fixture {
+        if reply_preview_fixture {
+            let (dialog, history) = reply_preview_fixture_data();
+            let peer = dialog.id;
+            app.peer = Some(peer);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            app.composing = Some((11, false));
+            let text = "Perfeito, vou usar essa capa.".to_owned();
+            let cursor = text.chars().count();
+            app.drafts.insert(
+                peer,
+                ComposerDraft {
+                    text,
+                    selection: (cursor, cursor),
+                    ..Default::default()
+                },
+            );
+            if let Ok(image) = image::load_from_memory(include_bytes!("../fixtures/preview.jpg")) {
+                app.pictures.finish(
+                    ctx,
+                    (peer, 11),
+                    Some(color_image(image.to_rgba8())),
+                );
+            }
+            app.filter();
+            app.more = false;
+        } else if typing_preview_fixture {
             app.dialogs = typing_preview_fixture_data();
             let now = Instant::now();
             app.dialog_typing.insert(
@@ -5361,7 +5597,9 @@ impl CacheChat {
         self.draft_stashes.clear();
         self.composing = None;
         self.editing_draft = ComposerDraft::default();
+        self.closed_edit_drafts.clear();
         self.sending = None;
+        self.sending_closed_edit_draft = None;
         self.attachments.clear();
         self.picker = PickerState::new(ctx);
         self.media_viewer = None;
@@ -5781,10 +6019,15 @@ impl CacheChat {
                 }
                 Update::Sent { peer, result } => {
                     self.sending = None;
+                    let closed_edit_draft = self.sending_closed_edit_draft.take() == Some(peer);
                     match result {
                         Ok(row) => {
                             if row.is_some() {
-                                self.drafts.remove(&peer);
+                                if closed_edit_draft {
+                                    self.closed_edit_drafts.remove(&peer);
+                                } else {
+                                    self.drafts.remove(&peer);
+                                }
                                 self.attachments.remove(&peer);
                             }
                             if self.peer == Some(peer) {
@@ -6682,7 +6925,24 @@ impl CacheChat {
         }
         self.voice_bar(ui, peer);
         let voice_active = self.voice.as_ref().is_some_and(|voice| voice.peer == peer);
+        if let Some((id, edit)) = self.composing {
+            let row = self
+                .history
+                .iter()
+                .find(|row| row.peer_id == peer && row.id == id);
+            let thumbnail = row
+                .and_then(|_| self.pictures.cached((peer, id)))
+                .cloned();
+            if composer_preview(ui, id, edit, row, thumbnail.as_ref()) {
+                if edit {
+                    self.closed_edit_drafts
+                        .insert(peer, self.editing_draft.clone());
+                }
+                self.composing = None;
+            }
+        }
         let editing = self.composing.is_some_and(|(_, edit)| edit);
+        let using_closed_edit_draft = !editing && self.closed_edit_drafts.contains_key(&peer);
         if self.live && !editing
             && let Some(dialog) = self.dialogs.iter().find(|dialog| dialog.id == peer)
         {
@@ -6705,6 +6965,8 @@ impl CacheChat {
         );
         let draft_before = if editing {
             self.editing_draft.clone()
+        } else if let Some(draft) = self.closed_edit_drafts.get(&peer) {
+            draft.clone()
         } else {
             self.drafts.get(&peer).cloned().unwrap_or_default()
         };
@@ -6766,22 +7028,12 @@ impl CacheChat {
         }
         let draft = if editing {
             &mut self.editing_draft
+        } else if let Some(draft) = self.closed_edit_drafts.get_mut(&peer) {
+            draft
         } else {
             self.drafts.entry(peer).or_default()
         };
         let mut refocus_editor = fixture_focus_pending;
-        if let Some((id, edit)) = self.composing {
-            ui.horizontal(|ui| {
-                ui.label(if edit {
-                    format!("Editar mensagem {id}")
-                } else {
-                    format!("Responder à mensagem {id}")
-                });
-                if ui.button("Cancelar").clicked() {
-                    self.composing = None;
-                }
-            });
-        }
 
         ui.horizontal(|ui| {
             let buttons = [
@@ -7241,6 +7493,7 @@ impl CacheChat {
                 };
                 if self.request.send(request).is_ok() {
                     self.sending = Some(peer);
+                    self.sending_closed_edit_draft = using_closed_edit_draft.then_some(peer);
                 }
             }
         });
@@ -10740,8 +10993,13 @@ impl CacheChat {
         if self.peer.is_some() {
             let composer_height = crate::dev_style::current(ui.ctx()).metrics.composer_height;
             let composing_edit = self.composing.is_some_and(|(_, editing)| editing);
+            let closed_edit_draft = self
+                .peer
+                .and_then(|peer| self.closed_edit_drafts.get(&peer));
             let (draft_text, link_open) = if composing_edit {
                 (self.editing_draft.text.as_str(), self.editing_draft.link_open)
+            } else if let Some(draft) = closed_edit_draft {
+                (draft.text.as_str(), draft.link_open)
             } else {
                 let draft = self.peer
                     .and_then(|peer| self.drafts.get(&peer))
@@ -10762,9 +11020,11 @@ impl CacheChat {
             } else {
                 0.0
             };
+            let preview_height = if self.composing.is_some() { 60.0 } else { 0.0 };
             let panel_height = composer_height.max(line_height * draft_rows as f32 + 12.0)
                 + 40.0
                 + voice_height
+                + preview_height
                 + if link_open { 32.0 } else { 0.0 };
             egui::Panel::bottom("composer")
                 .exact_size(panel_height)

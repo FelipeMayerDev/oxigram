@@ -37,6 +37,7 @@ struct MacPlayer {
     max_height: u32,
     /// What the user asked for; `rate()` drops to 0 at the end by itself.
     paused: bool,
+    rate: f64,
 }
 
 pub fn open(path: &Path, options: Options) -> Result<Box<dyn Player>, String> {
@@ -73,6 +74,7 @@ pub fn open(path: &Path, options: Options) -> Result<Box<dyn Player>, String> {
             max_width: options.max_width,
             max_height: options.max_height,
             paused: true,
+            rate: 1.0,
         };
         if options.autoplay {
             this.play();
@@ -163,7 +165,13 @@ impl Player for MacPlayer {
             self.seek_to_start();
         }
         self.paused = false;
-        unsafe { self.player.play() };
+        unsafe {
+            if (self.rate - 1.0).abs() < f64::EPSILON {
+                self.player.play();
+            } else {
+                self.player.setRate(self.rate as f32);
+            }
+        }
     }
 
     fn pause(&mut self) {
@@ -188,6 +196,13 @@ impl Player for MacPlayer {
             let zero = CMTime::new(0, 1);
             self.player
                 .seekToTime_toleranceBefore_toleranceAfter(time, zero, zero);
+        }
+    }
+
+    fn set_rate(&mut self, rate: f64) {
+        self.rate = rate.clamp(0.5, 2.0);
+        if !self.paused {
+            unsafe { self.player.setRate(self.rate as f32) };
         }
     }
 

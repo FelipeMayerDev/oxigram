@@ -12,7 +12,11 @@ pub enum Clip {
 }
 
 pub fn prepare(path: PathBuf) -> Result<Clip, String> {
-    if path.extension().is_none_or(|ext| ext != "gif") {
+    if path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_none_or(|ext| !ext.eq_ignore_ascii_case("gif"))
+    {
         return Ok(Clip::Video(path));
     }
     let file = std::fs::File::open(&path).map_err(|error| error.to_string())?;
@@ -48,6 +52,7 @@ pub fn prepare(path: PathBuf) -> Result<Clip, String> {
 pub struct Playback {
     pub texture: Option<TextureHandle>,
     source: Source,
+    rate: f64,
 }
 
 enum Source {
@@ -71,7 +76,7 @@ impl Playback {
                 Path::new(&path),
                 video::Options {
                     autoplay: true,
-                    looped: true,
+                    looped: false,
                     muted: true,
                     max_width: 480,
                     max_height: 350,
@@ -81,7 +86,53 @@ impl Playback {
         Ok(Self {
             source,
             texture: None,
+            rate: 1.0,
         })
+    }
+
+    pub fn is_paused(&self) -> bool {
+        match &self.source {
+            Source::Gif { .. } => false,
+            Source::Video(player) => player.is_paused(),
+        }
+    }
+
+    pub fn toggle(&mut self) {
+        if let Source::Video(player) = &mut self.source {
+            if player.is_paused() {
+                player.play();
+            } else {
+                player.pause();
+            }
+        }
+    }
+
+    pub fn position(&self) -> f64 {
+        match &self.source {
+            Source::Gif { .. } => 0.0,
+            Source::Video(player) => player.position(),
+        }
+    }
+
+    pub fn duration(&self) -> f64 {
+        match &self.source {
+            Source::Gif { .. } => 0.0,
+            Source::Video(player) => player.duration(),
+        }
+    }
+
+    pub fn seek(&mut self, seconds: f64) {
+        if let Source::Video(player) = &mut self.source {
+            player.seek(seconds);
+        }
+    }
+
+    pub fn set_rate(&mut self, rate: f64) {
+        let rate = rate.clamp(0.5, 2.0);
+        self.rate = rate;
+        if let Source::Video(player) = &mut self.source {
+            player.set_rate(rate);
+        }
     }
 
     pub fn tick(&mut self, ctx: &Context) -> Result<(), String> {

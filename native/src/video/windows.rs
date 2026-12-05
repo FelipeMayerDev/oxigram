@@ -54,6 +54,7 @@ struct MfPlayer {
     bitmap: Option<(IWICBitmap, u32, u32)>,
     last_pts: Option<i64>,
     max: (u32, u32),
+    rate: f64,
 }
 
 pub fn open(path: &Path, options: Options) -> Result<Box<dyn Player>, String> {
@@ -92,6 +93,7 @@ pub fn open(path: &Path, options: Options) -> Result<Box<dyn Player>, String> {
             bitmap: None,
             last_pts: None,
             max: (options.max_width.max(1), options.max_height.max(1)),
+            rate: 1.0,
         }))
     }
 }
@@ -211,6 +213,7 @@ impl Player for MfPlayer {
             if self.engine.IsEnded().as_bool() {
                 let _ = self.engine.SetCurrentTime(0.0);
             }
+            let _ = self.engine.SetPlaybackRate(self.rate);
             let _ = self.engine.Play();
         }
     }
@@ -227,6 +230,11 @@ impl Player for MfPlayer {
         let _ = unsafe { self.engine.SetCurrentTime(seconds.max(0.0)) };
         // Show the new spot even while paused.
         self.last_pts = None;
+    }
+
+    fn set_rate(&mut self, rate: f64) {
+        self.rate = rate.clamp(0.5, 2.0);
+        let _ = unsafe { self.engine.SetPlaybackRate(self.rate) };
     }
 
     fn position(&self) -> f64 {

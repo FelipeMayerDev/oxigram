@@ -480,7 +480,13 @@ fn worker(ctx: egui::Context, live: bool) -> (mpsc::Sender<Request>, mpsc::Recei
             };
             let update = match request {
                 #[cfg(target_os = "linux")]
-                Request::Clip(_) => continue,
+                Request::Clip(key) => Update::Clip(
+                    key,
+                    profile
+                        .as_ref()
+                        .map_err(Clone::clone)
+                        .and_then(|profile| cached_clip(&profile.media, key)),
+                ),
                 Request::Avatar { peer, photo } => Update::Avatar(
                     (peer, photo),
                     profile
@@ -1139,6 +1145,141 @@ fn thumbnail(root: &Path, (peer, id): MediaKey, original: bool) -> Option<ColorI
     None
 }
 
+#[cfg(target_os = "linux")]
+fn cached_clip(root: &Path, (peer, id): MediaKey) -> Result<crate::chat_playback::Clip, String> {
+    for extension in ["mp4", "webm", "mov", "mkv", "avi", "gif"] {
+        let path = root
+            .join("files")
+            .join(format!("{peer}_{id}.{extension}"));
+        if path
+            .metadata()
+            .is_ok_and(|metadata| metadata.is_file() && metadata.len() <= 64 * 1024 * 1024)
+        {
+            return crate::chat_playback::prepare(path);
+        }
+    }
+    Err("Este vídeo não está disponível no cache local.".into())
+}
+
+#[cfg(target_os = "linux")]
+const VIDEO_SPEEDS: [f64; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
+
+#[cfg(target_os = "linux")]
+fn playback_time(seconds: f64) -> String {
+    let seconds = seconds.max(0.0).floor() as u64;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+#[cfg(target_os = "linux")]
+fn video_controls_rect(media: Rect) -> Rect {
+    Rect::from_min_max(
+        pos2(media.left() + 5.0, media.bottom() - 40.0),
+        pos2(media.right() - 5.0, media.bottom() - 5.0),
+    )
+}
+
+#[cfg(target_os = "linux")]
+fn draw_video_controls(
+    ui: &mut Ui,
+    media: Rect,
+    key: MediaKey,
+    fallback_duration: i32,
+    mut playback: Option<&mut crate::chat_playback::Playback>,
+    selected_speed: &mut f64,
+) -> bool {
+    let controls = video_controls_rect(media);
+    ui.painter().rect_filled(
+        controls,
+        7,
+        Color32::from_rgba_unmultiplied(0, 0, 0, 205),
+    );
+
+    let duration = playback
+        .as_deref()
+        .map(crate::chat_playback::Playback::duration)
+        .filter(|duration| *duration > 0.0)
+        .unwrap_or(fallback_duration.max(0) as f64);
+    let mut position = playback
+        .as_deref()
+        .map(crate::chat_playback::Playback::position)
+        .unwrap_or(0.0)
+        .clamp(0.0, duration.max(0.0));
+    let paused = playback
+        .as_deref()
+        .is_none_or(crate::chat_playback::Playback::is_paused);
+    let mut start_playback = false;
+
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(controls.shrink2(vec2(5.0, 1.0)))
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+        |ui| {
+            ui.set_clip_rect(controls);
+            ui.spacing_mut().item_spacing = vec2(3.0, 0.0);
+
+            if ui
+                .add_sized(
+                    vec2(24.0, 24.0),
+                    egui::Button::new(if paused { "▶" } else { "Ⅱ" }),
+                )
+                .on_hover_text(if paused { "Reproduzir" } else { "Pausar" })
+                .clicked()
+            {
+                if let Some(player) = playback.as_deref_mut() {
+                    player.toggle();
+                } else {
+                    start_playback = true;
+                }
+            }
+
+            let fixed_width = 72.0 + 47.0 + 24.0 + 9.0;
+            let slider_width = (ui.available_width() - fixed_width).max(12.0);
+            let slider = ui.add_enabled_ui(playback.is_some() && duration > 0.0, |ui| {
+                ui.add_sized(
+                    vec2(slider_width, 18.0),
+                    egui::Slider::new(&mut position, 0.0..=duration.max(0.1)).show_value(false),
+                )
+            });
+            let slider = slider.inner;
+            if slider.changed()
+                && let Some(player) = playback.as_deref_mut()
+            {
+                player.seek(position);
+            }
+
+            ui.add_sized(
+                vec2(72.0, 18.0),
+                egui::Label::new(format!(
+                    "{} / {}",
+                    playback_time(position),
+                    playback_time(duration)
+                )),
+            );
+
+            egui::ComboBox::from_id_salt(("video-speed", key))
+                .width(43.0)
+                .selected_text(format!("{}×", *selected_speed))
+                .show_ui(ui, |ui| {
+                    for speed in VIDEO_SPEEDS {
+                        if ui
+                            .selectable_label(
+                                (*selected_speed - speed).abs() < f64::EPSILON,
+                                format!("{speed}×"),
+                            )
+                            .clicked()
+                        {
+                            *selected_speed = speed;
+                            if let Some(player) = playback.as_deref_mut() {
+                                player.set_rate(speed);
+                            }
+                        }
+                    }
+                });
+        },
+    );
+    start_playback
+}
+
 struct Pictures {
     entries: HashMap<MediaKey, Option<TextureHandle>>,
     order: VecDeque<MediaKey>,
@@ -1474,6 +1615,10 @@ pub struct CacheChat {
     #[cfg(target_os = "linux")]
     autoplay: bool,
     #[cfg(target_os = "linux")]
+    video_speed: f64,
+    #[cfg(target_os = "linux")]
+    manual_clip: Option<MediaKey>,
+    #[cfg(target_os = "linux")]
     wanted_clip: Option<MediaKey>,
     #[cfg(target_os = "linux")]
     pending_clip: Option<MediaKey>,
@@ -1581,6 +1726,10 @@ impl CacheChat {
             search_results: Vec::new(),
             #[cfg(target_os = "linux")]
             autoplay: true,
+            #[cfg(target_os = "linux")]
+            video_speed: 1.0,
+            #[cfg(target_os = "linux")]
+            manual_clip: None,
             #[cfg(target_os = "linux")]
             wanted_clip: None,
             #[cfg(target_os = "linux")]
@@ -1946,7 +2095,10 @@ impl CacheChat {
                     self.pending_clip = None;
                     if self.wanted_clip == Some(key) {
                         match result.and_then(crate::chat_playback::Playback::open) {
-                            Ok(player) => self.playing = Some((key, player)),
+                            Ok(mut player) => {
+                                player.set_rate(self.video_speed);
+                                self.playing = Some((key, player));
+                            }
                             Err(_) => self.failed_clip = Some(key),
                         }
                     }
@@ -2345,18 +2497,24 @@ impl CacheChat {
 
     #[cfg(target_os = "linux")]
     fn animate(&mut self, ctx: &egui::Context, visible: std::ops::Range<usize>) {
-        let wanted = if self.connected && self.autoplay {
-            visible
-                .filter_map(|index| self.history.get(index))
-                .find(|row| {
-                    row.playable
-                        && row.file_size <= 20 * 1024 * 1024
-                        && matches!(row.kind.as_str(), "video" | "gif")
-                })
+        let visible_rows = || visible.clone().filter_map(|index| self.history.get(index));
+        let requested = self.manual_clip.filter(|key| {
+            visible_rows().any(|row| (row.peer_id, row.id) == *key)
+        });
+        let automatic = (self.connected && self.autoplay).then(|| {
+            let playable = |row: &&MessageRow| {
+                row.playable
+                    && row.file_size <= 20 * 1024 * 1024
+                    && matches!(row.kind.as_str(), "video" | "gif")
+            };
+            visible_rows()
+                .filter(playable)
+                .find(|row| row.kind == "video")
+                .or_else(|| visible_rows().filter(playable).find(|row| row.kind == "gif"))
                 .map(|row| (row.peer_id, row.id))
-        } else {
-            None
-        };
+        })
+        .flatten();
+        let wanted = requested.or(automatic);
         if wanted != self.wanted_clip {
             self.wanted_clip = wanted;
             self.failed_clip = None;
@@ -4934,7 +5092,7 @@ impl CacheChat {
                     (grouped_end > layout_index + 1)
                         .then_some((&self.history[layout_index..grouped_end], &album_images)),
                 );
-                let targets = if grouped_end > layout_index + 1 {
+                let mut targets = if grouped_end > layout_index + 1 {
                     let caption_index = bubble
                         .album_caption_index()
                         .unwrap_or(layout_index);
@@ -4963,6 +5121,17 @@ impl CacheChat {
                 } else {
                     vec![(layout_index, output)]
                 };
+                #[cfg(target_os = "linux")]
+                for (target_index, target) in &mut targets {
+                    let target_row = &self.history[*target_index];
+                    if target_row.kind != "video" || !target_row.playable {
+                        continue;
+                    }
+                    let Some(media_rect) = target.media_rect else {
+                        continue;
+                    };
+                    target.video_controls_rect = Some(video_controls_rect(media_rect));
+                }
                 let has_spoiler = bubble.has_spoiler;
                 interaction_targets.extend(
                     targets.into_iter().map(|(index, output)| (index, output, has_spoiler)),
@@ -5106,9 +5275,29 @@ impl CacheChat {
                         _ => {}
                     }
                 }
+                let response = ui.interact(bounds, ui.scope_id().with(key), egui::Sense::click());
+                #[cfg(target_os = "linux")]
+                if row.kind == "video"
+                    && row.playable
+                    && let Some(media_rect) = output.media_rect
+                {
+                    let playback = self
+                        .playing
+                        .as_mut()
+                        .filter(|(playing, _)| *playing == key)
+                        .map(|(_, playback)| playback);
+                    if draw_video_controls(
+                        ui,
+                        media_rect,
+                        key,
+                        row.duration,
+                        playback,
+                        &mut self.video_speed,
+                    ) {
+                        self.manual_clip = Some(key);
+                    }
+                }
                 if !self.selection.is_empty() {
-                    let response =
-                        ui.interact(bounds, ui.scope_id().with(key), egui::Sense::click());
                     if self.selection.contains(&row.id) {
                         ui.painter()
                             .rect_filled(bounds, 10, colors.accent.gamma_multiply(0.2));
@@ -5135,7 +5324,12 @@ impl CacheChat {
                             input
                                 .pointer
                                 .interact_pos()
-                                .is_some_and(|pointer| media_rect.contains(pointer))
+                                .is_some_and(|pointer| {
+                                    media_rect.contains(pointer)
+                                        && !output
+                                            .video_controls_rect
+                                            .is_some_and(|controls| controls.contains(pointer))
+                                })
                         })
                     })
                 {

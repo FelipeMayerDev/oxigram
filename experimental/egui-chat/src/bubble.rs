@@ -61,6 +61,7 @@ struct AlbumCell {
 pub struct PaintOutput {
     pub bounds: Rect,
     pub media_rect: Option<Rect>,
+    pub video_controls_rect: Option<Rect>,
     pub reply_rect: Option<Rect>,
     pub reactions: Vec<(Rect, String)>,
     pub buttons: Vec<(Rect, InlineButton)>,
@@ -1228,6 +1229,7 @@ impl Bubble {
         PaintOutput {
             bounds: rect,
             media_rect,
+            video_controls_rect: None,
             reply_rect,
             reactions: reaction_rects,
             buttons: button_rects,

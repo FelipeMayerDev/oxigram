@@ -65,6 +65,7 @@ struct GstPlayer {
     epoch: Cell<u32>,
     /// (epoch, pts) of the last frame handed out from the preroll.
     last_preroll: Cell<Option<(u32, Option<u64>)>>,
+    rate: Cell<f64>,
 }
 
 pub fn open(path: &Path, options: Options) -> Result<Box<dyn Player>, String> {
@@ -150,6 +151,7 @@ pub fn open(path: &Path, options: Options) -> Result<Box<dyn Player>, String> {
         error: RefCell::new(None),
         epoch: Cell::new(0),
         last_preroll: Cell::new(None),
+        rate: Cell::new(1.0),
     }))
 }
 
@@ -184,9 +186,13 @@ impl GstPlayer {
         let ns = (seconds.max(0.0) * 1e9) as u64;
         let ok = self
             .pipeline
-            .seek_simple(
+            .seek(
+                self.rate.get(),
                 gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT,
+                gst::SeekType::Set,
                 gst::ClockTime::from_nseconds(ns),
+                gst::SeekType::None,
+                gst::ClockTime::NONE,
             )
             .is_ok();
         if ok {
@@ -250,6 +256,16 @@ impl Player for GstPlayer {
 
     fn seek(&mut self, seconds: f64) {
         self.seek_to(seconds);
+    }
+
+    fn set_rate(&mut self, rate: f64) {
+        let rate = rate.clamp(0.5, 2.0);
+        if (self.rate.get() - rate).abs() < f64::EPSILON {
+            return;
+        }
+        let position = self.position();
+        self.rate.set(rate);
+        self.seek_to(position);
     }
 
     fn position(&self) -> f64 {

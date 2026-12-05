@@ -33,6 +33,8 @@ pub trait Player {
     fn is_paused(&self) -> bool;
     /// Jumps to `seconds` from the start.
     fn seek(&mut self, seconds: f64);
+    /// Changes playback speed. Values are clamped to the supported 0.5× ..= 2× range.
+    fn set_rate(&mut self, rate: f64);
     /// Seconds from the start.
     fn position(&self) -> f64;
     /// Seconds; 0 until known.

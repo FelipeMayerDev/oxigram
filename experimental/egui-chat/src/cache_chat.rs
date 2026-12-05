@@ -4942,6 +4942,11 @@ pub struct CacheChat {
     qr_login_expires: Option<i64>,
     qr_login_next_poll: Option<Instant>,
     qr_login_error: Option<String>,
+    tray_menu_fixture: bool,
+    tray_initialized: bool,
+    tray: Option<crate::tray::Controller>,
+    all_notifications_muted: bool,
+    quit_requested: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -5091,6 +5096,7 @@ impl CacheChat {
         login_qr_fixture: bool,
         service_messages_fixture: bool,
         service_channel_fixture: bool,
+        tray_menu_fixture: bool,
     ) -> Self {
         let mut shortcut_bindings = if shortcut_editor_fixture {
             BTreeMap::new()
@@ -5170,6 +5176,7 @@ impl CacheChat {
             || login_fixture
             || attachment_queue_fixture
             || service_messages_fixture
+            || tray_menu_fixture
             || history_scrollbar_fixture;
         let sticker_fixture_without_isolated_home = sticker_history_fixture
             && std::env::var_os("OXIGRAM_HOME").is_none();
@@ -5199,6 +5206,7 @@ impl CacheChat {
             || service_messages_fixture
             || history_scrollbar_fixture
             || autostart_settings_fixture
+            || tray_menu_fixture
         {
             None
         } else {
@@ -5249,6 +5257,7 @@ impl CacheChat {
             show_preview: preferences.message_preview,
             include_muted: preferences.include_muted_chats,
         };
+        crate::notifications::set_mute_all(preferences.mute_all);
         let (request, updates) = if viewer_filmstrip_fixture {
             viewer_filmstrip_image_worker(
                 ctx.clone(),
@@ -5540,6 +5549,11 @@ impl CacheChat {
             qr_login_expires: None,
             qr_login_next_poll: None,
             qr_login_error: None,
+            tray_menu_fixture,
+            tray_initialized: false,
+            tray: None,
+            all_notifications_muted: preferences.mute_all,
+            quit_requested: false,
         };
         if service_messages_fixture {
             let (dialog, history) = service_messages_fixture_data(service_channel_fixture);
@@ -6005,6 +6019,55 @@ impl CacheChat {
             }
         }
         app
+    }
+
+    fn initialize_tray(&mut self, ctx: &egui::Context) {
+        if self.tray_initialized || !self.live || self.tray_menu_fixture {
+            return;
+        }
+        self.tray_initialized = true;
+        self.tray = Some(crate::tray::Controller::new(ctx));
+    }
+
+    fn handle_tray_actions(&mut self, ctx: &egui::Context) {
+        let actions = self
+            .tray
+            .as_mut()
+            .map(crate::tray::Controller::drain)
+            .unwrap_or_default();
+        if !self.live
+            || !self
+                .tray
+                .as_ref()
+                .is_some_and(crate::tray::Controller::available)
+        {
+            return;
+        }
+
+        for action in actions {
+            match action {
+                crate::tray::Action::Open => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                }
+                crate::tray::Action::ToggleNotifications => {
+                    self.all_notifications_muted = !self.all_notifications_muted;
+                    crate::notifications::set_mute_all(self.all_notifications_muted);
+                    ctx.request_repaint();
+                }
+                crate::tray::Action::Lock => {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    self.lock_profile(ctx);
+                }
+                crate::tray::Action::Quit => {
+                    self.quit_requested = true;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        }
     }
 
     fn refresh_global_fixture(&mut self) {
@@ -14822,6 +14885,8 @@ impl CacheChat {
 
 impl eframe::App for CacheChat {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.initialize_tray(ctx);
+        self.handle_tray_actions(ctx);
         if !self.window_position_checked {
             crate::layout::restore_visible_window(ctx, frame);
             self.window_position_checked = true;
@@ -14835,9 +14900,27 @@ impl eframe::App for CacheChat {
     }
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
-        self.receive(ui.ctx());
-        self.update_auto_lock(ui.ctx());
-        self.advance_fixture_arrivals(ui.ctx());
+        let ctx = ui.ctx();
+        self.receive(ctx);
+        if self.tray_menu_fixture {
+            crate::tray::preview(ui);
+            return;
+        }
+        if ctx.input(|input| input.viewport().close_requested()) {
+            if self.quit_requested {
+                self.quit_requested = false;
+            } else if self
+                .tray
+                .as_ref()
+                .is_some_and(crate::tray::Controller::available)
+            {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+                return;
+            }
+        }
+        self.update_auto_lock(ctx);
+        self.advance_fixture_arrivals(ctx);
         if self
             .reply_highlight
             .is_some_and(|(_, expires)| expires <= Instant::now())
@@ -14898,6 +14981,7 @@ impl eframe::App for CacheChat {
             && (self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::CloseWindow)
                 || self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::CloseWindowF4));
         if quit_window || close_window {
+            self.quit_requested = quit_window;
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             return;
         }
@@ -15101,7 +15185,7 @@ impl eframe::App for CacheChat {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        if self.proxy_settings_fixture || self.notifications_fixture {
+        if self.proxy_settings_fixture || self.notifications_fixture || self.tray_menu_fixture {
             return;
         }
         eframe::set_value(
@@ -15118,6 +15202,7 @@ impl eframe::App for CacheChat {
                 notification_sender: self.notification_preferences.show_sender,
                 message_preview: self.notification_preferences.show_preview,
                 include_muted_chats: self.notification_preferences.include_muted,
+                mute_all: self.all_notifications_muted,
                 autostart: self.autostart,
                 shortcut_bindings: self.shortcut_bindings.clone(),
                 auto_lock_duration: self.auto_lock_duration,

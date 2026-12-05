@@ -26,8 +26,10 @@ cpal = "0.16"
 opus = "0.4"
 ogg = "0.9"
 notify-rust = "4.19"
+tray-icon = { version = "0.24", default-features = false, features = ["gtk"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
 gstreamer = "0.25"
 gstreamer-app = "0.25"
 gstreamer-video = "0.25"

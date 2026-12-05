@@ -44,6 +44,20 @@ OXIGRAM_HOME="$fixture_qr_root/home" XDG_DATA_HOME="$fixture_qr_root/data" cargo
 
 Na tela real, **Sign in with QR code** só solicita o primeiro QR depois de um clique. O cliente atualiza o código enquanto a tela está aberta, mostra a validade informada pelo Telegram e oferece atualização manual e retorno à entrada por telefone.
 
+## Prévia do menu da bandeja
+
+Para conferir as ações do menu da bandeja sem criar um ícone do sistema, abrir um perfil ou habilitar as ações, use a fixture sintética com diretórios isolados:
+
+```sh
+tray_preview_root=$(mktemp -d)
+mkdir -p "$tray_preview_root/home" "$tray_preview_root/data"
+OXIGRAM_HOME="$tray_preview_root/home" XDG_DATA_HOME="$tray_preview_root/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-tray-menu
+```
+
+![Prévia sintética do menu da bandeja](screenshots/tray-menu.png)
+
+Na execução conectada, o menu restaura a janela, silencia ou reativa todas as notificações, bloqueia um perfil protegido e encerra o cliente. Se a bandeja não iniciar, fechar a janela continua encerrando o aplicativo.
+
 ## Histórico local
 
 Para conferir o divisor antes da primeira mensagem recebida não lida, rode a conversa fictícia em cache-only. Ela usa um limite de leitura sintético e não abre um perfil nem se conecta à rede:

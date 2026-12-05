@@ -37,7 +37,8 @@ fn main() -> eframe::Result {
     let fonts = fastframe_fonts::FontSetup::default().definitions();
     let rendering = fastframe_text::detect();
     let document_fixture = std::env::args().any(|arg| arg == "--fixture-document");
-    let live = !document_fixture && std::env::args().any(|arg| arg == "--live");
+    let audio_fixture = std::env::args().any(|arg| arg == "--fixture-audio-playback");
+    let live = !document_fixture && !audio_fixture && std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
     let settings_fixture = std::env::args().any(|arg| arg == "--fixture-settings");
@@ -64,6 +65,7 @@ fn main() -> eframe::Result {
         || shared_media_fixture
         || special_media_fixture
         || mute_durations_fixture
+        || audio_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
     let title = if special_media_fixture {
@@ -140,6 +142,7 @@ fn main() -> eframe::Result {
                     shared_media_fixture,
                     special_media_fixture,
                     mute_durations_fixture,
+                    audio_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

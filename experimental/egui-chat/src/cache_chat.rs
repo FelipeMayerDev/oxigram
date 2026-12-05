@@ -35,6 +35,8 @@ const REPLY_JUMP_HIGHLIGHT_FOR: Duration = Duration::from_millis(1_500);
 const GLOBAL_SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
 const DIALOG_TYPING_TTL: Duration = Duration::from_secs(6);
 const PINNED_LIMIT: usize = 50;
+const COMPOSER_CHARACTER_LIMIT: usize = 255;
+const COMPOSER_COUNTER_VISIBLE_AT: usize = 240;
 const APP_ID: &str = "app.oxigram.desktop";
 const DEMO_CACHE_SIZE: u64 = 428_000_000;
 const DOCUMENT_FIXTURE: &[u8] = include_bytes!("../fixtures/document-demo.txt");
@@ -4490,6 +4492,7 @@ impl CacheChat {
         contacts_fixture: bool,
         global_search_fixture: bool,
         autocomplete_fixture: bool,
+        composer_counter_fixture: bool,
         media_fixture: bool,
         shared_media_fixture: bool,
         special_media_fixture: bool,
@@ -4546,6 +4549,7 @@ impl CacheChat {
             || contacts_fixture
             || global_search_fixture
             || autocomplete_fixture
+            || composer_counter_fixture
             || media_fixture
             || shared_media_fixture
             || special_media_fixture
@@ -4570,6 +4574,7 @@ impl CacheChat {
             Some(viewer_filmstrip_cache_root())
         } else if read_state_menu_fixture
             || passcode_lock_fixture
+            || composer_counter_fixture
             || download_progress_fixture
             || voice_recording_fixture
             || sticker_fixture_without_isolated_home
@@ -4687,7 +4692,7 @@ impl CacheChat {
             autocomplete_dismissed: None,
             autocomplete_fixture,
             read_state_menu_fixture,
-            composer_focus_pending: autocomplete_fixture,
+            composer_focus_pending: autocomplete_fixture || composer_counter_fixture,
             member_search: String::new(),
             revision: 0,
             history: Vec::new(),
@@ -5013,8 +5018,17 @@ impl CacheChat {
             app.pinned = pinned;
             app.history_established = true;
             app.history_latest_id = app.history.last().map(|row| row.id);
-            if autocomplete_fixture {
-                let text = "Revisão concluída, @equi".to_owned();
+            if autocomplete_fixture || composer_counter_fixture {
+                let text = if composer_counter_fixture {
+                    let mut text =
+                        "Mensagem sintética para demonstrar o contador próximo ao limite de 255 caracteres".to_owned();
+                    while text.chars().count() <= COMPOSER_CHARACTER_LIMIT {
+                        text.push_str(" mais");
+                    }
+                    text
+                } else {
+                    "Revisão concluída, @equi".to_owned()
+                };
                 let cursor = text.chars().count();
                 app.drafts.insert(
                     -71,
@@ -7473,7 +7487,16 @@ impl CacheChat {
                     );
                 });
             let enabled = self.sending != Some(peer) && !voice_active;
-            let text_width = (ui.available_width() - button_size - 8.0).max(100.0);
+            let show_character_count =
+                draft.text.chars().count() >= COMPOSER_COUNTER_VISIBLE_AT;
+            let counter_width = if show_character_count { 68.0 } else { 0.0 };
+            let counter_spacing = if show_character_count { 8.0 } else { 0.0 };
+            let text_width = (ui.available_width()
+                - button_size
+                - 8.0
+                - counter_width
+                - counter_spacing)
+                .max(100.0);
             let max_draft_height =
                 (ui.text_style_height(&egui::TextStyle::Body) * 6.0).max(button_size);
             let entities = draft.entities.clone();
@@ -7522,6 +7545,26 @@ impl CacheChat {
                 draft.sync_text_edit(&edited_text, cursor);
             } else {
                 draft.selection = cursor;
+            }
+
+            if show_character_count {
+                let character_count = draft.text.chars().count();
+                let color = if character_count > COMPOSER_CHARACTER_LIMIT {
+                    theme.colors.danger
+                } else {
+                    theme.colors.muted
+                };
+                ui.add_sized(
+                    [counter_width, button_size],
+                    egui::Label::new(
+                        egui::RichText::new(format!(
+                            "{character_count} / {COMPOSER_CHARACTER_LIMIT}"
+                        ))
+                        .size(theme.typography.small)
+                        .color(color),
+                    )
+                    .selectable(false),
+                );
             }
 
             let mut accepted = None;

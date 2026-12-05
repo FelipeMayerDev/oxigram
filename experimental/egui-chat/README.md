@@ -116,6 +116,14 @@ cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture
 
 O cache de conversas guarda o nome e o indicador de contato, mas não usernames, membros de grupos ou comandos de bots. No modo conectado, menções usam os membros já carregados e comandos usam `bot_commands`; no cache, menções e hashtags usam contatos, remetentes e mensagens locais. A fixture `--fixture-autocomplete` fornece candidatos sintéticos só para prévia visual.
 
+Para conferir o contador do composer perto do limite de 255 caracteres, use a fixture cache-only. O texto começa um pouco acima do limite para mostrar o aviso vermelho; o campo continua aceitando texto:
+
+```sh
+sandbox=$(mktemp -d)
+mkdir -p "$sandbox/home" "$sandbox/data"
+OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-composer-counter
+```
+
 Para pré-visualizar a tela de bloqueio sem abrir um perfil local, use `cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-passcode-lock`. A fixture é somente visual e não valida um código.
 
 Em **Privacy & Security**, escolha se o perfil deve bloquear após 1 minuto, 5 minutos ou 1 hora sem atividade, ou nunca bloquear automaticamente. O contador considera entrada real de teclado, ponteiro e toque; repinturas da interface não reiniciam o período. A preferência fica salva neste cliente.

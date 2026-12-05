@@ -32,12 +32,28 @@ const REPLY_JUMP_HIGHLIGHT_FOR: Duration = Duration::from_millis(1_500);
 const GLOBAL_SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
 const PINNED_LIMIT: usize = 50;
 const APP_ID: &str = "app.oxigram.desktop";
+const DEMO_CACHE_SIZE: u64 = 428_000_000;
 const DOCUMENT_FIXTURE: &[u8] = include_bytes!("../fixtures/document-demo.txt");
 const PICKER_STICKER: &[u8] = include_bytes!("../fixtures/sticker-sun.png");
 const PICKER_STICKER_PEACH: &[u8] = include_bytes!("../fixtures/sticker-peach.png");
 const PICKER_STICKER_SKY: &[u8] = include_bytes!("../fixtures/sticker-sky.png");
 const PICKER_GIF: &[u8] = include_bytes!("../fixtures/motion.gif");
 const AUDIO_SAMPLE: &[u8] = include_bytes!("../fixtures/history-audio.wav");
+
+fn format_cache_size(bytes: u64) -> String {
+    const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
+    let mut value = bytes as f64;
+    let mut unit = 0;
+    while value >= 1000.0 && unit < UNITS.len() - 1 {
+        value /= 1000.0;
+        unit += 1;
+    }
+    if unit == 0 {
+        format!("{bytes} B")
+    } else {
+        format!("{value:.1} {}", UNITS[unit])
+    }
+}
 const EMOJI_CATEGORIES: &[(&str, &str, &[(&str, &str)])] = &[
     (
         "Recentes",
@@ -618,6 +634,8 @@ enum Request {
     Lock,
     Unlock(PasscodeSecret),
     Dialogs,
+    CacheSize,
+    ClearCache,
     Contacts,
     Avatar {
         peer: i64,
@@ -737,6 +755,8 @@ enum Update {
     LockFailed(String),
     LockUnavailable(String),
     Dialogs(Result<Vec<DialogRow>, String>),
+    CacheSize(u64),
+    CacheCleared(u64),
     Contacts(Result<Vec<actions::Contact>, String>),
     Folders(Result<Vec<Folder>, String>),
     PeerInfo(i64, Result<online::PeerInfo, String>),
@@ -1598,6 +1618,7 @@ fn worker(ctx: egui::Context, live: bool) -> (mpsc::Sender<Request>, mpsc::Recei
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             };
             let update = match request {
+                Request::CacheSize | Request::ClearCache => continue,
                 #[cfg(target_os = "linux")]
                 Request::Clip(key) => Update::Clip(
                     key,
@@ -1811,7 +1832,7 @@ fn online_worker(
             }
             request => request,
         };
-        if !connected {
+        if !connected && !matches!(request, Request::CacheSize | Request::ClearCache) {
             if !matches!(request, Request::Dialogs) {
                 continue;
             }
@@ -1848,6 +1869,11 @@ fn online_worker(
             }
         }
         match request {
+            Request::CacheSize => sink.publish(Update::CacheSize(telegram.cache_size())),
+            Request::ClearCache => {
+                telegram.clear_cache();
+                sink.publish(Update::CacheCleared(telegram.cache_size()));
+            }
             Request::Avatar { peer, photo } => {
                 let root = profile.media.clone();
                 let sink = sink.clone();
@@ -3579,6 +3605,12 @@ pub struct CacheChat {
     drawer_open: bool,
     settings_open: bool,
     settings_search: String,
+    settings_data_storage: bool,
+    cache_only: bool,
+    media_cache_size: Option<u64>,
+    media_cache_loading: bool,
+    media_cache_clearing: bool,
+    confirm_clear_cache: bool,
     message_text_size: crate::layout::MessageTextSize,
     interface_scale: u32,
     interface_scale_preference: Option<u32>,
@@ -3842,6 +3874,12 @@ impl CacheChat {
             drawer_open: false,
             settings_open: settings_fixture,
             settings_search: String::new(),
+            settings_data_storage: settings_fixture,
+            cache_only: !live || synthetic_fixture,
+            media_cache_size: (!live || synthetic_fixture).then_some(DEMO_CACHE_SIZE),
+            media_cache_loading: false,
+            media_cache_clearing: false,
+            confirm_clear_cache: false,
             message_text_size: preferences.message_text_size,
             interface_scale,
             interface_scale_preference,
@@ -4908,6 +4946,19 @@ impl CacheChat {
                     self.filter();
                 }
                 Update::Dialogs(Err(err)) => self.error = Some(err),
+                Update::CacheSize(size) => {
+                    self.media_cache_size = Some(size);
+                    self.media_cache_loading = false;
+                }
+                Update::CacheCleared(size) => {
+                    self.media_cache_size = Some(size);
+                    self.media_cache_loading = false;
+                    self.media_cache_clearing = false;
+                    self.notify(format!(
+                        "Media cache cleared · {} remaining",
+                        format_cache_size(size)
+                    ));
+                }
                 Update::Contacts(result) => {
                     self.contacts_request_sent = false;
                     self.contacts_loading = false;
@@ -5309,6 +5360,18 @@ impl CacheChat {
 
     fn notify(&mut self, message: impl Into<String>) {
         self.notice = Some((message.into(), Instant::now() + TOAST_FOR));
+    }
+
+    fn cache_size_label(&self) -> String {
+        if self.cache_only {
+            format_cache_size(DEMO_CACHE_SIZE)
+        } else if self.media_cache_loading {
+            "Calculating…".to_owned()
+        } else {
+            self.media_cache_size
+                .map(format_cache_size)
+                .unwrap_or_else(|| "Not loaded".to_owned())
+        }
     }
 
     fn start_fixture_arrivals(&mut self, ctx: &egui::Context) {
@@ -6830,14 +6893,26 @@ impl CacheChat {
                             ui.separator();
                             ui.add_space(6.0);
                             let query = self.settings_search.trim().to_lowercase();
-                            if query.is_empty() || "chat settings".contains(&query) {
+                            let show_chat = query.is_empty() || "chat settings".contains(&query);
+                            let show_data = query.is_empty() || "data and storage".contains(&query);
+                            if show_chat {
                                 let row = egui::Button::new("Chat Settings")
-                                    .selected(true)
+                                    .selected(!self.settings_data_storage)
                                     .corner_radius(7);
                                 if ui.add_sized(vec2(ui.available_width(), 38.0), row).clicked() {
+                                    self.settings_data_storage = false;
                                     self.settings_search.clear();
                                 }
-                            } else {
+                            }
+                            if show_data {
+                                let row = egui::Button::new("Data and Storage")
+                                    .selected(self.settings_data_storage)
+                                    .corner_radius(7);
+                                if ui.add_sized(vec2(ui.available_width(), 38.0), row).clicked() {
+                                    self.open_data_storage();
+                                }
+                            }
+                            if !show_chat && !show_data {
                                 ui.weak("No categories found");
                             }
                         });
@@ -6847,13 +6922,23 @@ impl CacheChat {
                         ui.set_width((size.x - 254.0).max(220.0));
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
-                                ui.heading("Chat Settings");
-                                ui.label(
-                                    egui::RichText::new(
-                                        "Customize how messages appear in chats.",
-                                    )
-                                    .color(theme.colors.muted),
-                                );
+                                if self.settings_data_storage {
+                                    ui.heading("Data and Storage");
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Manage downloaded media stored on this device.",
+                                        )
+                                        .color(theme.colors.muted),
+                                    );
+                                } else {
+                                    ui.heading("Chat Settings");
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Customize how messages appear in chats.",
+                                        )
+                                        .color(theme.colors.muted),
+                                    );
+                                }
                             });
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
@@ -6872,6 +6957,103 @@ impl CacheChat {
                             );
                         });
                         ui.add_space(22.0);
+                        if self.settings_data_storage {
+                            egui::Frame::new()
+                                .fill(theme.colors.input_bg)
+                                .stroke(egui::Stroke::new(1.0, theme.colors.border))
+                                .corner_radius(10)
+                                .inner_margin(egui::Margin::same(18))
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.vertical(|ui| {
+                                            ui.label(
+                                                egui::RichText::new("Media Cache")
+                                                    .size(15.0)
+                                                    .strong(),
+                                            );
+                                            ui.add_space(4.0);
+                                            ui.label(
+                                                egui::RichText::new(
+                                                    "Downloaded photos, videos, files, and avatars.",
+                                                )
+                                                .color(theme.colors.muted),
+                                            );
+                                        });
+                                        ui.with_layout(
+                                            egui::Layout::right_to_left(egui::Align::Center),
+                                            |ui| {
+                                                if ui
+                                                    .add_enabled(
+                                                        !self.cache_only
+                                                            && !self.media_cache_loading
+                                                            && !self.media_cache_clearing,
+                                                        egui::Button::new("Refresh"),
+                                                    )
+                                                    .clicked()
+                                                {
+                                                    self.refresh_media_cache_size();
+                                                }
+                                            },
+                                        );
+                                    });
+                                    ui.add_space(22.0);
+                                    ui.label(
+                                        egui::RichText::new("Current size")
+                                            .color(theme.colors.muted),
+                                    );
+                                    ui.add_space(2.0);
+                                    ui.label(
+                                        egui::RichText::new(self.cache_size_label())
+                                            .size(26.0)
+                                            .strong(),
+                                    );
+                                    if self.cache_only {
+                                        ui.add_space(6.0);
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "Synthetic demo fixture · sample value only",
+                                            )
+                                            .color(theme.colors.accent),
+                                        );
+                                    }
+                                    ui.add_space(18.0);
+                                    ui.horizontal(|ui| {
+                                        let label = if self.media_cache_clearing {
+                                            "Clearing…"
+                                        } else {
+                                            "Clear Cache"
+                                        };
+                                        let button = egui::Button::new(
+                                            egui::RichText::new(label).color(Color32::WHITE),
+                                        )
+                                        .fill(theme.colors.danger)
+                                        .corner_radius(7);
+                                        if ui
+                                            .add_enabled(
+                                                !self.cache_only && !self.media_cache_clearing,
+                                                button,
+                                            )
+                                            .clicked()
+                                        {
+                                            self.confirm_clear_cache = true;
+                                        }
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "Only downloaded media and cache files are removed.",
+                                            )
+                                            .small()
+                                            .color(theme.colors.muted),
+                                        );
+                                    });
+                                    ui.add_space(14.0);
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Message history and account data are kept. Media can be downloaded again when needed.",
+                                        )
+                                        .color(theme.colors.muted),
+                                    );
+                                });
+                        } else {
                         egui::Frame::new()
                             .fill(theme.colors.input_bg)
                             .stroke(egui::Stroke::new(1.0, theme.colors.border))
@@ -7001,11 +7183,81 @@ impl CacheChat {
                                     });
                                 });
                             });
+                        }
                     });
                 });
             });
         if close || modal.should_close() {
             self.settings_open = false;
+            self.confirm_clear_cache = false;
+        }
+        self.cache_confirmation_window(ctx);
+    }
+
+    fn open_data_storage(&mut self) {
+        self.settings_data_storage = true;
+        self.settings_search.clear();
+        if !self.cache_only {
+            self.refresh_media_cache_size();
+        }
+    }
+
+    fn refresh_media_cache_size(&mut self) {
+        if self.cache_only || self.media_cache_loading || self.media_cache_clearing {
+            return;
+        }
+        self.media_cache_loading = true;
+        if self.request.send(Request::CacheSize).is_err() {
+            self.media_cache_loading = false;
+            self.notify("Could not read the local media cache.");
+        }
+    }
+
+    fn cache_confirmation_window(&mut self, ctx: &egui::Context) {
+        if !self.confirm_clear_cache || !self.settings_open {
+            return;
+        }
+        let theme = crate::dev_style::current(ctx);
+        let frame = egui::Frame::popup(&ctx.global_style())
+            .fill(theme.colors.window_bg)
+            .inner_margin(egui::Margin::same(18))
+            .corner_radius(8)
+            .stroke(egui::Stroke::new(1.0, theme.colors.border));
+        let modal = egui::Modal::new(egui::Id::unique("confirm_clear_media_cache"))
+            .frame(frame)
+            .backdrop_color(Color32::from_black_alpha(160))
+            .show(ctx, |ui| {
+                ui.set_width(360.0);
+                ui.heading("Clear downloaded media cache?");
+                ui.add_space(8.0);
+                ui.label(
+                    "This removes locally downloaded photos, videos, files, and avatars. Message history and account data are kept.",
+                );
+                ui.add_space(18.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Cancel").clicked() {
+                        self.confirm_clear_cache = false;
+                    }
+                    let clear = egui::Button::new(
+                        egui::RichText::new("Clear Cache").color(Color32::WHITE),
+                    )
+                    .fill(theme.colors.danger)
+                    .corner_radius(16);
+                    if ui
+                        .add_enabled(!self.media_cache_clearing, clear)
+                        .clicked()
+                    {
+                        self.confirm_clear_cache = false;
+                        self.media_cache_clearing = true;
+                        if self.request.send(Request::ClearCache).is_err() {
+                            self.media_cache_clearing = false;
+                            self.notify("Could not clear the local media cache.");
+                        }
+                    }
+                });
+            });
+        if modal.should_close() {
+            self.confirm_clear_cache = false;
         }
     }
 

@@ -36,7 +36,19 @@ cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture
 
 O cache de conversas guarda o nome e o indicador de contato, mas não usernames, membros de grupos ou comandos de bots. No modo conectado, menções usam os membros já carregados e comandos usam `bot_commands`; no cache, menções e hashtags usam contatos, remetentes e mensagens locais. A fixture `--fixture-autocomplete` fornece candidatos sintéticos só para prévia visual.
 
+Para conferir as abas de mídia compartilhada com dados sintéticos (incluindo uma mensagem de voz padrão) e a imagem de exemplo incluída no repositório, rode:
+
+```sh
+cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-info-media
+```
+
 Quando uma conversa aceita mensagens, o modo de cache mostra o composer como prévia local: o campo e o seletor de anexo funcionam, mas o envio fica desativado. No modo conectado, o clipe oferece seleção de foto/vídeo ou arquivo e mostra o anexo escolhido antes do envio.
+
+Para conferir o visualizador de mídia sem abrir um perfil, use a fixture sintética com imagens incluídas no repositório:
+
+```sh
+cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-media
+```
 
 ## Sessão do Telegram
 

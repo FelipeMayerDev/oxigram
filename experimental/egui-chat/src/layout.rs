@@ -8,6 +8,43 @@ pub const PREFERENCES_KEY: &str = "telegram-layout-preferences";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
+pub enum AutoLockDuration {
+    #[default]
+    Never,
+    OneMinute,
+    FiveMinutes,
+    OneHour,
+}
+
+impl AutoLockDuration {
+    pub const OPTIONS: [Self; 4] = [
+        Self::Never,
+        Self::OneMinute,
+        Self::FiveMinutes,
+        Self::OneHour,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Never => "Never",
+            Self::OneMinute => "1 minute",
+            Self::FiveMinutes => "5 minutes",
+            Self::OneHour => "1 hour",
+        }
+    }
+
+    pub fn duration(self) -> Option<std::time::Duration> {
+        match self {
+            Self::Never => None,
+            Self::OneMinute => Some(std::time::Duration::from_secs(60)),
+            Self::FiveMinutes => Some(std::time::Duration::from_secs(5 * 60)),
+            Self::OneHour => Some(std::time::Duration::from_secs(60 * 60)),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum MessageTextSize {
     Small,
     #[default]
@@ -130,6 +167,7 @@ pub struct Preferences {
         crate::shortcuts::ShortcutAction,
         crate::shortcuts::ShortcutBinding,
     >,
+    pub auto_lock_duration: AutoLockDuration,
 }
 
 impl Default for Preferences {
@@ -146,6 +184,7 @@ impl Default for Preferences {
             message_preview: true,
             include_muted_chats: false,
             shortcut_bindings: BTreeMap::new(),
+            auto_lock_duration: AutoLockDuration::Never,
         }
     }
 }

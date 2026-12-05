@@ -128,6 +128,37 @@ pub struct MessageRow {
     /// cached either (see `waveform`); fresh history brings them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub buttons: Vec<Vec<InlineButton>>,
+    /// Poll details. Not cached: the database is shared with Tauri builds,
+    /// whose positional INSERT breaks on extra columns; fresh history brings it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub poll: Option<PollData>,
+}
+
+/// Read-only poll content supplied by Telegram for the current history page.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PollData {
+    pub question: String,
+    pub options: Vec<PollOption>,
+    pub total_voters: Option<i32>,
+    pub closed: bool,
+}
+
+/// One answer option and any result fields Telegram supplied for it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PollOption {
+    pub text: String,
+    pub result: Option<PollOptionResult>,
+}
+
+/// Per-answer poll results. Missing fields remain absent rather than inferred.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PollOptionResult {
+    pub voters: Option<i32>,
+    pub chosen: bool,
+    pub correct: bool,
 }
 
 /// Displayable details on Telegram's contact, location and dice media.
@@ -613,6 +644,7 @@ pub fn load_messages(
                 sender_rank: String::new(),
                 track: String::new(),
                 buttons: Vec::new(),
+                poll: None,
             })
         },
     )?
@@ -678,6 +710,7 @@ mod tests {
             sender_rank: String::new(),
             track: String::new(),
             buttons: Vec::new(),
+            poll: None,
         }
     }
 

@@ -54,6 +54,12 @@ Para conferir o cartão de documento com um arquivo sintético incluído no proj
 cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-document
 ```
 
+Para conferir um cartão de enquete com opções e resultados sintéticos, em memória e sem abrir um perfil:
+
+```sh
+cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-poll
+```
+
 Para abrir as configurações com esta conversa sintética, sem ler um perfil local ou usar dados do Telegram:
 
 ```sh

@@ -1357,6 +1357,7 @@ pub fn message_row(message: &Message, peer_id: i64) -> MessageRow {
             },
             _ => 0,
         },
+        poll: media::poll_data(message),
     }
 }
 

@@ -1143,6 +1143,12 @@ enum Request {
         key: MediaKey,
         original: bool,
     },
+    /// Resolves the discussion group of a channel post via
+    /// `chats::discussion`: (discussion chat, thread-root message).
+    Discussion {
+        peer: i64,
+        id: i32,
+    },
 }
 
 struct PollComposer {
@@ -1376,6 +1382,10 @@ enum Update {
     Action(Result<(), String>),
     SignedOut(Result<(), String>),
     Locked,
+    Discussion {
+        peer: i64,
+        result: Result<(i64, i32), String>,
+    },
 }
 
 #[derive(Clone)]
@@ -3204,7 +3214,8 @@ fn worker(
                 | Request::Unlock(_)
                 | Request::ManagePasscode(_)
                 | Request::SetProxy(_)
-                | Request::SignOut => continue,
+                | Request::SignOut
+                | Request::Discussion { .. } => continue,
                 Request::Image { key, original } => Update::Image(
                     key,
                     profile
@@ -4181,6 +4192,16 @@ fn online_worker(
                     .await
                     .map_err(live_error);
                     sink.publish(Update::Pinned(peer, rows));
+                });
+            }
+            Request::Discussion { peer, id } => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let result = online::discussion(&telegram, peer, id)
+                        .await
+                        .map_err(live_error);
+                    sink.publish(Update::Discussion { peer, result });
                 });
             }
             Request::SharedMedia {
@@ -8233,6 +8254,43 @@ impl CacheChat {
         ctx.request_repaint_after(REPLY_JUMP_HIGHLIGHT_FOR);
     }
 
+    /// The "↩ N" replies chip was clicked: channel posts resolve their
+    /// discussion group via core, anything else jumps to the replied-to
+    /// message (no-op when it is not loaded).
+    fn open_comments(&mut self, key: MediaKey, ctx: &egui::Context) {
+        if self.connected
+            && self
+                .dialogs
+                .iter()
+                .any(|dialog| dialog.id == key.0 && dialog.kind == "channel")
+        {
+            let _ = self.request.send(Request::Discussion {
+                peer: key.0,
+                id: key.1,
+            });
+            return;
+        }
+        self.jump_to_replied(key, ctx);
+    }
+
+    /// Jumps to the message `key` replies to when it is loaded; no-op otherwise.
+    fn jump_to_replied(&mut self, key: MediaKey, ctx: &egui::Context) {
+        let replied = self
+            .history
+            .iter()
+            .find(|row| (row.peer_id, row.id) == key)
+            .and_then(|row| row.reply_to_id);
+        if let Some(reply_id) = replied
+            && self
+                .history
+                .binary_search_by_key(&reply_id, |item| item.id)
+                .is_ok()
+        {
+            self.scroll_to_message = Some((key.0, reply_id));
+            self.highlight_message((key.0, reply_id), ctx);
+        }
+    }
+
     fn finish_pending_jump(&mut self, ctx: &egui::Context) {
         let Some(key @ (peer, id)) = self.pending_jump else {
             return;
@@ -9466,6 +9524,13 @@ impl CacheChat {
                 }
                 Update::Pinned(peer, result) if self.peer == Some(peer) => match result {
                     Ok(rows) => self.pinned = Pinned::from_rows(rows),
+                    Err(error) => self.error = Some(error),
+                },
+                Update::Discussion { peer, result } if self.peer == Some(peer) => match result {
+                    Ok((chat, message)) => {
+                        self.open(chat);
+                        self.navigate_to_message(chat, message, ctx);
+                    }
                     Err(error) => self.error = Some(error),
                 },
                 Update::Event(events) => {
@@ -17101,6 +17166,7 @@ impl CacheChat {
         }
         self.prepend = 0;
         let mut jump_to_reply = None;
+        let mut open_comments = None;
         let mut first_visible_date = None;
         let previous_style = ui.style().clone();
         let style = ui.style_mut();
@@ -17341,6 +17407,20 @@ impl CacheChat {
                         jump_to_reply = Some((key.0, reply_id));
                     }
                 }
+                if let Some(comments_chip) = output.comments_chip
+                    && appearance::on_hover_text(
+                        ui.interact(
+                            comments_chip,
+                            ui.scope_id().with((key, "comments")),
+                            egui::Sense::click(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand),
+                        "Abrir comentários",
+                    )
+                        .clicked()
+                {
+                    open_comments = Some(key);
+                }
                 if has_spoiler
                     && !self.revealed_spoilers.contains(&key)
                     && output.body_rect.is_some_and(|body| {
@@ -17534,6 +17614,14 @@ impl CacheChat {
                     && self.selection.is_empty()
                     && self.document_download.is_none()
                     && response.clicked()
+                    && output.comments_chip.is_none_or(|chip| {
+                        !ui.input(|input| {
+                            input
+                                .pointer
+                                .interact_pos()
+                                .is_some_and(|pointer| chip.contains(pointer))
+                        })
+                    })
                 {
                     let cancel = Arc::default();
                     if self
@@ -17548,19 +17636,22 @@ impl CacheChat {
                 if self.selection.is_empty()
                     && viewable_media(row)
                     && response.clicked()
-                    && output.media_rect.is_some_and(|media_rect| {
-                        ui.input(|input| {
-                            input
-                                .pointer
-                                .interact_pos()
-                                .is_some_and(|pointer| {
-                                    media_rect.contains(pointer)
-                                        && !output
-                                            .video_controls_rect
-                                            .is_some_and(|controls| controls.contains(pointer))
-                                })
+                        && output.media_rect.is_some_and(|media_rect| {
+                            ui.input(|input| {
+                                input
+                                    .pointer
+                                    .interact_pos()
+                                    .is_some_and(|pointer| {
+                                        media_rect.contains(pointer)
+                                            && !output
+                                                .video_controls_rect
+                                                .is_some_and(|controls| controls.contains(pointer))
+                                            && !output
+                                                .comments_chip
+                                                .is_some_and(|chip| chip.contains(pointer))
+                                    })
+                            })
                         })
-                    })
                 {
                     self.media_viewer = Some(key);
                 }
@@ -17700,6 +17791,9 @@ impl CacheChat {
         self.start_fixture_arrivals(ui.ctx());
         if let Some((peer, id)) = jump_to_reply {
             self.navigate_to_message(peer, id, ui.ctx());
+        }
+        if let Some(key) = open_comments {
+            self.open_comments(key, ui.ctx());
         }
     }
 }

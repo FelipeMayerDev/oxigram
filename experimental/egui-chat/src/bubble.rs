@@ -75,6 +75,9 @@ pub struct PaintOutput {
     pub media_rect: Option<Rect>,
     pub video_controls_rect: Option<Rect>,
     pub reply_rect: Option<Rect>,
+    /// Screen rect of the "↩ N" replies chip, when present (opens the
+    /// discussion group or jumps to the replied-to message).
+    pub comments_chip: Option<Rect>,
     pub reactions: Vec<(Rect, String)>,
     pub buttons: Vec<(Rect, InlineButton)>,
     pub body_rect: Option<Rect>,
@@ -983,11 +986,13 @@ impl Bubble {
 
         // Metadata text: [↩ N  ][editada  ]HH:MM
         let mut meta_parts = Vec::new();
+        // The replies chip is tinted at paint time (normal/hover), so its
+        // galley is laid out with the placeholder color.
         let comments = (row.comments > 0).then(|| {
             ui.painter().layout_no_wrap(
                 format!("↩ {}", rich_text::format_compact_count(row.comments)),
                 appearance::themed_font(ui.ctx(), appearance::STYLE_METADATA),
-                colors.window_active_text_fg,
+                Color32::PLACEHOLDER,
             )
         });
         if row.edited {
@@ -1478,6 +1483,7 @@ impl Bubble {
                 media_rect: None,
                 video_controls_rect: None,
                 reply_rect: None,
+                comments_chip: None,
                 reactions: Vec::new(),
                 buttons: Vec::new(),
                 body_rect: None,
@@ -1556,6 +1562,7 @@ impl Bubble {
         }
 
         let mut reply_rect = None;
+        let mut comments_chip = None;
         let mut body_rect = None;
         let mut media_rect = None;
         let mut reaction_rects = Vec::new();
@@ -1605,8 +1612,14 @@ impl Bubble {
             if let Some(comments) = &self.comments {
                 let w = comments.size().x + 14.0;
                 let chip = Rect::from_min_size(pos2(pill.left() + 4.0, pill.top() + 2.5), vec2(w, pill_h - 5.0));
+                let hovered = ui.rect_contains_pointer(chip);
                 p.rect_filled(chip, 8, colors.msg_date_img_bg);
-                p.galley(pos2(chip.left() + 7.0, chip.top() + 2.5), comments.clone(), colors.window_active_text_fg);
+                p.galley(
+                    pos2(chip.left() + 7.0, chip.top() + 2.5),
+                    comments.clone(),
+                    if hovered { colors.history_link_in_fg } else { colors.window_active_text_fg },
+                );
+                comments_chip = Some(chip);
             }
             if row.outgoing {
                 appearance::draw_checkmarks(
@@ -1973,9 +1986,22 @@ impl Bubble {
                     pos2(time_x - w, time_y - 2.0),
                     pos2(time_x - 3.0, time_y + self.meta.size().y + 2.0),
                 );
-                p.rect_filled(chip, 9, if row.outgoing { colors.reply_out_bg } else { colors.reply_in_bg });
-                p.galley(pos2(chip.left() + 7.0, time_y), comments.clone(), colors.window_active_text_fg);
-                // TODO(#5): no thread/discussion navigation hook yet; the chip is not clickable.
+                let hovered = ui.rect_contains_pointer(chip);
+                let fill = if hovered {
+                    if row.outgoing { colors.msg_out_bg_selected } else { colors.msg_in_bg_selected }
+                } else if row.outgoing {
+                    colors.reply_out_bg
+                } else {
+                    colors.reply_in_bg
+                };
+                let fg = if hovered {
+                    if row.outgoing { colors.history_link_out_fg } else { colors.history_link_in_fg }
+                } else {
+                    colors.window_active_text_fg
+                };
+                p.rect_filled(chip, 9, fill);
+                p.galley(pos2(chip.left() + 7.0, time_y), comments.clone(), fg);
+                comments_chip = Some(chip);
             }
             p.galley(
                 pos2(time_x, time_y),
@@ -2065,6 +2091,7 @@ impl Bubble {
             media_rect,
             video_controls_rect: None,
             reply_rect,
+            comments_chip,
             reactions: reaction_rects,
             buttons: button_rects,
             body_rect,

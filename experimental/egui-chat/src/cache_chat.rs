@@ -1281,6 +1281,12 @@ enum Request {
         peer: i64,
         id: i32,
     },
+    /// Fetches one message by (peer, id) through `chats::messages_by_id`:
+    /// the channel post pinned at the top of its discussion group.
+    DiscussionRoot {
+        peer: i64,
+        id: i32,
+    },
 }
 
 struct PollComposer {
@@ -1519,6 +1525,11 @@ enum Update {
         peer: i64,
         result: Result<(i64, i32), String>,
     },
+    DiscussionRoot {
+        peer: i64,
+        id: i32,
+        result: Result<MessageRow, String>,
+    },
 }
 
 #[derive(Clone)]
@@ -1703,6 +1714,21 @@ struct Pinned {
     /// Pinned rows in the shared-media API's newest-first order.
     rows: Vec<(i32, String)>,
     index: usize,
+}
+
+/// The channel post a chat opened as a discussion belongs to: the header
+/// pinned at the top of its history, with the fetched post for the card.
+#[derive(Clone)]
+struct DiscussionHeader {
+    /// The channel the post lives in.
+    peer: i64,
+    /// The post's id in that channel.
+    id: i32,
+    /// The discussion chat the header pins over, once resolved (`None`
+    /// while the replies-chip flow is still waiting for the answer).
+    chat: Option<i64>,
+    /// The post itself, when `messages_by_id` has answered.
+    post: Option<MessageRow>,
 }
 
 /// The messages awaiting the delete confirmation, and whether they are
@@ -3047,6 +3073,75 @@ fn service_messages_fixture_data(channel: bool) -> (DialogRow, Vec<MessageRow>) 
     (dialog, history)
 }
 
+/// A channel post and its discussion group with a few comments, for the
+/// original-post header pinned over the discussion history.
+fn discussion_header_fixture_data() -> (DialogRow, DialogRow, Vec<MessageRow>, MessageRow) {
+    const CHANNEL: i64 = -91;
+    const GROUP: i64 = -92;
+    const FIXTURE_NOW: i64 = 1_796_400_000;
+
+    let mut post = fixture_message(CHANNEL, 7, "", FIXTURE_NOW - 5_400);
+    post.sender_id = Some(CHANNEL);
+    post.sender_name = "Canal Aurora".into();
+    post.outgoing = false;
+    post.reply_to_id = None;
+    post.comments = 3;
+    post.text =
+        "Oxigram 2.4 no ar: visualizador de mídia em tela cheia, seleção de mensagens \
+         e o cabeçalho de discussões que você está vendo agora. Atualizem e contem \
+         o que acharam!"
+            .into();
+
+    let comments = [
+        (101, -8_601, "Lia Monteiro", "O visualizador ficou excelente, parabéns!", false),
+        (102, 8_602, "Você", "A seleção em bloco com shift é minha favorita.", true),
+        (103, -8_603, "Rafa Nunes", "Alguém mais sentiu falta do modo noturno automático?", false),
+    ]
+    .into_iter()
+    .map(|(id, sender, name, text, outgoing)| {
+        let mut row = fixture_message(GROUP, id, text, FIXTURE_NOW - 3_600 + i64::from(id) * 60);
+        row.sender_id = Some(sender);
+        row.sender_name = name.into();
+        row.outgoing = outgoing;
+        row.reply_to_id = None;
+        row
+    })
+    .collect::<Vec<_>>();
+
+    let channel = DialogRow {
+        id: CHANNEL,
+        kind: "channel".into(),
+        title: "Canal Aurora".into(),
+        last_text: post.text.clone(),
+        last_date: post.date,
+        last_outgoing: false,
+        last_id: post.id,
+        unread: 0,
+        read_inbox: Some(post.id),
+        details: Default::default(),
+        pinned: false,
+        archived: false,
+        photo_id: None,
+        read_outbox: post.id,
+        unread_reactions: 0,
+        muted: false,
+        contact: false,
+        bot: false,
+        presence: None,
+        can_post: false,
+    };
+    let mut discussion = channel.clone();
+    discussion.id = GROUP;
+    discussion.kind = "supergroup".into();
+    discussion.title = "Canal Aurora · comentários".into();
+    discussion.last_text = comments.last().map_or_else(String::new, |row| row.text.clone());
+    discussion.last_date = FIXTURE_NOW;
+    discussion.last_outgoing = comments.last().is_some_and(|row| row.outgoing);
+    discussion.last_id = comments.last().map_or(0, |row| row.id);
+    discussion.can_post = true;
+    (channel, discussion, comments, post)
+}
+
 fn sticker_history_fixture_data() -> (DialogRow, Vec<MessageRow>) {
     const PEER: i64 = -83;
     const FIXTURE_NOW: i64 = 1_796_400_000;
@@ -3376,7 +3471,8 @@ fn worker(
                 | Request::ManagePasscode(_)
                 | Request::SetProxy(_)
                 | Request::SignOut
-                | Request::Discussion { .. } => continue,
+                | Request::Discussion { .. }
+                | Request::DiscussionRoot { .. } => continue,
                 Request::Image { key, original } => Update::Image(
                     key,
                     profile
@@ -4404,6 +4500,23 @@ fn online_worker(
                         .await
                         .map_err(live_error);
                     sink.publish(Update::Discussion { peer, result });
+                });
+            }
+            Request::DiscussionRoot { peer, id } => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let result = online::messages_by_id(&telegram, peer, &[id])
+                        .await
+                        .map_err(live_error)
+                        .and_then(|rows| {
+                            rows.into_iter()
+                                .find_map(|(found, row)| (found == id).then_some(row).flatten())
+                                .ok_or_else(|| {
+                                    "A postagem original não está mais disponível.".into()
+                                })
+                        });
+                    sink.publish(Update::DiscussionRoot { peer, id, result });
                 });
             }
             Request::SharedMedia {
@@ -6352,6 +6465,9 @@ pub struct CacheChat {
     pending_jump: Option<MediaKey>,
     scroll_to_message: Option<MediaKey>,
     pinned: Pinned,
+    /// Set while the chat shows a channel post's discussion: the original
+    /// post pinned at the top of the history, tdesktop-style.
+    discussion_header: Option<DiscussionHeader>,
     revealed_spoilers: HashSet<MediaKey>,
     at_bottom: bool,
     force_latest: bool,
@@ -6772,6 +6888,7 @@ impl CacheChat {
         login_qr_fixture: bool,
         service_messages_fixture: bool,
         service_channel_fixture: bool,
+        discussion_header_fixture: bool,
         tray_menu_fixture: bool,
         responsive_columns_fixture: bool,
         send_as_fixture: bool,
@@ -6875,6 +6992,7 @@ impl CacheChat {
             || login_fixture
             || attachment_queue_fixture
             || service_messages_fixture
+            || discussion_header_fixture
             || tray_menu_fixture
             || history_scrollbar_fixture
             || send_as_fixture
@@ -6919,6 +7037,7 @@ impl CacheChat {
             || login_fixture
             || attachment_queue_fixture
             || service_messages_fixture
+            || discussion_header_fixture
             || history_scrollbar_fixture
             || autostart_settings_fixture
             || tray_menu_fixture
@@ -7076,6 +7195,7 @@ impl CacheChat {
             pending_jump: None,
             scroll_to_message: None,
             pinned: Pinned::default(),
+            discussion_header: None,
             revealed_spoilers: HashSet::new(),
             at_bottom: true,
             force_latest: !(new_messages_fixture || history_date_pill_fixture),
@@ -7444,6 +7564,24 @@ impl CacheChat {
             app.history = history;
             app.history_established = true;
             app.history_latest_id = app.history.last().map(|row| row.id);
+            app.filter();
+            app.more = false;
+        } else if discussion_header_fixture {
+            let (channel, discussion, history, post) = discussion_header_fixture_data();
+            let (group_id, channel_id, post_id) = (discussion.id, channel.id, post.id);
+            app.peer = Some(group_id);
+            app.dialogs = vec![discussion, channel];
+            app.history = history;
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            // As if the user had just clicked the post's replies chip: the
+            // original post pins over the discussion history.
+            app.discussion_header = Some(DiscussionHeader {
+                peer: channel_id,
+                id: post_id,
+                chat: Some(group_id),
+                post: Some(post),
+            });
             app.filter();
             app.more = false;
         } else if unread_divider_fixture {
@@ -8447,6 +8585,9 @@ impl CacheChat {
         self.pending_jump = None;
         self.scroll_to_message = None;
         self.pinned = Pinned::default();
+        // A chat opened from the list is not a discussion view; the header is
+        // only set through the replies-chip flow.
+        self.discussion_header = None;
         self.media_viewer = None;
         self.composing = None;
         self.member_search.clear();
@@ -8565,6 +8706,14 @@ impl CacheChat {
                 .iter()
                 .any(|dialog| dialog.id == key.0 && dialog.kind == "channel")
         {
+            // Remember the post so the discussion opens with its original
+            // post pinned at the top; dropped if the resolution fails.
+            self.discussion_header = Some(DiscussionHeader {
+                peer: key.0,
+                id: key.1,
+                chat: None,
+                post: None,
+            });
             let _ = self.request.send(Request::Discussion {
                 peer: key.0,
                 id: key.1,
@@ -9833,11 +9982,40 @@ impl CacheChat {
                 }
                 Update::Discussion { peer, result } if self.peer == Some(peer) => match result {
                     Ok((chat, message)) => {
+                        // The post remembered on the chip click now pins over
+                        // the discussion; open() resets it, so carry it over.
+                        let mut header = self.discussion_header.take();
                         self.open(chat);
+                        if let Some(header) = header.as_mut() {
+                            header.chat = Some(chat);
+                            let _ = self.request.send(Request::DiscussionRoot {
+                                peer: header.peer,
+                                id: header.id,
+                            });
+                        }
+                        self.discussion_header = header;
                         self.navigate_to_message(chat, message, ctx);
                     }
-                    Err(error) => self.error = Some(error),
+                    Err(error) => {
+                        self.discussion_header = None;
+                        self.error = Some(error);
+                    }
                 },
+                Update::DiscussionRoot {
+                    peer,
+                    id,
+                    result,
+                } => {
+                    if let Some(header) = self.discussion_header.as_mut()
+                        && header.peer == peer
+                        && header.id == id
+                    {
+                        match result {
+                            Ok(row) => header.post = Some(row),
+                            Err(error) => self.error = Some(error),
+                        }
+                    }
+                }
                 Update::Event(events) => {
                     for event in events {
                         self.event(event);
@@ -17106,6 +17284,148 @@ impl CacheChat {
         }
     }
 
+    /// The original channel post pinned at the top of a discussion opened
+    /// from its replies chip, tdesktop-style: avatar, name+time, post preview
+    /// and a "Ver no chat" jump back to the channel post.
+    fn discussion_header_bar(&mut self, ui: &mut Ui) {
+        let Some(header) = self
+            .discussion_header
+            .as_ref()
+            .filter(|header| header.chat == self.peer)
+        else {
+            return;
+        };
+        let theme = crate::theme::current(ui.ctx());
+        let colors = theme.colors;
+        let metrics = theme.metrics;
+        // Plain data first, so the card can borrow `self` mutably afterwards.
+        let channel = self.dialogs.iter().find(|row| row.id == header.peer);
+        let title = channel
+            .map(dialog_title)
+            .unwrap_or_default()
+            .to_owned();
+        let photo_id = channel
+            .and_then(|row| row.photo_id.as_deref())
+            .filter(|_| channel.is_some_and(|row| row.kind != "saved"))
+            .and_then(|id| id.parse::<i64>().ok());
+        let (peer, id, post) = (header.peer, header.id, header.post.clone());
+        let (preview, time) = match &post {
+            Some(row) => {
+                let text = pinned_preview(row);
+                (
+                    if text.is_empty() {
+                        "Mensagem".to_owned()
+                    } else {
+                        text
+                    },
+                    Some(crate::bubble::local_time(row.date)),
+                )
+            }
+            None => ("Carregando postagem original…".to_owned(), None),
+        };
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 54.0), egui::Sense::click());
+        ui.painter().rect_filled(
+            rect,
+            0,
+            if response.hovered() {
+                colors.dialogs_bg_over
+            } else {
+                colors.window_bg
+            },
+        );
+        // The forward-style accent strip marks the card as coming from the
+        // linked channel, like tdesktop's forwarded-post header.
+        ui.painter().rect_filled(
+            Rect::from_min_size(rect.left_top() + vec2(0.0, 8.0), vec2(2.0, rect.height() - 16.0)),
+            1,
+            colors.msg_in_reply_bar_color,
+        );
+        let avatar_diameter = metrics.chat_avatar.min(40.0);
+        let avatar_center = pos2(
+            rect.left() + 14.0 + avatar_diameter * 0.5,
+            rect.center().y,
+        );
+        let texture = photo_id.and_then(|photo| self.request_avatar_photo(peer, photo));
+        if let Some(texture) = texture {
+            let area =
+                Rect::from_center_size(avatar_center, vec2(avatar_diameter, avatar_diameter));
+            egui::Image::new((texture.id(), area.size()))
+                .corner_radius((avatar_diameter * 0.5).round() as u8)
+                .paint_at(ui, area);
+        } else {
+            appearance::draw_initials_avatar(
+                ui.painter(),
+                avatar_center,
+                avatar_diameter * 0.5,
+                peer,
+                &title,
+            );
+        }
+        let text_left = avatar_center.x + avatar_diameter * 0.5 + 10.0;
+        let text_width = rect.right() - text_left - 110.0;
+        let name_color = appearance::peer_name_color(&colors, peer);
+        let time = time.unwrap_or_default();
+        list_line_parts(
+            ui,
+            pos2(text_left, rect.top() + 8.0),
+            text_width,
+            &[
+                (title.as_str(), appearance::themed_font(ui.ctx(), appearance::STYLE_SMALL), name_color),
+                (
+                    &format!(" · {time}"),
+                    appearance::themed_font(ui.ctx(), appearance::STYLE_METADATA),
+                    colors.dialogs_text_fg,
+                ),
+            ],
+        );
+        list_line(
+            ui,
+            pos2(text_left, rect.top() + 29.0),
+            text_width,
+            &preview,
+            appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_PREVIEW),
+            colors.window_fg,
+        );
+        // "View in chat": the accent link that closes back to the channel
+        // post, at the right edge of the card.
+        let link = "Ver no chat";
+        let link_font = appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION_STRONG);
+        let link_color = colors.window_active_text_fg;
+        let link_galley = ui
+            .painter()
+            .layout_no_wrap(link.to_owned(), link_font, link_color);
+        let link_rect = Rect::from_center_size(
+            pos2(rect.right() - 14.0 - link_galley.size().x * 0.5, rect.center().y),
+            link_galley.size() + vec2(12.0, 8.0),
+        );
+        ui.painter().galley(
+            link_rect.left_top() + vec2(6.0, 4.0),
+            link_galley,
+            link_color,
+        );
+        if response.hovered() {
+            ui.painter().hline(
+                link_rect.left() + 6.0..=link_rect.right() - 6.0,
+                link_rect.bottom() - 1.0,
+                egui::Stroke::new(1.0, link_color),
+            );
+        }
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom() - 0.5,
+            egui::Stroke::new(1.0, colors.border),
+        );
+        if response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Abrir a postagem original no canal")
+            .clicked()
+        {
+            self.open(peer);
+            self.navigate_to_message(peer, id, ui.ctx());
+        }
+    }
+
     /// The bar above the composer for a chat with pending scheduled messages,
     /// as in tdesktop; clicking it opens the scheduled-messages list.
     fn scheduled_bar(&mut self, ui: &mut Ui) {
@@ -18185,6 +18505,7 @@ impl CacheChat {
         }
         self.pinned_bar(ui);
         self.scheduled_bar(ui);
+        self.discussion_header_bar(ui);
         if let Some(error) = &self.error {
             ui.colored_label(Color32::LIGHT_RED, error);
         }
@@ -20725,5 +21046,25 @@ mod tests {
         // The clicked message is selected even when it is not loaded.
         extend_selection_range(&mut selection, &history, 15, 40);
         assert!(selection.contains(&40));
+    }
+
+    #[test]
+    fn discussion_header_fixture_belongs_to_its_channel_and_group() {
+        let (channel, discussion, comments, post) = discussion_header_fixture_data();
+        // The post lives in the channel; the comments in its discussion group.
+        assert_eq!(post.peer_id, channel.id);
+        assert!(comments.iter().all(|row| row.peer_id == discussion.id));
+        assert_ne!(channel.id, discussion.id);
+        assert_ne!(channel.kind, discussion.kind);
+        // The header slot built from it pins the post over the group, as if
+        // the replies chip had resolved the discussion.
+        let header = DiscussionHeader {
+            peer: channel.id,
+            id: post.id,
+            chat: Some(discussion.id),
+            post: Some(post),
+        };
+        assert_eq!(header.chat, Some(discussion.id));
+        assert!(pinned_preview(header.post.as_ref().unwrap()).ends_with("que acharam!"));
     }
 }

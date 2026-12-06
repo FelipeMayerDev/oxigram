@@ -2214,6 +2214,75 @@ fn history_date_pill_fixture_data() -> (DialogRow, Vec<MessageRow>) {
     (dialog, history)
 }
 
+fn locale_formatting_fixture_data() -> (DialogRow, Vec<MessageRow>) {
+    const PEER: i64 = -96;
+    let today = chrono::Local::now().date_naive();
+    let timestamp = |date: chrono::NaiveDate, hour, minute| {
+        date.and_hms_opt(hour, minute, 0)
+            .and_then(|date| date.and_local_timezone(chrono::Local).earliest())
+            .map(|date| date.timestamp())
+            .unwrap_or_else(|| chrono::Local::now().timestamp())
+    };
+    let yesterday = today.pred_opt().unwrap_or(today);
+    let two_days_ago = yesterday.pred_opt().unwrap_or(yesterday);
+    let mut history = vec![
+        fixture_message(
+            PEER,
+            1,
+            "As datas acompanham o locale configurado.",
+            timestamp(two_days_ago, 11, 20),
+        ),
+        fixture_message(
+            PEER,
+            2,
+            "Este exemplo mostra ontem com um horário local.",
+            timestamp(yesterday, 16, 42),
+        ),
+        fixture_message(
+            PEER,
+            3,
+            "Hoje, a formatação compacta usa 1,5K reações.",
+            timestamp(today, 9, 5),
+        ),
+        fixture_message(
+            PEER,
+            4,
+            "Os horários e contagens vêm de dados sintéticos.",
+            timestamp(today, 9, 18),
+        ),
+    ];
+    history[2].reactions.push(chats::Reaction {
+        emoji: "👍".into(),
+        count: 1_500,
+        mine: true,
+    });
+    history[3].comments = 23_400;
+    let last = history.last().expect("locale fixture has messages");
+    let dialog = DialogRow {
+        id: PEER,
+        kind: "group".into(),
+        title: "Projeto Aurora · locale".into(),
+        last_text: last.text.clone(),
+        last_date: last.date,
+        last_outgoing: last.outgoing,
+        last_id: last.id,
+        unread: 0,
+        read_inbox: Some(0),
+        details: Default::default(),
+        pinned: false,
+        archived: false,
+        photo_id: None,
+        read_outbox: last.id,
+        unread_reactions: 0,
+        muted: false,
+        contact: false,
+        bot: false,
+        presence: None,
+        can_post: true,
+    };
+    (dialog, history)
+}
+
 fn unread_divider_fixture_data() -> (DialogRow, Vec<MessageRow>) {
     const PEER: i64 = -84;
     const FIXTURE_NOW: i64 = 1_796_400_000;
@@ -4568,18 +4637,7 @@ fn dialog_preview(row: &DialogRow) -> String {
 }
 
 fn dialog_date(unix: i64) -> String {
-    let Some(date) = chrono::DateTime::from_timestamp(unix, 0) else {
-        return String::new();
-    };
-    if unix <= 0 {
-        return String::new();
-    }
-    let date = date.with_timezone(&chrono::Local);
-    if date.date_naive() == chrono::Local::now().date_naive() {
-        date.format("%H:%M").to_string()
-    } else {
-        date.format("%d/%m").to_string()
-    }
+    crate::rich_text::format_dialog_date(unix)
 }
 
 fn mute_until_after(seconds: u64) -> i32 {
@@ -4591,13 +4649,7 @@ fn mute_until_after(seconds: u64) -> i32 {
 }
 
 fn local_time(unix: i64) -> String {
-    chrono::DateTime::from_timestamp(unix, 0)
-        .map(|date| {
-            date.with_timezone(&chrono::Local)
-                .format("%H:%M")
-                .to_string()
-        })
-        .unwrap_or_default()
+    crate::rich_text::format_time(unix)
 }
 
 #[derive(Default)]
@@ -5581,6 +5633,7 @@ impl CacheChat {
         autostart_settings_fixture: bool,
         new_messages_fixture: bool,
         history_date_pill_fixture: bool,
+        locale_formatting_fixture: bool,
         contacts_fixture: bool,
         global_search_fixture: bool,
         autocomplete_fixture: bool,
@@ -5676,6 +5729,7 @@ impl CacheChat {
             || autostart_settings_fixture
             || new_messages_fixture
             || history_date_pill_fixture
+            || locale_formatting_fixture
             || contacts_fixture
             || global_search_fixture
             || autocomplete_fixture
@@ -5741,6 +5795,7 @@ impl CacheChat {
             || typing_preview_fixture
             || reply_preview_fixture
             || connection_status_fixture
+            || locale_formatting_fixture
             || shortcut_editor_fixture
             || passcode_autolock_fixture
             || passcode_settings_fixture
@@ -6650,6 +6705,17 @@ impl CacheChat {
             app.history_established = true;
             app.history_latest_id = app.history.last().map(|row| row.id);
             app.at_bottom = false;
+            app.filter();
+            app.more = false;
+        }
+        if locale_formatting_fixture {
+            let (dialog, history) = locale_formatting_fixture_data();
+            app.peer = Some(dialog.id);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.pinned = Pinned::default();
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
             app.filter();
             app.more = false;
         }

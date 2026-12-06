@@ -2,6 +2,7 @@
 //! the cache.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
 
 use grammers_client::message::Message;
 use grammers_client::peer::{Dialog, Peer};
@@ -278,6 +279,7 @@ pub async fn send_message(
     peer_id: i64,
     text: &str,
     reply_to: Option<i32>,
+    schedule_date: Option<i32>,
     send_as_id: Option<i64>,
 ) -> Result<MessageRow, UiError> {
     let text = text.trim();
@@ -287,6 +289,16 @@ pub async fn send_message(
     if text.encode_utf16().count() > MAX_MESSAGE_LEN {
         return Err(UiError::new("MESSAGE_TOO_LONG", "message is too long"));
     }
+    if schedule_date.is_some_and(|date| i64::from(date) <= unix_timestamp()) {
+        return Err(UiError::new(
+            "SCHEDULE_DATE_INVALID",
+            "scheduled message time must be in the future",
+        ));
+    }
+
+    let schedule_time = schedule_date.map(|date| {
+        UNIX_EPOCH + Duration::from_secs(u64::try_from(date).expect("future timestamp is positive"))
+    });
 
     let handles = tg.handles().await?;
     let peer = resolve_peer(&handles, peer_id).await?;
@@ -296,9 +308,19 @@ pub async fn send_message(
         let message = grammers_client::message::InputMessage::new()
             .text(plain)
             .fmt_entities(entities)
-            .reply_to(reply_to);
+            .reply_to(reply_to)
+            .schedule_date(schedule_time);
         let sent = handles.client.send_message(peer, message).await?;
-        return save_sent_message(&handles, peer_id, reply_to, sent);
+        let mut row = message_row(&sent, peer_id);
+        if row.reply_to_id.is_none() {
+            row.reply_to_id = reply_to;
+        }
+        if schedule_date.is_none() {
+            with_db(&handles.db, |conn| {
+                cache::save_messages(conn, std::slice::from_ref(&row))
+            })?;
+        }
+        return Ok(row);
     };
 
     let send_as = resolve_send_as(&handles, &peer, send_as_id).await?;
@@ -316,11 +338,11 @@ pub async fn send_message(
             allow_paid_floodskip: false,
             peer: (&peer).into(),
             reply_to: reply_to.map(input_reply_to),
-            message: plain,
+            message: plain.clone(),
             random_id,
             reply_markup: None,
             entities: (!entities.is_empty()).then_some(entities),
-            schedule_date: None,
+            schedule_date,
             schedule_repeat_period: None,
             send_as: Some(send_as),
             quick_reply_shortcut: None,
@@ -332,6 +354,16 @@ pub async fn send_message(
         .await?;
     let message_id = sent_message_id(updates, random_id)
         .ok_or_else(|| UiError::new("SEND_FAILED", "Telegram did not return the sent message"))?;
+    if let Some(date) = schedule_date {
+        return Ok(scheduled_message_row(
+            message_id,
+            peer_id,
+            &plain,
+            i64::from(date),
+            reply_to,
+            send_as_id,
+        ));
+    }
     let sent = handles
         .client
         .get_messages_by_id(peer, &[message_id])
@@ -341,6 +373,47 @@ pub async fn send_message(
         .flatten()
         .ok_or_else(|| UiError::new("SEND_FAILED", "Telegram did not return the sent message"))?;
     save_sent_message(&handles, peer_id, reply_to, sent)
+}
+
+fn scheduled_message_row(
+    id: i32,
+    peer_id: i64,
+    text: &str,
+    date: i64,
+    reply_to: Option<i32>,
+    sender_id: i64,
+) -> MessageRow {
+    MessageRow {
+        id,
+        peer_id,
+        sender_id: Some(sender_id),
+        sender_name: String::new(),
+        sender_photo: None,
+        unread_mention: false,
+        sender_rank: String::new(),
+        date,
+        text: text.to_owned(),
+        kind: "text".into(),
+        special_media: None,
+        outgoing: true,
+        edited: false,
+        image_w: 0,
+        image_h: 0,
+        file_name: String::new(),
+        file_size: 0,
+        playable: false,
+        duration: 0,
+        waveform: Vec::new(),
+        track: String::new(),
+        grouped_id: None,
+        reactions: Vec::new(),
+        reply_to_id: reply_to,
+        comments: 0,
+        entities: Vec::new(),
+        web: None,
+        buttons: Vec::new(),
+        poll: None,
+    }
 }
 
 fn save_sent_message(

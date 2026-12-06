@@ -312,6 +312,18 @@ cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture
 
 No modo conectado, a lista vem de `channels.getSendAs` para a conversa atual. Opções que exigem Premium ficam ocultas para contas sem Premium; a seleção é validada novamente no núcleo antes de ser enviada em `messages.sendMessage.send_as`. Enquanto a lista carrega ou não pode ser confirmada, o envio de texto fica desativado. A seleção atual se aplica a mensagens de texto; anexos, stickers, GIFs e mensagens de voz ficam indisponíveis enquanto ela está selecionada.
 
+Para conferir o agendamento de mensagens sem abrir um perfil ou conectar ao Telegram, use a fixture cache-only com diretórios novos. Ela abre a caixa com uma resposta e um remetente sintéticos; os botões de envio e agendamento ficam desativados:
+
+```sh
+fixture_schedule_root=$(mktemp -d)
+mkdir -p "$fixture_schedule_root/home" "$fixture_schedule_root/data" "$fixture_schedule_root/config"
+OXIGRAM_HOME="$fixture_schedule_root/home" XDG_DATA_HOME="$fixture_schedule_root/data" XDG_CONFIG_HOME="$fixture_schedule_root/config" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-scheduled-message
+```
+
+No modo conectado, escolha uma data no formato `AAAA-MM-DD` e um horário `HH:MM` no fuso local. O horário precisa estar no futuro; a caixa também oferece **Enviar agora** e **Voltar** para manter o caminho de envio imediato. Respostas e **Enviar como** seguem junto da mensagem agendada quando disponíveis.
+
+![Caixa sintética de agendamento de mensagem](screenshots/composer-scheduled-message.png)
+
 Para conferir a fila de anexos com dois arquivos e uma legenda compartilhada sem abrir um perfil ou enviar mensagens, use a fixture cache-only. Os arquivos e o texto são sintéticos; o botão de envio fica desativado:
 
 ```sh

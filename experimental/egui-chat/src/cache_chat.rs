@@ -1068,6 +1068,8 @@ enum Request {
     },
     #[cfg(target_os = "linux")]
     Clip(MediaKey),
+    /// `Ok(Some(path))` saved, `Ok(None)` cancelled, `Err` failed.
+    DownloadDocument(MediaKey, DocumentCancel),
     Archive {
         peer: i64,
         archived: bool,
@@ -1301,6 +1303,7 @@ enum Update {
     #[cfg(target_os = "linux")]
     Clip(MediaKey, Result<crate::chat_playback::Clip, String>),
     DownloadProgress(MediaKey, Option<u64>),
+    DocumentSaved(MediaKey, Result<Option<PathBuf>, String>),
     Event(Vec<UiEvent>),
     Sent {
         peer: i64,
@@ -1423,6 +1426,24 @@ enum PasscodeForm {
 enum PhotoOutput {
     Clipboard,
     File(String),
+}
+
+/// Cooperative cancel for a running [`Request::DownloadDocument`].
+type DocumentCancel = Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>;
+
+fn cancel_document(cancel: &DocumentCancel) {
+    *cancel.0.lock().unwrap() = true;
+    cancel.1.notify_all();
+}
+
+async fn wait_cancel(cancel: DocumentCancel) -> bool {
+    tokio::task::spawn_blocking(move || {
+        let (lock, signal) = &*cancel;
+        let cancelled = lock.lock().unwrap();
+        signal.wait_while(cancelled, |cancelled| !*cancelled).is_ok()
+    })
+    .await
+    .unwrap_or(false)
 }
 
 enum PhotoExport {
@@ -3107,6 +3128,7 @@ fn worker(
                 | Request::PressButton { .. }
                 | Request::PhotoReactions(_)
                 | Request::ExportPhoto(..)
+                | Request::DownloadDocument(..)
                 | Request::MessageLink(_)
                 | Request::Report { .. }
                 | Request::Archive { .. }
@@ -3927,6 +3949,45 @@ fn online_worker(
                     sink.publish(Update::PhotoReactions(peer, result.map_err(live_error)));
                 });
             }
+            Request::DownloadDocument(key, cancel) => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                let canceller = runtime.handle().clone();
+                runtime.spawn(async move {
+                    let Some(dir) = dirs::download_dir().map(|dir| dir.join("Oxigram")) else {
+                        sink.publish(Update::DocumentSaved(
+                            key,
+                            Err("Não foi possível localizar a pasta de Downloads.".into()),
+                        ));
+                        return;
+                    };
+                    // Dropping `save_file` on cancel removes its partial file.
+                    let progress_sink = sink.clone();
+                    let saving = canceller.spawn(async move {
+                        oxigram_core::chats::save_file(
+                            &telegram,
+                            key.0,
+                            key.1,
+                            dir,
+                            None,
+                            move |received| {
+                                progress_sink.publish(Update::DownloadProgress(key, Some(received)))
+                            },
+                        )
+                        .await
+                        .map(|path| Some(PathBuf::from(path)))
+                        .map_err(live_error)
+                    });
+                    let saver = saving.abort_handle();
+                    canceller.spawn(async move {
+                        if wait_cancel(cancel).await {
+                            saver.abort();
+                        }
+                    });
+                    let saved = saving.await.unwrap_or_else(|_| Ok(None));
+                    sink.publish(Update::DocumentSaved(key, saved));
+                });
+            }
             Request::ExportPhoto(key, output) => {
                 let sink = sink.clone();
                 let telegram = telegram.clone();
@@ -4448,13 +4509,13 @@ fn draw_video_controls(
     fallback_duration: i32,
     mut playback: Option<&mut crate::chat_playback::Playback>,
     selected_speed: &mut f64,
-) -> bool {
+    muted: &mut bool,
+    volume: &mut f32,
+) -> Option<VideoAction> {
     let controls = video_controls_rect(media);
-    ui.painter().rect_filled(
-        controls,
-        7,
-        Color32::from_rgba_unmultiplied(0, 0, 0, 205),
-    );
+    let colors = crate::theme::current(ui.ctx()).colors;
+    ui.painter()
+        .rect_filled(controls, 7, Color32::BLACK.gamma_multiply(0.8));
 
     let duration = playback
         .as_deref()
@@ -4469,7 +4530,7 @@ fn draw_video_controls(
     let paused = playback
         .as_deref()
         .is_none_or(crate::chat_playback::Playback::is_paused);
-    let mut start_playback = false;
+    let mut action = None;
 
     ui.scope_builder(
         egui::UiBuilder::new()
@@ -4477,37 +4538,38 @@ fn draw_video_controls(
             .layout(egui::Layout::left_to_right(egui::Align::Center)),
         |ui| {
             ui.set_clip_rect(controls);
-            ui.spacing_mut().item_spacing = vec2(3.0, 0.0);
-
-            if ui
-                .add_sized(
-                    vec2(24.0, 24.0),
-                    egui::Button::new(if paused { "▶" } else { "Ⅱ" }),
-                )
-                .on_hover_text(if paused { "Reproduzir" } else { "Pausar" })
-                .clicked()
-            {
+            ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
+            let (fg, hover) = (colors.window_fg, colors.dialogs_bg_over);
+            let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
+            if overlay_button(
+                ui,
+                rect,
+                ui.scope_id().with("play"),
+                if paused { Icon::Play } else { Icon::Pause },
+                fg,
+                hover,
+                if paused { "Reproduzir" } else { "Pausar" },
+            ) {
                 if let Some(player) = playback.as_deref_mut() {
                     player.toggle();
                 } else {
-                    start_playback = true;
+                    action = Some(VideoAction::Start);
                 }
             }
 
-            let fixed_width = 72.0 + 47.0 + 24.0 + 9.0;
-            let slider_width = (ui.available_width() - fixed_width).max(12.0);
-            let slider = ui.add_enabled_ui(playback.is_some() && duration > 0.0, |ui| {
-                ui.add_sized(
-                    vec2(slider_width, 18.0),
-                    egui::Slider::new(&mut position, 0.0..=duration.max(0.1)).show_value(false),
-                )
+            let fixed = 72.0 + 56.0 + 22.0 + 43.0 + 22.0 + 25.0;
+            let seek_width = (ui.available_width() - fixed).max(12.0);
+            ui.add_enabled_ui(playback.is_some() && duration > 0.0, |ui| {
+                let fraction = (position / duration.max(0.1)) as f32;
+                if let Some(fraction) =
+                    draw_media_slider(ui, ui.scope_id().with("seek"), vec2(seek_width, 18.0), fraction)
+                {
+                    position = f64::from(fraction) * duration.max(0.1);
+                    if let Some(player) = playback.as_deref_mut() {
+                        player.seek(position);
+                    }
+                }
             });
-            let slider = slider.inner;
-            if slider.changed()
-                && let Some(player) = playback.as_deref_mut()
-            {
-                player.seek(position);
-            }
 
             ui.add_sized(
                 vec2(72.0, 18.0),
@@ -4517,6 +4579,33 @@ fn draw_video_controls(
                     playback_time(duration)
                 )),
             );
+
+            let level = if *muted { 0.0 } else { *volume };
+            if let Some(level) =
+                draw_media_slider(ui, ui.scope_id().with("volume"), vec2(56.0, 18.0), level)
+            {
+                *volume = level;
+                *muted = false;
+                if let Some(player) = playback.as_deref_mut() {
+                    player.set_volume(level);
+                    player.set_muted(false);
+                }
+            }
+            let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
+            if overlay_button(
+                ui,
+                rect,
+                ui.scope_id().with("mute"),
+                if *muted { Icon::Mute } else { Icon::Unmute },
+                fg,
+                hover,
+                if *muted { "Ativar som" } else { "Silenciar" },
+            ) {
+                *muted = !*muted;
+                if let Some(player) = playback.as_deref_mut() {
+                    player.set_muted(*muted);
+                }
+            }
 
             egui::ComboBox::from_id_salt(("video-speed", key))
                 .width(43.0)
@@ -4537,9 +4626,84 @@ fn draw_video_controls(
                         }
                     }
                 });
+
+            let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
+            if overlay_button(
+                ui,
+                rect,
+                ui.scope_id().with("fullscreen"),
+                Icon::Fullscreen,
+                fg,
+                hover,
+                "Tela cheia",
+            ) {
+                action = Some(VideoAction::Fullscreen);
+            }
         },
     );
-    start_playback
+    action
+}
+
+#[cfg(target_os = "linux")]
+enum VideoAction {
+    Start,
+    Fullscreen,
+}
+
+/// Round icon button on a media overlay; returns whether it was clicked.
+#[cfg(target_os = "linux")]
+fn overlay_button(
+    ui: &mut Ui,
+    rect: Rect,
+    id: egui::Id,
+    icon: Icon,
+    fg: Color32,
+    hover: Color32,
+    text: &str,
+) -> bool {
+    let response = ui.interact(rect, id, egui::Sense::click());
+    if response.hovered() {
+        ui.painter()
+            .circle_filled(rect.center(), rect.height() * 0.5, hover);
+    }
+    crate::icons::draw(ui.painter(), rect.center(), icon, rect.height() - 6.0, fg);
+    let clicked = response.clicked();
+    response.on_hover_text(text);
+    clicked
+}
+
+/// tdesktop-style media slider: a thin rounded `historyScrollBarBg` rail, the
+/// played part in `activeLineFg` and a light handle. Returns the picked fraction.
+#[cfg(target_os = "linux")]
+fn draw_media_slider(ui: &mut Ui, id: egui::Id, size: egui::Vec2, fraction: f32) -> Option<f32> {
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let response = ui.interact(rect, id, egui::Sense::click_and_drag());
+    let picked = (response.clicked() || response.dragged())
+        .then(|| response.interact_pointer_pos())
+        .flatten()
+        .map(|pointer| ((pointer.x - rect.left()) / rect.width().max(1.0)).clamp(0.0, 1.0));
+    let colors = crate::theme::current(ui.ctx()).colors;
+    let height = if response.hovered() { 6.0 } else { 4.0 };
+    let rail = Rect::from_center_size(rect.center(), vec2(rect.width(), height));
+    let painter = ui.painter();
+    painter.rect_filled(rail, height / 2.0, colors.history_scroll_bar_bg);
+    let played = Rect::from_min_max(
+        rail.min,
+        pos2(rail.left() + rail.width() * fraction.clamp(0.0, 1.0), rail.bottom()),
+    );
+    painter.rect_filled(played, height / 2.0, colors.active_line_fg);
+    painter.circle_filled(
+        played.right_center(),
+        height / 2.0 + if response.hovered() { 2.0 } else { 1.0 },
+        colors.window_fg,
+    );
+    picked
+}
+
+/// Play/pause button on a GIF bubble.
+#[cfg(target_os = "linux")]
+fn gif_toggle_rect(media: Rect) -> Rect {
+    Rect::from_min_size(media.right_bottom() - vec2(30.0, 30.0), vec2(24.0, 24.0))
 }
 
 #[cfg(target_os = "linux")]
@@ -4577,7 +4741,7 @@ fn draw_audio_controls(
                     .width(42.0)
                     .selected_text(format!("{selected_speed}×"))
                     .show_ui(ui, |ui| {
-                        for rate in VIDEO_SPEEDS {
+                        for rate in crate::chat_playback::VOICE_SPEEDS {
                             if ui
                                 .selectable_label(
                                     (selected_speed - rate).abs() < f64::EPSILON,
@@ -5703,8 +5867,15 @@ pub struct CacheChat {
     failed_clip: Option<MediaKey>,
     #[cfg(target_os = "linux")]
     playing: Option<(MediaKey, crate::chat_playback::Playback)>,
+    document_download: Option<(MediaKey, DocumentCancel)>,
     #[cfg(target_os = "linux")]
     audio_speed: f64,
+    #[cfg(target_os = "linux")]
+    video_muted: bool,
+    #[cfg(target_os = "linux")]
+    video_volume: f32,
+    #[cfg(target_os = "linux")]
+    video_fullscreen: Option<MediaKey>,
     #[cfg(target_os = "linux")]
     audio_playing: Option<(MediaKey, crate::chat_playback::Playback)>,
     #[cfg(target_os = "linux")]
@@ -5780,11 +5951,17 @@ fn download_size(bytes: u64) -> String {
     }
 }
 
-fn draw_download_progress(ui: &mut Ui, media: Rect, received: u64, total: Option<u64>) {
+fn draw_download_progress(
+    ui: &mut Ui,
+    media: Rect,
+    received: u64,
+    total: Option<u64>,
+    cancel: bool,
+) -> bool {
     let width = (media.width() - 16.0).max(96.0).min(320.0);
     let rect = Rect::from_min_size(
         pos2(media.right() - width - 8.0, media.top() + 8.0),
-        vec2(width, 32.0),
+        vec2(width, 34.0),
     );
     let label = total.filter(|total| *total > 0).map_or_else(
         || format!("Baixando · {} recebidos", download_size(received)),
@@ -5796,9 +5973,11 @@ fn draw_download_progress(ui: &mut Ui, media: Rect, received: u64, total: Option
             )
         },
     );
+    let colors = crate::theme::current(ui.ctx()).colors;
+    let mut cancel_clicked = false;
     ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
         egui::Frame::new()
-            .fill(Color32::from_rgba_unmultiplied(0, 0, 0, 220))
+            .fill(Color32::BLACK.gamma_multiply(0.85))
             .corner_radius(6.0)
             .inner_margin(6.0)
             .show(ui, |ui| {
@@ -5806,14 +5985,46 @@ fn draw_download_progress(ui: &mut Ui, media: Rect, received: u64, total: Option
                 ui.horizontal_centered(|ui| {
                     ui.spinner();
                     ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(label).color(Color32::WHITE).small(),
-                        )
-                        .truncate(),
+                        egui::Label::new(egui::RichText::new(label).color(colors.window_fg).small())
+                            .truncate(),
                     );
+                    if cancel {
+                        let (area, _) =
+                            ui.allocate_exact_size(vec2(20.0, 18.0), egui::Sense::hover());
+                        let response = ui.interact(
+                            area,
+                            ui.scope_id().with("cancel-download"),
+                            egui::Sense::click(),
+                        );
+                        crate::icons::draw(
+                            ui.painter(),
+                            area.center(),
+                            Icon::Close,
+                            14.0,
+                            colors.window_fg,
+                        );
+                        cancel_clicked = response.clicked();
+                        response.on_hover_text("Cancelar download");
+                    }
                 });
+                let track = Rect::from_min_max(
+                    rect.left_bottom() + vec2(7.0, -3.0),
+                    pos2(rect.right() - 7.0, rect.bottom() - 3.0),
+                );
+                let fraction = total.map_or(0.0, |total| received as f32 / total.max(1) as f32);
+                let painter = ui.painter();
+                painter.rect_filled(track, 1.0, colors.history_scroll_bar_bg);
+                painter.rect_filled(
+                    Rect::from_min_max(
+                        track.min,
+                        pos2(track.left() + track.width() * fraction.min(1.0), track.bottom()),
+                    ),
+                    1.0,
+                    colors.active_line_fg,
+                );
             });
     });
+    cancel_clicked
 }
 
 enum ShortcutCaptureResult {
@@ -6380,6 +6591,13 @@ impl CacheChat {
             #[cfg(target_os = "linux")]
             audio_speed: 1.0,
             #[cfg(target_os = "linux")]
+            video_muted: false,
+            #[cfg(target_os = "linux")]
+            video_volume: 1.0,
+            #[cfg(target_os = "linux")]
+            video_fullscreen: None,
+            document_download: None,
+            #[cfg(target_os = "linux")]
             audio_playing: None,
             #[cfg(target_os = "linux")]
             failed_audio: None,
@@ -6699,6 +6917,7 @@ impl CacheChat {
                         received: 4 * 1024 * 1024,
                     },
                 );
+                app.document_download = Some(((row.peer_id, row.id), Arc::default()));
                 if let Ok(image) = image::load_from_memory(include_bytes!("../fixtures/preview.jpg")) {
                     app.pictures.finish(
                         ctx,
@@ -8595,9 +8814,12 @@ impl CacheChat {
                     self.pending_clip = None;
                     self.download_progress.remove(&key);
                     if self.wanted_clip == Some(key) {
-                        match result.and_then(crate::chat_playback::Playback::open) {
+                        match result.and_then(|clip| {
+                            crate::chat_playback::Playback::open(clip, self.video_muted)
+                        }) {
                             Ok(mut player) => {
                                 player.set_rate(self.video_speed);
+                                player.set_volume(self.video_volume);
                                 self.playing = Some((key, player));
                             }
                             Err(_) => self.failed_clip = Some(key),
@@ -8815,6 +9037,19 @@ impl CacheChat {
                     self.pending_photo_reactions.remove(&peer);
                     if let Ok(reactions) = result {
                         self.photo_reactions.insert(peer, reactions);
+                    }
+                }
+                Update::DocumentSaved(key, result) => {
+                    self.document_download = None;
+                    self.download_progress.remove(&key);
+                    match result {
+                        Ok(Some(path)) => {
+                            self.notify(format!("Arquivo salvo em {}", path.display()))
+                        }
+                        Ok(None) => self.notify("Download cancelado"),
+                        Err(error) => {
+                            self.notify(format!("Não foi possível salvar o arquivo: {error}"))
+                        }
                     }
                 }
                 Update::PhotoExport(key, result) => {
@@ -15974,13 +16209,23 @@ impl CacheChat {
                 #[cfg(target_os = "linux")]
                 for (target_index, target) in &mut targets {
                     let target_row = &self.history[*target_index];
-                    if target_row.kind != "video" || !target_row.playable {
+                    // The GIF overlay only reserves space while it has something to do.
+                    let gif = target_row.kind == "gif"
+                        && (!self.autoplay
+                            || self.playing.as_ref().is_some_and(|(playing, _)| {
+                                *playing == (target_row.peer_id, target_row.id)
+                            }));
+                    if (target_row.kind != "video" || !target_row.playable) && !gif {
                         continue;
                     }
                     let Some(media_rect) = target.media_rect else {
                         continue;
                     };
-                    target.video_controls_rect = Some(video_controls_rect(media_rect));
+                    target.video_controls_rect = Some(if gif {
+                        gif_toggle_rect(media_rect)
+                    } else {
+                        video_controls_rect(media_rect)
+                    });
                 }
                 let has_spoiler = bubble.has_spoiler;
                 interaction_targets.extend(
@@ -15989,6 +16234,7 @@ impl CacheChat {
             }
             #[cfg(target_os = "linux")]
             let mut audio_actions = Vec::new();
+            let mut cancel_document_download = false;
             'targets: for (index, output, has_spoiler) in interaction_targets {
                 let row = &self.history[index];
                 let bounds = output.bounds;
@@ -15996,15 +16242,23 @@ impl CacheChat {
                 if row.kind == "service" {
                     continue;
                 }
+                let downloading_document = self
+                    .document_download
+                    .as_ref()
+                    .is_some_and(|(active, _)| *active == key);
                 if let Some(progress) = self.download_progress.get(&key)
-                    && let Some(media_rect) = output.media_rect
+                    && let Some(media_rect) =
+                        output.media_rect.or(downloading_document.then_some(bounds))
                 {
-                    draw_download_progress(
+                    if draw_download_progress(
                         ui,
                         media_rect,
                         progress.received,
                         u64::try_from(row.file_size).ok().filter(|total| *total > 0),
-                    );
+                        downloading_document,
+                    ) {
+                        cancel_document_download = true;
+                    }
                 }
                 let bubble_response = self.selection.is_empty().then(|| {
                     ui.interact(bounds, ui.scope_id().with(key), egui::Sense::click())
@@ -16151,6 +16405,35 @@ impl CacheChat {
                         _ => {}
                     }
                 }
+                #[cfg(target_os = "linux")]
+                if row.kind == "gif" && let Some(rect) = output.video_controls_rect {
+                    let playing = self.playing.as_ref().filter(|(playing, _)| *playing == key);
+                    // Shown while playing (pause/play) or when autoplay is off (play).
+                    let playing_key = playing.is_some();
+                    let paused = match playing {
+                        Some((_, player)) => Some(player.is_paused()),
+                        None => (!self.autoplay).then_some(true),
+                    };
+                    if let Some(paused) = paused
+                        && overlay_button(
+                            ui,
+                            rect,
+                            ui.scope_id().with((key, "gif-toggle")),
+                            if paused { Icon::Play } else { Icon::Pause },
+                            colors.window_fg,
+                            colors.dialogs_bg_over,
+                            if paused { "Reproduzir" } else { "Pausar" },
+                        )
+                    {
+                        if playing_key {
+                            if let Some((_, player)) = &mut self.playing {
+                                player.toggle();
+                            }
+                        } else {
+                            self.manual_clip = Some(key);
+                        }
+                    }
+                }
                 let response = ui.interact(bounds, ui.scope_id().with(key), egui::Sense::click());
                 #[cfg(target_os = "linux")]
                 if row.kind == "video"
@@ -16162,15 +16445,23 @@ impl CacheChat {
                         .as_mut()
                         .filter(|(playing, _)| *playing == key)
                         .map(|(_, playback)| playback);
-                    if draw_video_controls(
+                    if let Some(action) = draw_video_controls(
                         ui,
                         media_rect,
                         key,
                         row.duration,
                         playback,
                         &mut self.video_speed,
+                        &mut self.video_muted,
+                        &mut self.video_volume,
                     ) {
-                        self.manual_clip = Some(key);
+                        match action {
+                            VideoAction::Start => self.manual_clip = Some(key),
+                            VideoAction::Fullscreen => {
+                                self.video_fullscreen =
+                                    (self.video_fullscreen != Some(key)).then_some(key);
+                            }
+                        }
                     }
                 }
                 #[cfg(target_os = "linux")]
@@ -16208,6 +16499,22 @@ impl CacheChat {
                 let response = bubble_response.unwrap_or_else(|| {
                     ui.interact(bounds, ui.scope_id().with(key), egui::Sense::click())
                 });
+                if row.kind == "document"
+                    && self.connected
+                    && self.selection.is_empty()
+                    && self.document_download.is_none()
+                    && response.clicked()
+                {
+                    let cancel = Arc::default();
+                    if self
+                        .request
+                        .send(Request::DownloadDocument(key, Arc::clone(&cancel)))
+                        .is_ok()
+                    {
+                        self.download_progress.insert(key, DownloadProgress { received: 0 });
+                        self.document_download = Some((key, cancel));
+                    }
+                }
                 if self.selection.is_empty()
                     && viewable_media(row)
                     && response.clicked()
@@ -16293,9 +16600,52 @@ impl CacheChat {
                     self.seek_audio(key, fraction, ui.ctx());
                 }
             }
+            if cancel_document_download && let Some((_, cancel)) = self.document_download.take() {
+                cancel_document(&cancel);
+            }
 
         });
         ui.set_style(previous_style);
+        #[cfg(target_os = "linux")]
+        {
+            let fullscreen = self
+                .playing
+                .as_ref()
+                .filter(|(key, _)| self.video_fullscreen == Some(*key))
+                .and_then(|(_, player)| player.texture.clone());
+            if let Some(texture) = fullscreen {
+                let fill = crate::theme::current(ui.ctx()).colors.history_scroll_bg;
+                // An immediate viewport: it closes as soon as it stops being shown.
+                let close = ui
+                    .ctx()
+                    .show_viewport_immediate(
+                        egui::ViewportId(egui::Id::unique("oxigram-video-fullscreen")),
+                        egui::ViewportBuilder::default()
+                            .with_fullscreen(true)
+                            .with_decorations(false),
+                        |ui, _| {
+                            let close = ui.input(|input| input.key_pressed(egui::Key::Escape));
+                            egui::CentralPanel::default()
+                                .frame(egui::Frame::NONE.fill(fill))
+                                .show(ui, |ui| {
+                                    let area = ui.max_rect();
+                                    let size = texture.size_vec2();
+                                    let scale = (area.width() / size.x).min(area.height() / size.y);
+                                    let shown = size * scale;
+                                    egui::Image::new((texture.id(), shown)).paint_at(
+                                        ui,
+                                        Rect::from_center_size(area.center(), shown),
+                                    );
+                                });
+                            close
+                        },
+                    )
+                ;
+                if close {
+                    self.video_fullscreen = None;
+                }
+            }
+        }
         if let Some(label) = first_visible_date {
             let history_rect = scroll_output.inner_rect;
             let painter = ui

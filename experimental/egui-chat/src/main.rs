@@ -15,7 +15,7 @@ mod composer_format;
 mod confirmation_dialog;
 #[cfg(target_os = "linux")]
 mod chat_playback;
-mod dev_style;
+mod theme;
 mod icons;
 mod layout;
 mod notifications;

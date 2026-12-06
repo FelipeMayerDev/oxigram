@@ -8,7 +8,7 @@ use eframe::egui::{
 use oxigram_core::store::chats::{self, InlineButton, MessageRow, SpecialMediaDetails};
 
 use crate::appearance;
-use crate::dev_style::Theme;
+use crate::theme::Theme;
 use crate::rich_text::{self, LinkSpan};
 use crate::{appearance::Icon, icons};
 
@@ -117,7 +117,7 @@ impl DocumentCard {
             .and_then(|extension| extension.to_str())
             .filter(|extension| !extension.is_empty());
         let name_font = appearance::themed_font(ui.ctx(), appearance::STYLE_BODY_STRONG);
-        let name_color = theme.colors.text;
+        let name_color = theme.colors.window_fg;
         let text_width = (width - 52.0).max(28.0);
         let full_name = ui
             .painter()
@@ -154,7 +154,7 @@ impl DocumentCard {
         let details = ui.painter().layout_no_wrap(
             details,
             appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
-            theme.colors.muted,
+            theme.colors.dialogs_text_fg,
         );
         let icon_color = match extension.map(str::to_ascii_lowercase).as_deref() {
             Some("pdf") => Color32::from_rgb(0xE5, 0x6B, 0x6F),
@@ -164,7 +164,7 @@ impl DocumentCard {
             Some("zip" | "rar" | "7z" | "tar" | "gz") => {
                 Color32::from_rgb(0xB2, 0x85, 0xE6)
             }
-            _ => theme.colors.accent,
+            _ => theme.colors.window_active_text_fg,
         };
 
         Self {
@@ -203,19 +203,19 @@ impl PollCard {
         let heading = ui.painter().layout_no_wrap(
             if poll.closed { "ENQUETE ENCERRADA" } else { "ENQUETE" }.to_owned(),
             appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION_STRONG),
-            theme.colors.accent,
+            theme.colors.window_active_text_fg,
         );
         let question = ui.painter().layout(
             poll.question.clone(),
             appearance::themed_font(ui.ctx(), appearance::STYLE_BODY_STRONG),
-            theme.colors.text,
+            theme.colors.window_fg,
             content_width,
         );
         let total_voters = poll.total_voters.map(|count| {
             ui.painter().layout_no_wrap(
                 format!("{} votos", rich_text::format_compact_count(count)),
                 appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
-                theme.colors.muted,
+                theme.colors.dialogs_text_fg,
             )
         });
         let options = poll
@@ -225,7 +225,7 @@ impl PollCard {
                 let label = ui.painter().layout(
                     option.text.clone(),
                     appearance::themed_font(ui.ctx(), appearance::STYLE_BODY),
-                    theme.colors.text,
+                    theme.colors.window_fg,
                     content_width,
                 );
                 let meaningful_result = option.result.as_ref().filter(|result| {
@@ -252,7 +252,7 @@ impl PollCard {
                     ui.painter().layout_no_wrap(
                         parts.join(" · "),
                         appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
-                        if result.correct { theme.colors.accent } else { theme.colors.muted },
+                        if result.correct { theme.colors.window_active_text_fg } else { theme.colors.dialogs_text_fg },
                     )
                 });
                 let fraction = option.result.as_ref().and_then(|result| {
@@ -350,7 +350,7 @@ impl SpecialMediaCard {
             ui,
             title,
             appearance::themed_font(ui.ctx(), appearance::STYLE_BODY_STRONG),
-            theme.colors.text,
+            theme.colors.window_fg,
             max_text_width,
         );
         let detail = detail.map(|text| {
@@ -358,7 +358,7 @@ impl SpecialMediaCard {
                 ui,
                 &text,
                 appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
-                theme.colors.muted,
+                theme.colors.dialogs_text_fg,
                 max_text_width,
             )
         });
@@ -371,7 +371,7 @@ impl SpecialMediaCard {
             detail,
             width: (text_width + 54.0).clamp(180.0, available_width),
             icon,
-            icon_color: theme.colors.accent,
+            icon_color: theme.colors.window_active_text_fg,
         })
     }
 
@@ -678,7 +678,7 @@ impl Bubble {
             let label = ui.painter().layout(
                 row.text.clone(),
                 appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
-                colors.text,
+                colors.window_fg,
                 text_width,
             );
             let width = (label.size().x + 24.0).clamp(72.0, limit).ceil();
@@ -686,7 +686,7 @@ impl Bubble {
             let empty_meta = ui.painter().layout_no_wrap(
                 String::new(),
                 appearance::themed_font(ui.ctx(), appearance::STYLE_METADATA),
-                colors.muted,
+                colors.dialogs_text_fg,
             );
             return Self {
                 width,
@@ -697,7 +697,7 @@ impl Bubble {
                 rank: None,
                 reply_name: None,
                 reply_text: None,
-                reply_color: colors.reply_in_bar,
+                reply_color: colors.msg_in_reply_bar_color,
                 body: None,
                 document_card: None,
                 special_media_card: None,
@@ -734,16 +734,16 @@ impl Bubble {
         let avatar = group && (!row.outgoing || left_align_out) && tail && !row.sender_name.is_empty();
 
         let inner = (limit - pad_x * 2.0).max(80.0);
-        let foreground = if row.outgoing { colors.text_out } else { colors.text };
-        let date_color = if row.outgoing { colors.date_out } else { colors.date_in };
+        let foreground = if row.outgoing { colors.history_text_out_fg } else { colors.window_fg };
+        let date_color = if row.outgoing { colors.msg_out_date_fg } else { colors.msg_in_date_fg };
         let layout_plain =
             |text: &str, font, color, w| ui.painter().layout(text.to_owned(), font, color, w);
 
         let sender = show_sender.then(|| {
             let name_color = if row.outgoing {
-                colors.link_out
+                colors.history_link_out_fg
             } else {
-                appearance::peer_name_color(row.sender_id.unwrap_or_default())
+                appearance::peer_name_color(&colors, row.sender_id.unwrap_or_default())
             };
             layout_plain(
                 &row.sender_name,
@@ -756,7 +756,7 @@ impl Bubble {
             layout_plain(
                 &row.sender_rank,
                 appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
-                if row.outgoing { colors.date_out } else { colors.muted },
+                if row.outgoing { colors.msg_out_date_fg } else { colors.dialogs_text_fg },
                 (inner * 0.45).max(40.0),
             )
         });
@@ -767,11 +767,11 @@ impl Bubble {
                 .ok()
                 .and_then(|i| rows.get(i));
             let bar_color = if row.outgoing {
-                colors.reply_out_bar
+                colors.msg_out_reply_bar_color
             } else if let Some(t) = target {
-                appearance::peer_name_color(t.sender_id.unwrap_or(t.peer_id))
+                appearance::peer_name_color(&colors, t.sender_id.unwrap_or(t.peer_id))
             } else {
-                colors.reply_in_bar
+                colors.msg_in_reply_bar_color
             };
             let name = target
                 .map(|t| {
@@ -814,7 +814,7 @@ impl Bubble {
                 bar_color,
             )
         } else {
-            (None, None, colors.reply_in_bar)
+            (None, None, colors.msg_in_reply_bar_color)
         };
 
         let is_sticker = row.kind == "sticker";
@@ -878,7 +878,7 @@ impl Bubble {
                     (
                         &web.site,
                         appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION_STRONG),
-                        if row.outgoing { colors.link_out } else { colors.link_in },
+                        if row.outgoing { colors.history_link_out_fg } else { colors.history_link_in_fg },
                     ),
                     (
                         &web.title,
@@ -913,7 +913,7 @@ impl Bubble {
                 layout_plain(
                     title,
                     appearance::themed_font(ui.ctx(), appearance::STYLE_BODY_STRONG),
-                    if row.outgoing { colors.link_out } else { colors.accent },
+                    if row.outgoing { colors.history_link_out_fg } else { colors.window_active_text_fg },
                     inner,
                 )
             }),
@@ -936,7 +936,7 @@ impl Bubble {
                 .layout_no_wrap(
                     display.clone(),
                     appearance::themed_font(ui.ctx(), appearance::STYLE_BADGE),
-                    colors.text,
+                    colors.window_fg,
                 )
                 .size()
                 .x
@@ -1410,11 +1410,11 @@ impl Bubble {
                 pos2(history.center().x, top + self.height * 0.5),
                 vec2(self.width, self.height),
             );
-            p.rect_filled(rect, 12, colors.service_bg);
+            p.rect_filled(rect, 12, colors.msg_service_bg);
             p.galley(
                 rect.center() - label.size() * 0.5,
                 label.clone(),
-                colors.text,
+                colors.window_fg,
             );
             return PaintOutput {
                 bounds: rect,
@@ -1473,9 +1473,9 @@ impl Bubble {
         };
 
         let bubble_fill = if row.outgoing {
-            colors.bubble_out
+            colors.msg_out_bg
         } else {
-            colors.bubble_in
+            colors.msg_in_bg
         };
 
         if self.avatar {
@@ -1512,7 +1512,7 @@ impl Bubble {
             if row.kind == "sticker" {
                 paint_media_box(ui, rect, row, image, CornerRadius::ZERO, theme);
             } else {
-                p.rect_filled(rect, corners, colors.bubble_in);
+                p.rect_filled(rect, corners, colors.msg_in_bg);
             }
             if row.kind != "sticker" && let Some(tex) = image {
                 let size = tex.size_vec2();
@@ -1561,11 +1561,11 @@ impl Bubble {
             let mut y = top + self.pad_y;
 
             if let Some(sender) = &self.sender {
-                p.galley(pos2(inner_x, y), sender.clone(), colors.accent);
+                p.galley(pos2(inner_x, y), sender.clone(), colors.window_active_text_fg);
                 if let Some(rank) = &self.rank {
                     let rx = (rect.right() - self.pad_x - rank.size().x)
                         .max(inner_x + sender.size().x + 8.0);
-                    p.galley(pos2(rx, y + 1.0), rank.clone(), colors.muted);
+                    p.galley(pos2(rx, y + 1.0), rank.clone(), colors.dialogs_text_fg);
                 }
                 y += sender.size().y + 3.0;
             }
@@ -1589,7 +1589,7 @@ impl Bubble {
                 clip.galley(
                     pos2(inner_x + 8.0, y + 3.0 + rn.size().y + 1.0),
                     rt.clone(),
-                    colors.text,
+                    colors.window_fg,
                 );
                 reply_rect = Some(area);
                 y += rh + 5.0;
@@ -1644,12 +1644,12 @@ impl Bubble {
                 p.galley(
                     pos2(text_x, card_rect.top() + 8.0),
                     card.file_name.clone(),
-                    colors.text,
+                    colors.window_fg,
                 );
                 p.galley(
                     pos2(text_x, card_rect.top() + 27.0),
                     card.details.clone(),
-                    colors.muted,
+                    colors.dialogs_text_fg,
                 );
                 y += DocumentCard::HEIGHT + if self.body.is_some() { 6.0 } else { 4.0 };
             }
@@ -1674,13 +1674,13 @@ impl Bubble {
                 icons::draw(p, tile.center(), card.icon, 24.0, card.icon_color);
                 let text_x = tile.right() + 9.0;
                 if let Some(detail) = &card.detail {
-                    p.galley(pos2(text_x, card_rect.top() + 10.0), card.title.clone(), colors.text);
-                    p.galley(pos2(text_x, card_rect.top() + 32.0), detail.clone(), colors.muted);
+                    p.galley(pos2(text_x, card_rect.top() + 10.0), card.title.clone(), colors.window_fg);
+                    p.galley(pos2(text_x, card_rect.top() + 32.0), detail.clone(), colors.dialogs_text_fg);
                 } else {
                     p.galley(
                         pos2(text_x, card_rect.center().y - card.title.size().y * 0.5),
                         card.title.clone(),
-                        colors.text,
+                        colors.window_fg,
                     );
                 }
                 y += card_height + if self.body.is_some() { 6.0 } else { 4.0 };
@@ -1688,13 +1688,13 @@ impl Bubble {
 
             if let Some(body) = &self.body {
                 let b_rect = Rect::from_min_size(pos2(inner_x, y), body.size());
-                p.galley(pos2(inner_x, y), body.clone(), colors.text);
+                p.galley(pos2(inner_x, y), body.clone(), colors.window_fg);
                 body_rect = Some(b_rect);
                 y += body.size().y + 2.0;
             }
 
             if let Some(voice) = &self.voice_message {
-                let accent = if row.outgoing { colors.link_out } else { colors.accent };
+                let accent = if row.outgoing { colors.history_link_out_fg } else { colors.window_active_text_fg };
                 let (play_rect, seek_rect, speed_rect) = paint_voice_message(
                     p,
                     pos2(inner_x, y),
@@ -1724,34 +1724,34 @@ impl Bubble {
                 let content_x = card_rect.left() + 12.0;
                 let content_width = (card_rect.width() - 24.0).max(40.0);
                 let mut card_y = card_rect.top() + 10.0;
-                p.galley(pos2(content_x, card_y), card.heading.clone(), colors.accent);
+                p.galley(pos2(content_x, card_y), card.heading.clone(), colors.window_active_text_fg);
                 if let Some(total) = &card.total_voters {
                     p.galley(
                         pos2(card_rect.right() - 12.0 - total.size().x, card_y),
                         total.clone(),
-                        colors.muted,
+                        colors.dialogs_text_fg,
                     );
                 }
                 card_y += card.heading.size().y + 7.0;
-                p.galley(pos2(content_x, card_y), card.question.clone(), colors.text);
+                p.galley(pos2(content_x, card_y), card.question.clone(), colors.window_fg);
                 card_y += card.question.size().y + 10.0;
                 for option in &card.options {
                     let label_color = if option.chosen || option.correct {
-                        colors.accent
+                        colors.window_active_text_fg
                     } else {
-                        colors.text
+                        colors.window_fg
                     };
                     p.galley(pos2(content_x, card_y), option.label.clone(), label_color);
                     card_y += option.label.size().y;
                     if let Some(result) = &option.result {
-                        p.galley(pos2(content_x, card_y + 4.0), result.clone(), colors.muted);
+                        p.galley(pos2(content_x, card_y + 4.0), result.clone(), colors.dialogs_text_fg);
                         card_y += result.size().y + 5.0;
                         if let Some(fraction) = option.fraction {
                             let bar = Rect::from_min_size(
                                 pos2(content_x, card_y),
                                 vec2(content_width, 4.0),
                             );
-                            p.rect_filled(bar, 2, colors.text.gamma_multiply(0.12));
+                            p.rect_filled(bar, 2, colors.window_fg.gamma_multiply(0.12));
                             p.rect_filled(
                                 Rect::from_min_size(
                                     bar.min,
@@ -1759,9 +1759,9 @@ impl Bubble {
                                 ),
                                 2,
                                 if option.chosen || option.correct {
-                                    colors.accent
+                                    colors.window_active_text_fg
                                 } else {
-                                    colors.badge
+                                    colors.dialogs_unread_bg
                                 },
                             );
                             card_y += 5.0;
@@ -1786,11 +1786,11 @@ impl Bubble {
                 p.rect_filled(
                     Rect::from_min_size(area.min, vec2(2.5, ph)),
                     2,
-                    if row.outgoing { colors.reply_out_bar } else { colors.reply_in_bar },
+                    if row.outgoing { colors.msg_out_reply_bar_color } else { colors.msg_in_reply_bar_color },
                 );
                 let mut py = y + 4.0;
                 for line in &self.preview {
-                    p.galley(pos2(inner_x + 9.0, py), line.clone(), colors.text);
+                    p.galley(pos2(inner_x + 9.0, py), line.clone(), colors.window_fg);
                     py += line.size().y + 2.0;
                 }
                 if self.media > 0.0 && album_media.is_none() {
@@ -1814,13 +1814,13 @@ impl Bubble {
                     }
                     let pill = Rect::from_min_size(pos2(rx, ry), vec2(*pw, 22.0));
                     let fill = if *mine {
-                        colors.badge
+                        colors.dialogs_unread_bg
                     } else if row.outgoing {
                         Color32::from_rgb(0x36, 0x62, 0x8D)
                     } else {
                         Color32::from_rgb(0x21, 0x33, 0x47)
                     };
-                    let fg = if *mine { Color32::WHITE } else { colors.accent };
+                    let fg = if *mine { Color32::WHITE } else { colors.window_active_text_fg };
                     p.rect_filled(pill, 11, fill);
                     p.text(
                         pill.center(),
@@ -1841,7 +1841,7 @@ impl Bubble {
             p.galley(
                 pos2(time_x, time_y),
                 self.meta.clone(),
-                if row.outgoing { colors.date_out } else { colors.date_in },
+                if row.outgoing { colors.msg_out_date_fg } else { colors.msg_in_date_fg },
             );
             if row.outgoing {
                 appearance::draw_checkmarks(
@@ -1883,7 +1883,7 @@ impl Bubble {
                             Align2::RIGHT_TOP,
                             "↗",
                             appearance::themed_font(p.ctx(), appearance::STYLE_TINY),
-                            colors.muted,
+                            colors.dialogs_text_fg,
                         );
                     }
                     button_rects.push((b_rect, btn.clone()));
@@ -1948,20 +1948,20 @@ pub fn paint_date_pill(
     let galley = p.layout_no_wrap(
         label.to_owned(),
         appearance::themed_font(p.ctx(), appearance::STYLE_CAPTION),
-        theme.colors.text,
+        theme.colors.window_fg,
     );
     let w = (galley.size().x + 22.0).max(60.0);
     let rect = Rect::from_center_size(pos2(center_x, center_y), vec2(w, 23.0));
-    p.rect_filled(rect, 12, theme.colors.service_bg);
+    p.rect_filled(rect, 12, theme.colors.msg_service_bg);
     p.galley(
         rect.center() - galley.size() * 0.5,
         galley,
-        theme.colors.text,
+        theme.colors.window_fg,
     );
 }
 
 fn paint_unread_divider(p: &egui::Painter, history: Rect, center_y: f32, theme: Theme) {
-    let color = theme.colors.accent;
+    let color = theme.colors.window_active_text_fg;
     let label = p.layout_no_wrap(
         "Mensagens não lidas".to_owned(),
         appearance::themed_font(p.ctx(), appearance::STYLE_CAPTION_STRONG),
@@ -2032,7 +2032,7 @@ fn paint_media_box(
                     "Prévia do sticker indisponível"
                 },
                 appearance::themed_font(p.ctx(), appearance::STYLE_CAPTION),
-                theme.colors.muted,
+                theme.colors.dialogs_text_fg,
             );
         }
         return;

@@ -1,7 +1,7 @@
 use eframe::egui::{self, Align2, Frame, Response, Sense, Stroke, Ui, pos2, vec2};
 
 use crate::appearance;
-use crate::dev_style::{self, PhotoMenuStyle};
+use crate::theme::{self, PhotoMenuStyle};
 use crate::icons::{self, Icon};
 
 pub enum Action {
@@ -39,7 +39,7 @@ pub struct Options<'a> {
 }
 
 pub fn popup_frame(ctx: &egui::Context) -> Frame {
-    let style = dev_style::current(ctx).photo_menu;
+    let style = theme::current(ctx).photo_menu;
     Frame::popup(&ctx.global_style())
         .fill(style.background)
         .inner_margin(egui::Margin::same(style.padding))
@@ -48,7 +48,7 @@ pub fn popup_frame(ctx: &egui::Context) -> Frame {
 }
 
 pub fn show(response: &Response, options: Options<'_>, force_open: bool) -> Option<Action> {
-    let theme = dev_style::current(&response.ctx);
+    let theme = theme::current(&response.ctx);
     let style = theme.photo_menu;
     let expanded_id = response.id.with("expanded_reactions");
     if response.secondary_clicked() {

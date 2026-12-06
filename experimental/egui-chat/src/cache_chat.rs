@@ -128,11 +128,11 @@ fn attachment_preview_box(
     options: &mut AttachmentOptions,
     thumbnails: &mut HashMap<PathBuf, Option<TextureHandle>>,
 ) -> Option<usize> {
-    let theme = crate::dev_style::current(ui.ctx());
+    let theme = crate::theme::current(ui.ctx());
     let all_photos = paths.iter().all(|path| attachment_is_photo(path));
     let mut remove = None;
     egui::Frame::new()
-        .fill(theme.colors.input_bg)
+        .fill(theme.colors.filter_input_inactive_bg)
         .stroke(egui::Stroke::new(1.0, theme.colors.border))
         .corner_radius(9.0)
         .inner_margin(egui::Margin::same(8))
@@ -205,7 +205,7 @@ fn attachment_preview_box(
                                     ui.label(
                                         egui::RichText::new(details)
                                             .size(theme.typography.small)
-                                            .color(theme.colors.muted),
+                                            .color(theme.colors.dialogs_text_fg),
                                     );
                                     });
                                 });
@@ -219,13 +219,13 @@ fn attachment_preview_box(
                     ui.label(
                         egui::RichText::new("Legenda no primeiro item")
                             .small()
-                            .color(theme.colors.muted),
+                            .color(theme.colors.dialogs_text_fg),
                     );
                 } else {
                     ui.label(
                         egui::RichText::new("Legenda do arquivo")
                             .small()
-                            .color(theme.colors.muted),
+                            .color(theme.colors.dialogs_text_fg),
                     );
                 }
                 ui.separator();
@@ -343,7 +343,7 @@ fn format_voice_duration(duration: Duration) -> String {
 }
 
 fn paint_voice_waveform(ui: &mut Ui, bars: &[f32], width: f32) {
-    let theme = crate::dev_style::current(ui.ctx());
+    let theme = crate::theme::current(ui.ctx());
     let (rect, _) = ui.allocate_exact_size(vec2(width, 30.0), egui::Sense::hover());
     let Some((first, rest)) = bars.split_first() else {
         return;
@@ -359,7 +359,7 @@ fn paint_voice_waveform(ui: &mut Ui, bars: &[f32], width: f32) {
                 pos2(x, rect.center().y - height / 2.0),
                 pos2(x, rect.center().y + height / 2.0),
             ],
-            egui::Stroke::new(bar_width.min(2.6), theme.colors.accent),
+            egui::Stroke::new(bar_width.min(2.6), theme.colors.window_active_text_fg),
         );
     }
 }
@@ -672,7 +672,7 @@ fn picker_tile(
     placeholder: &str,
     enabled: bool,
 ) -> egui::Response {
-    let theme = crate::dev_style::current(ui.ctx());
+    let theme = crate::theme::current(ui.ctx());
     ui.vertical_centered(|ui| {
         let (rect, response) = ui.allocate_exact_size(
             vec2(58.0, 58.0),
@@ -686,9 +686,9 @@ fn picker_tile(
             rect,
             8.0,
             if response.hovered() {
-                theme.colors.hover_bg
+                theme.colors.dialogs_bg_over
             } else {
-                theme.colors.input_bg
+                theme.colors.filter_input_inactive_bg
             },
         );
         if let Some(texture) = texture {
@@ -704,12 +704,12 @@ fn picker_tile(
                 Align2::CENTER_CENTER,
                 placeholder,
                 FontId::proportional(29.0),
-                theme.colors.text,
+                theme.colors.window_fg,
             );
         }
         ui.add_sized(
             [72.0, 17.0],
-            egui::Label::new(egui::RichText::new(label).small().color(theme.colors.muted))
+            egui::Label::new(egui::RichText::new(label).small().color(theme.colors.dialogs_text_fg))
                 .truncate(),
         );
         response
@@ -1586,11 +1586,11 @@ fn composer_preview(
     row: Option<&MessageRow>,
     thumbnail: Option<&TextureHandle>,
 ) -> bool {
-    let theme = crate::dev_style::current(ui.ctx());
+    let theme = crate::theme::current(ui.ctx());
     let missing = "Mensagem indisponível no histórico carregado.";
     let mut close = false;
     egui::Frame::new()
-        .fill(theme.colors.input_bg)
+        .fill(theme.colors.filter_input_inactive_bg)
         .stroke(egui::Stroke::new(1.0, theme.colors.border))
         .corner_radius(8.0)
         .inner_margin(egui::Margin::same(6))
@@ -1633,14 +1633,14 @@ fn composer_preview(
             );
             if close_response.hovered() {
                 ui.painter()
-                    .rect_filled(close_rect, 5.0, theme.colors.hover_bg);
+                    .rect_filled(close_rect, 5.0, theme.colors.dialogs_bg_over);
             }
             ui.painter().text(
                 close_rect.center(),
                 Align2::CENTER_CENTER,
                 "×",
                 FontId::proportional(18.0),
-                theme.colors.muted,
+                theme.colors.dialogs_text_fg,
             );
             let text_width = (close_rect.left() - text_x - 8.0).max(0.0);
             list_line(
@@ -1649,7 +1649,7 @@ fn composer_preview(
                 text_width,
                 &title,
                 FontId::proportional(theme.typography.body),
-                theme.colors.accent,
+                theme.colors.window_active_text_fg,
             );
             list_line(
                 ui,
@@ -1657,7 +1657,7 @@ fn composer_preview(
                 text_width,
                 &summary,
                 FontId::proportional(theme.typography.small),
-                theme.colors.text,
+                theme.colors.window_fg,
             );
             close = close_response
                 .on_hover_text("Fechar e manter o rascunho")
@@ -5198,9 +5198,9 @@ impl PickerState {
             for tab in [PickerTab::Emoji, PickerTab::Stickers, PickerTab::Gifs] {
                 let selected = self.tab == tab;
                 let text = egui::RichText::new(tab.label()).color(if selected {
-                    crate::dev_style::current(ui.ctx()).colors.text
+                    crate::theme::current(ui.ctx()).colors.window_fg
                 } else {
-                    crate::dev_style::current(ui.ctx()).colors.muted
+                    crate::theme::current(ui.ctx()).colors.dialogs_text_fg
                 });
                 if ui.selectable_label(selected, text).clicked() {
                     self.select_tab(tab, connected, request);
@@ -5233,7 +5233,7 @@ impl PickerState {
                             .add_sized(
                                 [28.0, 27.0],
                                 egui::Button::new(*icon).fill(if selected {
-                                    crate::dev_style::current(ui.ctx()).colors.active_bg
+                                    crate::theme::current(ui.ctx()).colors.dialogs_bg_active
                                 } else {
                                     Color32::TRANSPARENT
                                 }),
@@ -5306,7 +5306,7 @@ impl PickerState {
                     ui.label(
                         egui::RichText::new(title)
                             .small()
-                            .color(crate::dev_style::current(ui.ctx()).colors.muted),
+                            .color(crate::theme::current(ui.ctx()).colors.dialogs_text_fg),
                     );
                     egui::ScrollArea::vertical()
                         .max_height(160.0)
@@ -5437,7 +5437,7 @@ impl PickerState {
                     ui.label(
                         egui::RichText::new("Busca local nos GIFs salvos")
                             .small()
-                            .color(crate::dev_style::current(ui.ctx()).colors.muted),
+                            .color(crate::theme::current(ui.ctx()).colors.dialogs_text_fg),
                     );
                 }
             }
@@ -5447,7 +5447,7 @@ impl PickerState {
 
 pub struct CacheChat {
     window_position_checked: bool,
-    dev_style: Option<crate::dev_style::Watcher>,
+    theme: Option<crate::theme::Watcher>,
     request: mpsc::Sender<Request>,
     updates: mpsc::Receiver<Update>,
     dialogs: Vec<DialogRow>,
@@ -5510,7 +5510,7 @@ pub struct CacheChat {
     layout_width: f32,
     layout_unread_index: Option<usize>,
     layout_scale: f32,
-    layout_theme: Option<crate::dev_style::Theme>,
+    layout_theme: Option<crate::theme::Theme>,
     layout_message_text_size: crate::layout::MessageTextSize,
     layout_large_emoji: bool,
     reply_highlight: Option<(MediaKey, Instant)>,
@@ -5892,9 +5892,9 @@ impl CacheChat {
         }
         let interface_scale_preference = preferences
             .interface_scale
-            .filter(|scale| crate::dev_style::INTERFACE_SCALES.contains(scale));
+            .filter(|scale| crate::theme::INTERFACE_SCALES.contains(scale));
         let interface_scale = interface_scale_preference
-            .unwrap_or_else(|| crate::dev_style::current(ctx).metrics.interface_scale);
+            .unwrap_or_else(|| crate::theme::current(ctx).metrics.interface_scale);
         let auto_lock_duration = if passcode_autolock_fixture {
             crate::layout::AutoLockDuration::FiveMinutes
         } else {
@@ -5912,7 +5912,7 @@ impl CacheChat {
         }
         .to_owned();
         if let Some(scale) = interface_scale_preference {
-            crate::dev_style::set_user_interface_scale(ctx, scale);
+            crate::theme::set_user_interface_scale(ctx, scale);
         }
         let synthetic_fixture = pinned_fixture
             || document_fixture
@@ -6082,7 +6082,7 @@ impl CacheChat {
             proxy_settings_ui::initial_proxy_settings(&preferences, proxy_settings_fixture);
         let mut app = Self {
             window_position_checked: false,
-            dev_style: dev.then(crate::dev_style::Watcher::new),
+            theme: dev.then(crate::theme::Watcher::new),
             request,
             updates,
             dialogs: Vec::new(),
@@ -7598,9 +7598,9 @@ impl CacheChat {
     }
 
     fn blocked_users_card(&mut self, ui: &mut egui::Ui) {
-        let theme = crate::dev_style::current(ui.ctx());
+        let theme = crate::theme::current(ui.ctx());
         egui::Frame::new()
-            .fill(theme.colors.input_bg)
+            .fill(theme.colors.filter_input_inactive_bg)
             .stroke(egui::Stroke::new(1.0, theme.colors.border))
             .corner_radius(10)
             .inner_margin(egui::Margin::same(18))
@@ -7615,7 +7615,7 @@ impl CacheChat {
                         } else {
                             format!("{count} blocked users")
                         };
-                        ui.label(egui::RichText::new(summary).color(theme.colors.muted));
+                        ui.label(egui::RichText::new(summary).color(theme.colors.dialogs_text_fg));
                     });
                     ui.with_layout(
                         egui::Layout::right_to_left(egui::Align::Center),
@@ -7641,7 +7641,7 @@ impl CacheChat {
                 }
                 let error = self.blocked_users_error.clone();
                 if let Some(error) = error {
-                    ui.colored_label(theme.colors.danger, error);
+                    ui.colored_label(theme.colors.attention_button_fg, error);
                     if ui.add(egui::Button::new("Retry")).clicked() {
                         self.request_blocked_users();
                     }
@@ -7660,7 +7660,7 @@ impl CacheChat {
                             if let Some(username) = &user.username {
                                 ui.label(
                                     egui::RichText::new(format!("@{username}"))
-                                        .color(theme.colors.muted),
+                                        .color(theme.colors.dialogs_text_fg),
                                 );
                             }
                         });
@@ -9578,11 +9578,11 @@ impl CacheChat {
         send_as_ready: bool,
     ) {
         let Some(voice) = self.voice.as_ref().filter(|voice| voice.peer == peer) else { return };
-        let theme = crate::dev_style::current(ui.ctx());
+        let theme = crate::theme::current(ui.ctx());
         let mut action = None;
         ui.horizontal_centered(|ui| match &voice.state {
             VoiceState::Recording(capture) => {
-                ui.colored_label(theme.colors.danger, format!("● Gravando {}", format_voice_duration(capture.elapsed())));
+                ui.colored_label(theme.colors.attention_button_fg, format!("● Gravando {}", format_voice_duration(capture.elapsed())));
                 if ui.button("Parar").clicked() { action = Some(1); }
                 if ui.button("Cancelar").clicked() { action = Some(2); }
             }
@@ -9713,8 +9713,8 @@ impl CacheChat {
             }
             ui.label(
                 egui::RichText::new("Enviar como")
-                    .size(crate::dev_style::current(ui.ctx()).typography.small)
-                    .color(crate::dev_style::current(ui.ctx()).colors.muted),
+                    .size(crate::theme::current(ui.ctx()).typography.small)
+                    .color(crate::theme::current(ui.ctx()).colors.dialogs_text_fg),
             );
             egui::ComboBox::from_id_salt(("composer-send-as", peer))
                 .selected_text(selected_label)
@@ -9745,7 +9745,7 @@ impl CacheChat {
     }
 
     fn composer(&mut self, ui: &mut Ui) {
-        let theme = crate::dev_style::current(ui.ctx());
+        let theme = crate::theme::current(ui.ctx());
         let composer_height = theme.metrics.composer_height;
         let Some(peer) = self.peer else { return };
         if !self
@@ -9946,7 +9946,7 @@ impl CacheChat {
                     _ => egui::RichText::new(label),
                 };
                 let fill = if draft.is_active(format) {
-                    theme.colors.active_bg
+                    theme.colors.dialogs_bg_active
                 } else {
                     Color32::TRANSPARENT
                 };
@@ -9966,7 +9966,7 @@ impl CacheChat {
             }
             ui.separator();
             let fill = if draft.is_active(ComposerFormat::Link) {
-                theme.colors.active_bg
+                theme.colors.dialogs_bg_active
             } else {
                 Color32::TRANSPARENT
             };
@@ -10093,7 +10093,7 @@ impl CacheChat {
                     Rect::from_center_size(attach_rect.center(), vec2(36.0, 36.0)),
                     "composer-attach",
                     Icon::Attach,
-                    theme.colors.menu_icon,
+                    theme.colors.menu_icon_fg,
                     can_attach,
                 ),
                 "Anexar arquivo",
@@ -10132,7 +10132,7 @@ impl CacheChat {
                     Rect::from_center_size(emoji_rect.center(), vec2(36.0, 36.0)),
                     "composer-emoji",
                     Icon::Emoji,
-                    theme.colors.menu_icon,
+                    theme.colors.menu_icon_fg,
                     self.sending != Some(peer) && !voice_active,
                 ),
                 "Emoji, stickers e GIFs",
@@ -10234,9 +10234,9 @@ impl CacheChat {
             if show_character_count {
                 let character_count = draft.text.chars().count();
                 let color = if character_count > COMPOSER_CHARACTER_LIMIT {
-                    theme.colors.danger
+                    theme.colors.attention_button_fg
                 } else {
-                    theme.colors.muted
+                    theme.colors.dialogs_text_fg
                 };
                 ui.add_sized(
                     [counter_width, button_size],
@@ -10281,7 +10281,7 @@ impl CacheChat {
                                     .fixed_pos(pos2(left, top))
                                     .show(ui.ctx(), |ui| {
                                         egui::Frame::new()
-                                            .fill(theme.colors.input_bg)
+                                            .fill(theme.colors.filter_input_inactive_bg)
                                             .stroke(egui::Stroke::new(1.0, theme.colors.border))
                                             .corner_radius(8.0)
                                             .inner_margin(6.0)
@@ -10296,13 +10296,13 @@ impl CacheChat {
                                                 ui.label(
                                                     egui::RichText::new(heading)
                                                         .size(theme.typography.small)
-                                                        .color(theme.colors.muted),
+                                                        .color(theme.colors.dialogs_text_fg),
                                                 );
                                                 for (index, suggestion) in
                                                     suggestions.iter().enumerate()
                                                 {
                                                     let fill = if index == self.autocomplete_index {
-                                                        theme.colors.active_bg
+                                                        theme.colors.dialogs_bg_active
                                                     } else {
                                                         Color32::TRANSPARENT
                                                     };
@@ -10313,7 +10313,7 @@ impl CacheChat {
                                                                 egui::RichText::new(
                                                                     suggestion.label.as_str(),
                                                                 )
-                                                                .color(theme.colors.text),
+                                                                .color(theme.colors.window_fg),
                                                             )
                                                             .fill(fill)
                                                             .stroke(egui::Stroke::NONE)
@@ -10431,7 +10431,7 @@ impl CacheChat {
                         Rect::from_center_size(schedule_rect.center(), vec2(36.0, 36.0)),
                         "composer-schedule-message",
                         Icon::Schedule,
-                        theme.colors.menu_icon,
+                        theme.colors.menu_icon_fg,
                         can_schedule,
                     ),
                     if can_schedule {
@@ -10460,7 +10460,7 @@ impl CacheChat {
                         Rect::from_center_size(button.center(), vec2(36.0, 36.0)),
                         "composer-voice-record",
                         Icon::Voice,
-                        theme.colors.menu_icon,
+                        theme.colors.menu_icon_fg,
                         can_record,
                     ),
                     if can_record {
@@ -10602,10 +10602,10 @@ impl CacheChat {
             ui.checkbox(&mut form.multiple_choice, "Permitir múltiplas respostas");
 
             if let Some(error) = form.validation_error() {
-                ui.colored_label(crate::dev_style::current(ui.ctx()).colors.danger, error);
+                ui.colored_label(crate::theme::current(ui.ctx()).colors.attention_button_fg, error);
             }
             if let Some(error) = &form.error {
-                ui.colored_label(crate::dev_style::current(ui.ctx()).colors.danger, error);
+                ui.colored_label(crate::theme::current(ui.ctx()).colors.attention_button_fg, error);
             }
             if fixture {
                 ui.weak("Prévia sintética · o envio está desativado.");
@@ -10683,7 +10683,7 @@ impl CacheChat {
             && self.connected
             && !self.scheduled_message_fixture
             && self.sending != Some(schedule.peer);
-        let theme = crate::dev_style::current(ctx);
+        let theme = crate::theme::current(ctx);
         let mut close = false;
         let mut send_now = false;
         let mut send_date = None;
@@ -10705,7 +10705,7 @@ impl CacheChat {
                 ui.add_space(12.0);
 
                 egui::Frame::new()
-                    .fill(theme.colors.input_bg)
+                    .fill(theme.colors.filter_input_inactive_bg)
                     .corner_radius(8)
                     .inner_margin(egui::Margin::same(10))
                     .show(ui, |ui| {
@@ -10752,10 +10752,10 @@ impl CacheChat {
                 ui.weak("Use AAAA-MM-DD e HH:MM no fuso deste dispositivo.");
                 let validation = schedule.timestamp();
                 if let Err(error) = &validation {
-                    ui.colored_label(theme.colors.danger, error);
+                    ui.colored_label(theme.colors.attention_button_fg, error);
                 }
                 if let Some(error) = &schedule.error {
-                    ui.colored_label(theme.colors.danger, error);
+                    ui.colored_label(theme.colors.attention_button_fg, error);
                 }
                 if self.scheduled_message_fixture {
                     ui.add_space(6.0);
@@ -10871,7 +10871,7 @@ impl CacheChat {
             } else {
                 format!("Excluir {} mensagens?", ids.len())
             };
-            let theme = crate::dev_style::current(ctx);
+            let theme = crate::theme::current(ctx);
             let frame = egui::Frame::popup(&ctx.global_style())
                 .fill(theme.colors.window_bg)
                 .inner_margin(egui::Margin::same(18))
@@ -10901,7 +10901,7 @@ impl CacheChat {
                                     ))
                                     .color(Color32::WHITE),
                             )
-                            .fill(theme.colors.danger)
+                            .fill(theme.colors.attention_button_fg)
                             .corner_radius(16);
                             if ui.add(delete).clicked() {
                                 let _ = self.request.send(Request::Delete { peer, ids });
@@ -11093,7 +11093,7 @@ impl CacheChat {
         let max_height = (screen.height() - 180.0).max(220.0);
         let previous = position.checked_sub(1).and_then(|index| media.get(index)).copied();
         let next = media.get(position + 1).copied();
-        let theme = crate::dev_style::current(ctx);
+        let theme = crate::theme::current(ctx);
         let colors = theme.colors;
 
         if self.media_viewer_transform.key != Some(key) {
@@ -11250,7 +11250,7 @@ impl CacheChat {
                                 let (tile, response) =
                                     ui.allocate_exact_size(vec2(58.0, 58.0), egui::Sense::click());
                                 let selected = *thumbnail_key == key;
-                                ui.painter().rect_filled(tile, 7.0, colors.active_bg);
+                                ui.painter().rect_filled(tile, 7.0, colors.dialogs_bg_active);
                                 if let Some(texture) = texture {
                                     let inner = tile.shrink(4.0);
                                     let size = texture.size_vec2().max(vec2(1.0, 1.0));
@@ -11268,7 +11268,7 @@ impl CacheChat {
                                     7.0,
                                     egui::Stroke::new(
                                         if selected { 2.5 } else { 1.0 },
-                                        if selected { colors.accent } else { colors.border },
+                                        if selected { colors.window_active_text_fg } else { colors.border },
                                     ),
                                     egui::StrokeKind::Inside,
                                 );
@@ -11287,7 +11287,7 @@ impl CacheChat {
 
             if !row.text.trim().is_empty() {
                 ui.separator();
-                ui.add(egui::Label::new(egui::RichText::new(&row.text).color(colors.text)).wrap());
+                ui.add(egui::Label::new(egui::RichText::new(&row.text).color(colors.window_fg)).wrap());
             }
             ui.horizontal(|ui| {
                 ui.label(local_time(row.date));
@@ -11457,7 +11457,7 @@ impl CacheChat {
         if !self.shortcuts_open {
             return;
         }
-        let theme = crate::dev_style::current(ctx);
+        let theme = crate::theme::current(ctx);
         let frame = egui::Frame::popup(&ctx.global_style())
             .fill(theme.colors.window_bg)
             .inner_margin(egui::Margin::same(18))
@@ -11532,9 +11532,9 @@ impl CacheChat {
     }
 
     fn shortcut_settings_panel(&mut self, ui: &mut Ui) {
-        let theme = crate::dev_style::current(ui.ctx());
+        let theme = crate::theme::current(ui.ctx());
         egui::Frame::new()
-            .fill(theme.colors.input_bg)
+            .fill(theme.colors.filter_input_inactive_bg)
             .stroke(egui::Stroke::new(1.0, theme.colors.border))
             .corner_radius(10)
             .inner_margin(egui::Margin::same(16))
@@ -11566,11 +11566,11 @@ impl CacheChat {
                         "Choose Change, then press the combination you want. Escape cancels.",
                     )
                     .small()
-                    .color(theme.colors.muted),
+                    .color(theme.colors.dialogs_text_fg),
                 );
                 if let Some(conflict) = &self.shortcut_conflict {
                     ui.add_space(6.0);
-                    ui.colored_label(theme.colors.danger, conflict);
+                    ui.colored_label(theme.colors.attention_button_fg, conflict);
                 }
                 ui.add_space(10.0);
                 ui.separator();
@@ -11594,7 +11594,7 @@ impl CacheChat {
                                                 ui.label(
                                                     egui::RichText::new("Customized")
                                                         .small()
-                                                        .color(theme.colors.accent),
+                                                        .color(theme.colors.window_active_text_fg),
                                                 );
                                             }
                                         });
@@ -11662,7 +11662,7 @@ impl CacheChat {
         if was_capturing_shortcut {
             self.capture_shortcut_input(ctx);
         }
-        let theme = crate::dev_style::current(ctx);
+        let theme = crate::theme::current(ctx);
         let screen = ctx.content_rect();
         let size = vec2(
             (screen.width() - 48.0).clamp(520.0, 780.0),
@@ -11683,7 +11683,7 @@ impl CacheChat {
                 ui.set_max_size(size);
                 ui.horizontal(|ui| {
                     egui::Frame::new()
-                        .fill(theme.colors.input_bg)
+                        .fill(theme.colors.filter_input_inactive_bg)
                         .inner_margin(egui::Margin::same(16))
                         .show(ui, |ui| {
                             ui.with_layout(
@@ -11694,7 +11694,7 @@ impl CacheChat {
                                         egui::RichText::new("SETTINGS")
                                             .size(11.0)
                                             .strong()
-                                            .color(theme.colors.muted),
+                                            .color(theme.colors.dialogs_text_fg),
                                     );
                                     ui.add_space(14.0);
                                     let search_width = ui.available_width();
@@ -11888,7 +11888,7 @@ impl CacheChat {
                                         egui::RichText::new(
                                             "Read-only details for your signed-in account. Copy values when needed.",
                                         )
-                                        .color(theme.colors.muted),
+                                        .color(theme.colors.dialogs_text_fg),
                                     );
                                 } else if self.settings_general {
                                     ui.heading("General");
@@ -11896,7 +11896,7 @@ impl CacheChat {
                                         egui::RichText::new(
                                             "Choose how Oxigram starts on this device.",
                                         )
-                                        .color(theme.colors.muted),
+                                        .color(theme.colors.dialogs_text_fg),
                                     );
                                 } else if self.settings_security {
                                     ui.heading("Privacy & Security");
@@ -11904,7 +11904,7 @@ impl CacheChat {
                                         egui::RichText::new(
                                             "Manage blocked users and when this profile locks after inactivity.",
                                         )
-                                        .color(theme.colors.muted),
+                                        .color(theme.colors.dialogs_text_fg),
                                     );
                                 } else if self.settings_notifications {
                                     ui.heading("Notifications");
@@ -11912,7 +11912,7 @@ impl CacheChat {
                                         egui::RichText::new(
                                             "Choose what appears in desktop message alerts.",
                                         )
-                                        .color(theme.colors.muted),
+                                        .color(theme.colors.dialogs_text_fg),
                                     );
                                 } else if self.settings_data_storage {
                                     ui.heading("Data and Storage");
@@ -11920,7 +11920,7 @@ impl CacheChat {
                                         egui::RichText::new(
                                             "Manage downloaded media stored on this device.",
                                         )
-                                        .color(theme.colors.muted),
+                                        .color(theme.colors.dialogs_text_fg),
                                     );
                                 } else if self.settings_proxy {
                                     ui.heading("Proxy Settings");
@@ -11928,7 +11928,7 @@ impl CacheChat {
                                         egui::RichText::new(
                                             "Choose a proxy for new Telegram connections.",
                                         )
-                                        .color(theme.colors.muted),
+                                        .color(theme.colors.dialogs_text_fg),
                                     );
                                 } else if self.settings_shortcuts {
                                     ui.heading("Keyboard Shortcuts");
@@ -11936,7 +11936,7 @@ impl CacheChat {
                                         egui::RichText::new(
                                             "Customize actions with key combinations that work for you.",
                                         )
-                                        .color(theme.colors.muted),
+                                        .color(theme.colors.dialogs_text_fg),
                                     );
                                 } else {
                                     ui.heading("Chat Settings");
@@ -11944,7 +11944,7 @@ impl CacheChat {
                                         egui::RichText::new(
                                             "Customize how messages appear in chats.",
                                         )
-                                        .color(theme.colors.muted),
+                                        .color(theme.colors.dialogs_text_fg),
                                     );
                                 }
                             });
@@ -11957,7 +11957,7 @@ impl CacheChat {
                                             egui::Button::new(
                                                 egui::RichText::new("×").size(23.0),
                                             )
-                                            .fill(theme.colors.input_bg)
+                                            .fill(theme.colors.filter_input_inactive_bg)
                                             .corner_radius(17),
                                         )
                                         .clicked();
@@ -11967,7 +11967,7 @@ impl CacheChat {
                         ui.add_space(22.0);
                         if self.settings_account {
                             egui::Frame::new()
-                                .fill(theme.colors.input_bg)
+                                .fill(theme.colors.filter_input_inactive_bg)
                                 .stroke(egui::Stroke::new(1.0, theme.colors.border))
                                 .corner_radius(10)
                                 .inner_margin(egui::Margin::same(18))
@@ -11979,7 +11979,7 @@ impl CacheChat {
                                             )
                                             .small()
                                             .strong()
-                                            .color(theme.colors.accent),
+                                            .color(theme.colors.window_active_text_fg),
                                         );
                                         ui.add_space(10.0);
                                     }
@@ -12011,7 +12011,7 @@ impl CacheChat {
                                             if let Some(username) = profile.username.as_deref() {
                                                 ui.label(
                                                     egui::RichText::new(format!("@{username}"))
-                                                        .color(theme.colors.muted),
+                                                        .color(theme.colors.dialogs_text_fg),
                                                 );
                                             }
                                         });
@@ -12034,7 +12034,7 @@ impl CacheChat {
                                             ui,
                                             "Display name",
                                             Some(profile.name.as_str()),
-                                            theme.colors.muted,
+                                            theme.colors.dialogs_text_fg,
                                         ) {
                                             ui.ctx().copy_text(value);
                                         }
@@ -12043,7 +12043,7 @@ impl CacheChat {
                                             ui,
                                             "Username",
                                             username.as_deref(),
-                                            theme.colors.muted,
+                                            theme.colors.dialogs_text_fg,
                                         ) {
                                             ui.ctx().copy_text(value);
                                         }
@@ -12052,7 +12052,7 @@ impl CacheChat {
                                             ui,
                                             "Phone",
                                             phone,
-                                            theme.colors.muted,
+                                            theme.colors.dialogs_text_fg,
                                         ) {
                                             ui.ctx().copy_text(value);
                                         }
@@ -12061,7 +12061,7 @@ impl CacheChat {
                                             ui,
                                             "Bio",
                                             bio,
-                                            theme.colors.muted,
+                                            theme.colors.dialogs_text_fg,
                                         ) {
                                             ui.ctx().copy_text(value);
                                         }
@@ -12073,7 +12073,7 @@ impl CacheChat {
                                         ui.add_space(4.0);
                                         ui.label(
                                             egui::RichText::new(error)
-                                                .color(theme.colors.muted),
+                                                .color(theme.colors.dialogs_text_fg),
                                         );
                                         ui.add_space(12.0);
                                         if ui.button("Retry").clicked() {
@@ -12090,13 +12090,13 @@ impl CacheChat {
                                             egui::RichText::new(
                                                 "Sign in to view your account details.",
                                             )
-                                            .color(theme.colors.muted),
+                                            .color(theme.colors.dialogs_text_fg),
                                         );
                                     }
                                 });
                         } else if self.settings_general {
                             egui::Frame::new()
-                                .fill(theme.colors.input_bg)
+                                .fill(theme.colors.filter_input_inactive_bg)
                                 .stroke(egui::Stroke::new(1.0, theme.colors.border))
                                 .corner_radius(10)
                                 .inner_margin(egui::Margin::same(18))
@@ -12110,12 +12110,12 @@ impl CacheChat {
                                             ui.painter().rect_filled(
                                                 checkbox,
                                                 3,
-                                                theme.colors.input_bg,
+                                                theme.colors.filter_input_inactive_bg,
                                             );
                                             ui.painter().rect_stroke(
                                                 checkbox,
                                                 3,
-                                                egui::Stroke::new(1.0, theme.colors.muted),
+                                                egui::Stroke::new(1.0, theme.colors.dialogs_text_fg),
                                                 egui::StrokeKind::Inside,
                                             );
                                             ui.label(
@@ -12142,7 +12142,7 @@ impl CacheChat {
                                         egui::RichText::new(
                                             "Start Oxigram automatically when you sign in to your device.",
                                         )
-                                        .color(theme.colors.muted),
+                                        .color(theme.colors.dialogs_text_fg),
                                     );
                                     if self.cache_only {
                                         ui.add_space(10.0);
@@ -12151,7 +12151,7 @@ impl CacheChat {
                                 });
                         } else if self.settings_security {
                             egui::Frame::new()
-                                .fill(theme.colors.input_bg)
+                                .fill(theme.colors.filter_input_inactive_bg)
                                 .stroke(egui::Stroke::new(1.0, theme.colors.border))
                                 .corner_radius(10)
                                 .inner_margin(egui::Margin::same(18))
@@ -12166,7 +12166,7 @@ impl CacheChat {
                                         egui::RichText::new(
                                             "Lock this profile after a period without keyboard, mouse, or touch input.",
                                         )
-                                        .color(theme.colors.muted),
+                                        .color(theme.colors.dialogs_text_fg),
                                     );
                                     ui.add_space(14.0);
                                     ui.horizontal(|ui| {
@@ -12193,9 +12193,9 @@ impl CacheChat {
                                             |ui| {
                                                 ui.colored_label(
                                                     if self.passcode_enabled {
-                                                        theme.colors.accent
+                                                        theme.colors.window_active_text_fg
                                                     } else {
-                                                        theme.colors.muted
+                                                        theme.colors.dialogs_text_fg
                                                     },
                                                     if self.passcode_enabled {
                                                         "Enabled"
@@ -12221,7 +12221,7 @@ impl CacheChat {
                                     };
                                     ui.label(
                                         egui::RichText::new(description)
-                                            .color(theme.colors.muted),
+                                            .color(theme.colors.dialogs_text_fg),
                                     );
                                     self.passcode_settings_controls(ui, &theme);
                                 });
@@ -12229,7 +12229,7 @@ impl CacheChat {
                             self.blocked_users_card(ui);
                         } else if self.settings_data_storage {
                             egui::Frame::new()
-                                .fill(theme.colors.input_bg)
+                                .fill(theme.colors.filter_input_inactive_bg)
                                 .stroke(egui::Stroke::new(1.0, theme.colors.border))
                                 .corner_radius(10)
                                 .inner_margin(egui::Margin::same(18))
@@ -12246,7 +12246,7 @@ impl CacheChat {
                                                 egui::RichText::new(
                                                     "Downloaded photos, videos, files, and avatars.",
                                                 )
-                                                .color(theme.colors.muted),
+                                                .color(theme.colors.dialogs_text_fg),
                                             );
                                         });
                                         ui.with_layout(
@@ -12269,7 +12269,7 @@ impl CacheChat {
                                     ui.add_space(22.0);
                                     ui.label(
                                         egui::RichText::new("Current size")
-                                            .color(theme.colors.muted),
+                                            .color(theme.colors.dialogs_text_fg),
                                     );
                                     ui.add_space(2.0);
                                     ui.label(
@@ -12283,7 +12283,7 @@ impl CacheChat {
                                             egui::RichText::new(
                                                 "Synthetic demo fixture · sample value only",
                                             )
-                                            .color(theme.colors.accent),
+                                            .color(theme.colors.window_active_text_fg),
                                         );
                                     }
                                     ui.add_space(18.0);
@@ -12296,7 +12296,7 @@ impl CacheChat {
                                         let button = egui::Button::new(
                                             egui::RichText::new(label).color(Color32::WHITE),
                                         )
-                                        .fill(theme.colors.danger)
+                                        .fill(theme.colors.attention_button_fg)
                                         .corner_radius(7);
                                         if ui
                                             .add_enabled(
@@ -12312,7 +12312,7 @@ impl CacheChat {
                                                 "Only downloaded media and cache files are removed.",
                                             )
                                             .small()
-                                            .color(theme.colors.muted),
+                                            .color(theme.colors.dialogs_text_fg),
                                         );
                                     });
                                     ui.add_space(14.0);
@@ -12320,14 +12320,14 @@ impl CacheChat {
                                         egui::RichText::new(
                                             "Message history and account data are kept. Media can be downloaded again when needed.",
                                         )
-                                        .color(theme.colors.muted),
+                                        .color(theme.colors.dialogs_text_fg),
                                     );
                                 });
                         } else if self.settings_proxy {
                             self.proxy_settings_contents(ui);
                         } else if self.settings_notifications {
                             egui::Frame::new()
-                                .fill(theme.colors.input_bg)
+                                .fill(theme.colors.filter_input_inactive_bg)
                                 .stroke(egui::Stroke::new(1.0, theme.colors.border))
                                 .corner_radius(10)
                                 .inner_margin(egui::Margin::same(16))
@@ -12337,7 +12337,7 @@ impl CacheChat {
                                         &mut self.notification_preferences.enabled,
                                         "Desktop notifications",
                                         "Show a desktop alert when a new message arrives.",
-                                        theme.colors.muted,
+                                        theme.colors.dialogs_text_fg,
                                     );
                                     ui.separator();
                                     notification_preferences_changed |= notification_option(
@@ -12345,7 +12345,7 @@ impl CacheChat {
                                         &mut self.notification_preferences.show_sender,
                                         "Show sender name",
                                         "Include the sender name in message alerts.",
-                                        theme.colors.muted,
+                                        theme.colors.dialogs_text_fg,
                                     );
                                     ui.separator();
                                     notification_preferences_changed |= notification_option(
@@ -12353,7 +12353,7 @@ impl CacheChat {
                                         &mut self.notification_preferences.show_preview,
                                         "Message preview",
                                         "Show message text in desktop alerts.",
-                                        theme.colors.muted,
+                                        theme.colors.dialogs_text_fg,
                                     );
                                     ui.separator();
                                     notification_preferences_changed |= notification_option(
@@ -12361,7 +12361,7 @@ impl CacheChat {
                                         &mut self.notification_preferences.include_muted,
                                         "Include muted chats",
                                         "Show alerts for chats muted in Telegram.",
-                                        theme.colors.muted,
+                                        theme.colors.dialogs_text_fg,
                                     );
                                 });
                             if !self.notification_preferences.show_preview {
@@ -12371,14 +12371,14 @@ impl CacheChat {
                                         "With previews off, alerts say “New message”.",
                                     )
                                     .small()
-                                    .color(theme.colors.muted),
+                                    .color(theme.colors.dialogs_text_fg),
                                 );
                             }
                         } else if self.settings_shortcuts {
                             self.shortcut_settings_panel(ui);
                         } else {
                         egui::Frame::new()
-                            .fill(theme.colors.input_bg)
+                            .fill(theme.colors.filter_input_inactive_bg)
                             .stroke(egui::Stroke::new(1.0, theme.colors.border))
                             .corner_radius(10)
                             .inner_margin(egui::Margin::same(18))
@@ -12393,14 +12393,14 @@ impl CacheChat {
                                     egui::RichText::new(
                                         "Choose the size of controls and other interface elements.",
                                     )
-                                    .color(theme.colors.muted),
+                                    .color(theme.colors.dialogs_text_fg),
                                 );
                                 ui.add_space(12.0);
                                 egui::Grid::new("interface-scale-options")
                                     .num_columns(6)
                                     .spacing(vec2(6.0, 6.0))
                                     .show(ui, |ui| {
-                                        for (index, scale) in crate::dev_style::INTERFACE_SCALES
+                                        for (index, scale) in crate::theme::INTERFACE_SCALES
                                             .into_iter()
                                             .enumerate()
                                         {
@@ -12413,7 +12413,7 @@ impl CacheChat {
                                             {
                                                 self.interface_scale = scale;
                                                 self.interface_scale_preference = Some(scale);
-                                                crate::dev_style::set_user_interface_scale(
+                                                crate::theme::set_user_interface_scale(
                                                     ui.ctx(),
                                                     scale,
                                                 );
@@ -12436,7 +12436,7 @@ impl CacheChat {
                                     egui::RichText::new(
                                         "Choose the size used for message text in your chats.",
                                     )
-                                    .color(theme.colors.muted),
+                                    .color(theme.colors.dialogs_text_fg),
                                 );
                                 ui.add_space(16.0);
                                 ui.horizontal(|ui| {
@@ -12457,7 +12457,7 @@ impl CacheChat {
                                 ui.label(
                                     egui::RichText::new("A quick message preview")
                                         .size(preview_size)
-                                        .color(theme.colors.text),
+                                        .color(theme.colors.window_fg),
                                 );
                                 ui.add_space(18.0);
                                 ui.separator();
@@ -12474,7 +12474,7 @@ impl CacheChat {
                                         toggle,
                                         12,
                                         if self.large_emoji {
-                                            theme.colors.accent
+                                            theme.colors.window_active_text_fg
                                         } else {
                                             theme.colors.border
                                         },
@@ -12501,7 +12501,7 @@ impl CacheChat {
                                             egui::RichText::new(
                                                 "Show emoji-only messages at a larger size.",
                                             )
-                                            .color(theme.colors.muted),
+                                            .color(theme.colors.dialogs_text_fg),
                                         );
                                     });
                                 });
@@ -12560,7 +12560,7 @@ impl CacheChat {
         if !self.confirm_clear_cache || !self.settings_open {
             return;
         }
-        let theme = crate::dev_style::current(ctx);
+        let theme = crate::theme::current(ctx);
         let frame = egui::Frame::popup(&ctx.global_style())
             .fill(theme.colors.window_bg)
             .inner_margin(egui::Margin::same(18))
@@ -12584,7 +12584,7 @@ impl CacheChat {
                     let clear = egui::Button::new(
                         egui::RichText::new("Clear Cache").color(Color32::WHITE),
                     )
-                    .fill(theme.colors.danger)
+                    .fill(theme.colors.attention_button_fg)
                     .corner_radius(16);
                     if ui
                         .add_enabled(!self.media_cache_clearing, clear)
@@ -13137,7 +13137,7 @@ impl CacheChat {
                 .then_with(|| a.1.to_lowercase().cmp(&b.1.to_lowercase()))
         });
 
-        let theme = crate::dev_style::current(ctx);
+        let theme = crate::theme::current(ctx);
         let frame = egui::Frame::popup(&ctx.global_style())
             .fill(theme.colors.window_bg)
             .inner_margin(egui::Margin::same(20))
@@ -13264,10 +13264,10 @@ impl CacheChat {
                     ui.weak("Conecte-se ao Telegram para salvar esta pasta.");
                 }
                 if folder_limit {
-                    ui.colored_label(theme.colors.danger, "O Telegram permite até 10 pastas.");
+                    ui.colored_label(theme.colors.attention_button_fg, "O Telegram permite até 10 pastas.");
                 }
                 if let Some(error) = editor.error.as_deref() {
-                    ui.colored_label(theme.colors.danger, error);
+                    ui.colored_label(theme.colors.attention_button_fg, error);
                 }
                 ui.add_space(12.0);
                 ui.horizontal(|ui| {
@@ -13324,7 +13324,7 @@ impl CacheChat {
     }
 
     fn contacts_page(&mut self, ui: &mut Ui) {
-        let theme = crate::dev_style::current(ui.ctx());
+        let theme = crate::theme::current(ui.ctx());
         let colors = theme.colors;
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(colors.window_bg))
@@ -13339,7 +13339,7 @@ impl CacheChat {
                     Rect::from_center_size(header.left_center() + vec2(27.0, 0.0), vec2(36.0, 36.0)),
                     "contacts-back",
                     Icon::Back,
-                    colors.menu_icon,
+                    colors.menu_icon_fg,
                     true,
                 )
                 .clicked()
@@ -13351,7 +13351,7 @@ impl CacheChat {
                     Align2::LEFT_CENTER,
                     "Contatos",
                     appearance::themed_font(ui.ctx(), appearance::STYLE_HEADING),
-                    colors.text,
+                    colors.window_fg,
                 );
                 ui.add_space(18.0);
 
@@ -13374,7 +13374,7 @@ impl CacheChat {
                         ui.next_widget_position(),
                         vec2(ui.available_width(), search_height),
                     );
-                    ui.painter().rect_filled(search, theme.metrics.search_radius, colors.input_bg);
+                    ui.painter().rect_filled(search, theme.metrics.search_radius, colors.filter_input_inactive_bg);
                     ui.scope_builder(
                         egui::UiBuilder::new().max_rect(search.shrink2(vec2(12.0, 0.0))),
                         |ui| {
@@ -13396,7 +13396,7 @@ impl CacheChat {
                         ui.vertical_centered(|ui| {
                             ui.spinner();
                             ui.add_space(10.0);
-                            ui.label(egui::RichText::new("Carregando contatos…").color(colors.muted));
+                            ui.label(egui::RichText::new("Carregando contatos…").color(colors.dialogs_text_fg));
                         });
                         return;
                     }
@@ -13405,7 +13405,7 @@ impl CacheChat {
                         ui.vertical_centered(|ui| {
                             ui.label(egui::RichText::new("Não foi possível mostrar os contatos").strong());
                             ui.add_space(6.0);
-                            ui.label(egui::RichText::new(error).color(colors.muted));
+                            ui.label(egui::RichText::new(error).color(colors.dialogs_text_fg));
                             if self.live && ui.button("Tentar novamente").clicked() {
                                 self.retry_contacts();
                             }
@@ -13415,7 +13415,7 @@ impl CacheChat {
                     if self.contacts.is_empty() {
                         ui.add_space(70.0);
                         ui.vertical_centered(|ui| {
-                            ui.label(egui::RichText::new("Nenhum contato encontrado").color(colors.muted));
+                            ui.label(egui::RichText::new("Nenhum contato encontrado").color(colors.dialogs_text_fg));
                         });
                         return;
                     }
@@ -13435,7 +13435,7 @@ impl CacheChat {
                     if visible.is_empty() {
                         ui.add_space(70.0);
                         ui.vertical_centered(|ui| {
-                            ui.label(egui::RichText::new("Nenhum contato corresponde à busca").color(colors.muted));
+                            ui.label(egui::RichText::new("Nenhum contato corresponde à busca").color(colors.dialogs_text_fg));
                         });
                         return;
                     }
@@ -13455,7 +13455,7 @@ impl CacheChat {
                                 );
                                 let painter = ui.painter().with_clip_rect(rect);
                                 if response.hovered() {
-                                    painter.rect_filled(rect, 0, colors.hover_bg);
+                                    painter.rect_filled(rect, 0, colors.dialogs_bg_over);
                                 }
                                 let online = presence_is_online(contact.presence.as_ref(), now);
                                 let avatar_size = 44.0;
@@ -13486,7 +13486,7 @@ impl CacheChat {
                                     Align2::LEFT_CENTER,
                                     &contact.title,
                                     appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_NAME),
-                                    colors.text,
+                                    colors.window_fg,
                                 );
                                 let username = contact.username.as_deref()
                                     .map(|username| format!("@{username}"))
@@ -13496,17 +13496,17 @@ impl CacheChat {
                                     Align2::LEFT_CENTER,
                                     username,
                                     appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_PREVIEW),
-                                    colors.muted,
+                                    colors.dialogs_text_fg,
                                 );
                                 if let Some(presence) = &contact.presence {
                                     let status = if online {
                                         Some(("online", ONLINE_GREEN))
                                     } else {
                                         match presence.kind {
-                                            "recently" => Some(("visto recentemente", colors.muted)),
-                                            "week" => Some(("visto esta semana", colors.muted)),
-                                            "month" => Some(("visto este mês", colors.muted)),
-                                            "offline" | "online" => Some(("offline", colors.muted)),
+                                            "recently" => Some(("visto recentemente", colors.dialogs_text_fg)),
+                                            "week" => Some(("visto esta semana", colors.dialogs_text_fg)),
+                                            "month" => Some(("visto este mês", colors.dialogs_text_fg)),
+                                            "offline" | "online" => Some(("offline", colors.dialogs_text_fg)),
                                             _ => None,
                                         }
                                     };
@@ -13533,7 +13533,7 @@ impl CacheChat {
     }
 
     fn global_search_surface(&mut self, ui: &mut Ui) {
-        let theme = crate::dev_style::current(ui.ctx());
+        let theme = crate::theme::current(ui.ctx());
         let colors = theme.colors;
         ui.spacing_mut().item_spacing.y = 0.0;
         let (header, _) = ui.allocate_exact_size(
@@ -13545,7 +13545,7 @@ impl CacheChat {
             Rect::from_center_size(header.left_center() + vec2(27.0, 0.0), vec2(36.0, 36.0)),
             "global-search-back",
             Icon::Back,
-            colors.menu_icon,
+            colors.menu_icon_fg,
             true,
         );
         if back.clicked() {
@@ -13557,7 +13557,7 @@ impl CacheChat {
             Align2::LEFT_CENTER,
             "Search",
             appearance::themed_font(ui.ctx(), appearance::STYLE_HEADING),
-            colors.text,
+            colors.window_fg,
         );
         ui.painter().hline(
             header.x_range(),
@@ -13574,13 +13574,13 @@ impl CacheChat {
                 vec2(ui.available_width(), theme.metrics.search_height),
             );
             ui.painter()
-                .rect_filled(search, theme.metrics.search_radius, colors.input_bg);
+                .rect_filled(search, theme.metrics.search_radius, colors.filter_input_inactive_bg);
             crate::icons::draw(
                 ui.painter(),
                 pos2(search.left() + 18.0, search.center().y),
                 Icon::Search,
                 16.0,
-                colors.muted,
+                colors.dialogs_text_fg,
             );
             let clear_width = if self.global_query.is_empty() { 0.0 } else { 32.0 };
             let edit_rect = Rect::from_min_max(
@@ -13613,7 +13613,7 @@ impl CacheChat {
                     clear_rect,
                     "global-search-clear",
                     Icon::Close,
-                    colors.menu_icon,
+                    colors.menu_icon_fg,
                     true,
                 )
                 .clicked();
@@ -13704,7 +13704,7 @@ impl CacheChat {
             });
             return;
         }
-        let theme = crate::dev_style::current(ui.ctx());
+        let theme = crate::theme::current(ui.ctx());
         let colors = theme.colors;
         let mut selected = None;
         for (index, chat) in self.global_chats.iter().enumerate() {
@@ -13713,7 +13713,7 @@ impl CacheChat {
                 egui::Sense::click(),
             );
             if response.hovered() {
-                ui.painter().rect_filled(rect, 0, colors.hover_bg);
+                ui.painter().rect_filled(rect, 0, colors.dialogs_bg_over);
             }
             let avatar = rect.left_top()
                 + vec2(
@@ -13735,7 +13735,7 @@ impl CacheChat {
                 text_width,
                 &chat.title,
                 appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_NAME),
-                colors.text,
+                colors.window_fg,
             );
             let subtitle = chat
                 .preview
@@ -13754,7 +13754,7 @@ impl CacheChat {
                 text_width,
                 &subtitle,
                 appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_PREVIEW),
-                colors.muted,
+                colors.dialogs_text_fg,
             );
             if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 selected = Some(index);
@@ -13792,7 +13792,7 @@ impl CacheChat {
             });
             return;
         }
-        let theme = crate::dev_style::current(ui.ctx());
+        let theme = crate::theme::current(ui.ctx());
         let colors = theme.colors;
         let mut selected = None;
         for (index, result) in self.global_messages.iter().enumerate() {
@@ -13801,7 +13801,7 @@ impl CacheChat {
                 egui::Sense::click(),
             );
             if response.hovered() {
-                ui.painter().rect_filled(rect, 0, colors.hover_bg);
+                ui.painter().rect_filled(rect, 0, colors.dialogs_bg_over);
             }
             let left = rect.left() + 16.0;
             let right = rect.right() - 14.0;
@@ -13812,7 +13812,7 @@ impl CacheChat {
                 width - 54.0,
                 &result.chat_title,
                 appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_NAME),
-                colors.text,
+                colors.window_fg,
             );
             list_line(
                 ui,
@@ -13820,7 +13820,7 @@ impl CacheChat {
                 48.0,
                 &dialog_date(result.message.date),
                 appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_DATE),
-                colors.muted,
+                colors.dialogs_text_fg,
             );
             list_line(
                 ui,
@@ -13828,7 +13828,7 @@ impl CacheChat {
                 width,
                 &result.message.sender_name,
                 appearance::themed_font(ui.ctx(), appearance::STYLE_SENDER_NAME),
-                colors.accent,
+                colors.window_active_text_fg,
             );
             let masked = chats::mask_spoilers(&result.message.text, &result.message.entities);
             let snippet: String = masked.chars().take(110).collect();
@@ -13838,7 +13838,7 @@ impl CacheChat {
                 width,
                 &snippet,
                 appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_PREVIEW),
-                colors.muted,
+                colors.dialogs_text_fg,
             );
             ui.painter().hline(
                 rect.x_range(),
@@ -13868,7 +13868,7 @@ impl CacheChat {
     }
 
     fn chats(&mut self, ui: &mut Ui) {
-        let theme = crate::dev_style::current(ui.ctx());
+        let theme = crate::theme::current(ui.ctx());
         let metrics = theme.metrics;
         let colors = theme.colors;
         let (header, _) = ui.allocate_exact_size(
@@ -13884,7 +13884,7 @@ impl CacheChat {
             } else {
                 Icon::Menu
             },
-            colors.menu_icon,
+            colors.menu_icon_fg,
             true,
         );
         if self.archived {
@@ -13897,7 +13897,7 @@ impl CacheChat {
                 Align2::LEFT_CENTER,
                 "Arquivados",
                 appearance::themed_font(ui.ctx(), appearance::STYLE_HEADING),
-                colors.text,
+                colors.window_fg,
             );
         } else {
             if menu.clicked() {
@@ -13914,21 +13914,21 @@ impl CacheChat {
                 ),
             );
             ui.painter()
-                .rect_filled(search, metrics.search_radius, colors.input_bg);
+                .rect_filled(search, metrics.search_radius, colors.filter_input_inactive_bg);
             let search_response = ui.interact(
                 search,
                 ui.scope_id().with("global-search-pill"),
                 egui::Sense::click(),
             );
             if search_response.hovered() {
-                ui.painter().rect_filled(search, metrics.search_radius, colors.hover_bg);
+                ui.painter().rect_filled(search, metrics.search_radius, colors.dialogs_bg_over);
             }
             crate::icons::draw(
                 ui.painter(),
                 pos2(search.left() + 19.0, search.center().y),
                 Icon::Search,
                 17.0,
-                colors.muted,
+                colors.dialogs_text_fg,
             );
             list_line(
                 ui,
@@ -13936,7 +13936,7 @@ impl CacheChat {
                 search.width() - 46.0,
                 "Search",
                 appearance::themed_font(ui.ctx(), appearance::STYLE_SMALL),
-                colors.muted,
+                colors.dialogs_text_fg,
             );
             if search_response.on_hover_cursor(egui::CursorIcon::Text).clicked() {
                 self.enter_global_search();
@@ -14031,7 +14031,7 @@ impl CacheChat {
                     egui::Sense::click(),
                 );
             if response.hovered() {
-                ui.painter().rect_filled(rect, 0, colors.hover_bg);
+                ui.painter().rect_filled(rect, 0, colors.dialogs_bg_over);
             }
             let avatar = rect.left_top()
                 + vec2(
@@ -14044,7 +14044,7 @@ impl CacheChat {
                 Align2::LEFT_TOP,
                 "Arquivados",
                 appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_NAME),
-                colors.text,
+                colors.window_fg,
             );
             if let Some(last) = self
                 .dialogs
@@ -14058,7 +14058,7 @@ impl CacheChat {
                     rect.width() - metrics.dialog_name_left - 44.0,
                     dialog_title(last),
                     appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_PREVIEW),
-                    colors.muted,
+                    colors.dialogs_text_fg,
                 );
             }
             let unread = self
@@ -14113,9 +14113,9 @@ impl CacheChat {
                             rect,
                             0,
                                 if active {
-                                    colors.bubble_out
+                                    colors.msg_out_bg
                                 } else {
-                                    colors.hover_bg
+                                    colors.dialogs_bg_over
                                 },
                         );
                     }
@@ -14181,7 +14181,7 @@ impl CacheChat {
                             .layout_no_wrap(
                                 date.clone(),
                                 appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_DATE),
-                                colors.muted,
+                                colors.dialogs_text_fg,
                             )
                         .size()
                         .x;
@@ -14194,9 +14194,9 @@ impl CacheChat {
                         if show_online_presence {
                             ONLINE_GREEN
                         } else if active {
-                            colors.text
+                            colors.window_fg
                         } else {
-                            colors.muted
+                            colors.dialogs_text_fg
                         },
                     );
                         let mut status_right =
@@ -14212,7 +14212,7 @@ impl CacheChat {
                                     ),
                                 icon,
                                 13.0,
-                                colors.muted,
+                                colors.dialogs_text_fg,
                             );
                             status_right -= 15.0;
                         }
@@ -14228,14 +14228,14 @@ impl CacheChat {
                             name_width,
                             title,
                             appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_NAME),
-                            colors.text,
+                            colors.window_fg,
                         );
                     if row.details.verified {
                         let measured = p
                                 .layout_no_wrap(
                                     title.to_owned(),
                                     appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_NAME),
-                                    colors.text,
+                                    colors.window_fg,
                                 )
                             .size()
                             .x;
@@ -14245,11 +14245,11 @@ impl CacheChat {
                                 &p,
                                 pos2(badge_x, left.y + 8.0),
                                     if active {
-                                        colors.bubble_out
+                                        colors.msg_out_bg
                                     } else {
                                         colors.window_bg
                                     },
-                                colors.window_active,
+                                colors.window_bg_active,
                             );
                         }
                     }
@@ -14294,11 +14294,11 @@ impl CacheChat {
                         &preview,
                         appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_PREVIEW),
                             if typing_preview.is_some() {
-                                colors.accent
+                                colors.window_active_text_fg
                             } else if active {
-                                colors.text_out
+                                colors.history_text_out_fg
                             } else {
-                                colors.muted
+                                colors.dialogs_text_fg
                             },
                     );
                     if mentions {
@@ -14313,7 +14313,7 @@ impl CacheChat {
                             ),
                             vec2(18.0, 19.0),
                         );
-                        p.rect_filled(mention, 9, colors.badge);
+                        p.rect_filled(mention, 9, colors.dialogs_unread_bg);
                         p.text(
                             mention.center(),
                             Align2::CENTER_CENTER,
@@ -14483,7 +14483,7 @@ impl CacheChat {
         if self.at_bottom || self.history.is_empty() {
             return;
         }
-        let theme = crate::dev_style::current(ctx);
+        let theme = crate::theme::current(ctx);
         let colors = theme.colors;
         let count = self.new_message_count;
         let label = (count > 0).then(|| format!("{count} novas mensagens"));
@@ -14505,9 +14505,9 @@ impl CacheChat {
                     rect,
                     21.0,
                     if response.hovered() {
-                        colors.hover_bg
+                        colors.dialogs_bg_over
                     } else {
-                        colors.input_bg
+                        colors.filter_input_inactive_bg
                     },
                 );
                 ui.painter().rect_stroke(
@@ -14522,14 +14522,14 @@ impl CacheChat {
                         Align2::LEFT_CENTER,
                         label,
                         appearance::themed_font(ctx, appearance::STYLE_SMALL),
-                        colors.text,
+                        colors.window_fg,
                     );
                     crate::icons::draw(
                         ui.painter(),
                         rect.right_center() - vec2(19.0, 0.0),
                         Icon::DownArrow,
                         18.0,
-                        colors.menu_icon,
+                        colors.menu_icon_fg,
                     );
                 } else {
                     crate::icons::draw(
@@ -14537,7 +14537,7 @@ impl CacheChat {
                         rect.center(),
                         Icon::DownArrow,
                         20.0,
-                        colors.menu_icon,
+                        colors.menu_icon_fg,
                     );
                 }
                 response
@@ -14572,7 +14572,7 @@ impl CacheChat {
         let Some(peer) = self.peer else {
             return;
         };
-        let theme = crate::dev_style::current(ui.ctx());
+        let theme = crate::theme::current(ui.ctx());
         let colors = theme.colors;
         let count = self.pinned.rows.len();
         let title = if count > 1 {
@@ -14586,7 +14586,7 @@ impl CacheChat {
             rect,
             0,
             if response.hovered() {
-                colors.hover_bg
+                colors.dialogs_bg_over
             } else {
                 colors.window_bg
             },
@@ -14594,7 +14594,7 @@ impl CacheChat {
         ui.painter().rect_filled(
             Rect::from_min_size(rect.left_top() + vec2(14.0, 8.0), vec2(2.0, rect.height() - 16.0)),
             1,
-            colors.accent,
+            colors.window_active_text_fg,
         );
         list_line(
             ui,
@@ -14602,7 +14602,7 @@ impl CacheChat {
             rect.width() - 40.0,
             &title,
             appearance::themed_font(ui.ctx(), appearance::STYLE_SMALL),
-            colors.accent,
+            colors.window_active_text_fg,
         );
         list_line(
             ui,
@@ -14610,7 +14610,7 @@ impl CacheChat {
             rect.width() - 40.0,
             &preview,
             appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_PREVIEW),
-            colors.text,
+            colors.window_fg,
         );
         ui.painter().hline(
             rect.x_range(),
@@ -14631,7 +14631,7 @@ impl CacheChat {
         &mut self,
         ui: &mut Ui,
         peer: i64,
-        colors: crate::dev_style::Palette,
+        colors: crate::theme::Palette,
     ) {
         ui.separator();
         ui.label("Mídia compartilhada");
@@ -14673,7 +14673,7 @@ impl CacheChat {
             } else {
                 "Não foi possível atualizar. Exibindo o histórico carregado.".to_owned()
             };
-            ui.colored_label(colors.muted, message);
+            ui.colored_label(colors.dialogs_text_fg, message);
             if ui.button("Tentar novamente").clicked() {
                 self.shared_media.remove(&key);
                 self.load_shared_media(peer, tab);
@@ -14709,7 +14709,7 @@ impl CacheChat {
                 egui::Sense::click(),
             );
             if response.hovered() {
-                ui.painter().rect_filled(rect, 6, colors.hover_bg);
+                ui.painter().rect_filled(rect, 6, colors.dialogs_bg_over);
             }
             let thumb = Rect::from_min_size(rect.left_top() + vec2(4.0, 4.0), vec2(44.0, 44.0));
             let texture = if image_message(row) || row.kind == "gif" {
@@ -14722,13 +14722,13 @@ impl CacheChat {
                     .corner_radius(6)
                     .paint_at(ui, thumb);
             } else {
-                ui.painter().rect_filled(thumb, 6, colors.active_bg);
+                ui.painter().rect_filled(thumb, 6, colors.dialogs_bg_active);
                 crate::icons::draw(
                     ui.painter(),
                     thumb.center(),
                     tab.icon(),
                     22.0,
-                    colors.accent,
+                    colors.window_active_text_fg,
                 );
             }
             let title = pinned_preview(row);
@@ -14743,7 +14743,7 @@ impl CacheChat {
                 rect.width() - 66.0,
                 &title,
                 appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_PREVIEW),
-                colors.text,
+                colors.window_fg,
             );
             list_line(
                 ui,
@@ -14751,7 +14751,7 @@ impl CacheChat {
                 rect.width() - 66.0,
                 &detail,
                 appearance::themed_font(ui.ctx(), appearance::STYLE_SMALL),
-                colors.muted,
+                colors.dialogs_text_fg,
             );
             if response
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
@@ -14764,7 +14764,7 @@ impl CacheChat {
     }
 
     fn info_panel(&mut self, ui: &mut Ui) {
-        let theme = crate::dev_style::current(ui.ctx());
+        let theme = crate::theme::current(ui.ctx());
         let colors = theme.colors;
         let dialog = self
             .peer
@@ -14785,14 +14785,14 @@ impl CacheChat {
             Align2::LEFT_CENTER,
             "Informações",
             appearance::themed_font(ui.ctx(), appearance::STYLE_TITLE),
-            colors.text,
+            colors.window_fg,
         );
         let close = icon_button(
             ui,
             Rect::from_center_size(header.right_center() - vec2(24.0, 0.0), vec2(36.0, 36.0)),
             "close-chat-info",
             Icon::Close,
-            colors.menu_icon,
+            colors.menu_icon_fg,
             true,
         );
         if close.clicked() {
@@ -14900,7 +14900,7 @@ impl CacheChat {
                         ui.label(
                             egui::RichText::new(dialog_title(&dialog))
                                 .font(appearance::themed_font(ui.ctx(), appearance::STYLE_HEADING))
-                                .color(colors.text),
+                                .color(colors.window_fg),
                         );
                         if dialog.kind == "user"
                             && let Some(presence) = dialog.presence.as_ref()
@@ -14910,7 +14910,7 @@ impl CacheChat {
                                 ui.label(
                                     egui::RichText::new(status)
                                         .small()
-                                        .color(if online { ONLINE_GREEN } else { colors.muted }),
+                                        .color(if online { ONLINE_GREEN } else { colors.dialogs_text_fg }),
                                 );
                             }
                         }
@@ -14923,7 +14923,7 @@ impl CacheChat {
                             _ => "Conversa",
                         });
                         if let Some(username) = peer_info_username.as_deref() {
-                            ui.label(egui::RichText::new(format!("@{username}")).color(colors.muted));
+                            ui.label(egui::RichText::new(format!("@{username}")).color(colors.dialogs_text_fg));
                         }
                     });
                     ui.add_space(12.0);
@@ -14937,14 +14937,14 @@ impl CacheChat {
                             &mut notifications_enabled,
                             "Notificações",
                             "Permitir alertas para esta conversa.",
-                            colors.muted,
+                            colors.dialogs_text_fg,
                         );
                     });
                     if !can_change_notifications {
                         ui.label(
                             egui::RichText::new("Conecte-se para alterar notificações")
                                 .small()
-                                .color(colors.muted),
+                                .color(colors.dialogs_text_fg),
                         );
                     }
                     if notifications_changed && can_change_notifications {
@@ -14995,7 +14995,7 @@ impl CacheChat {
                     if let Some(invite_link) = &peer_info_invite_link {
                         ui.label("Link de convite");
                         ui.hyperlink_to(
-                            egui::RichText::new(invite_link).color(colors.link_in),
+                            egui::RichText::new(invite_link).color(colors.history_link_in_fg),
                             invite_link,
                         );
                         ui.add_space(8.0);
@@ -15003,7 +15003,7 @@ impl CacheChat {
                     if !peer_info_loaded {
                         if let Some(error) = peer_info_error {
                             ui.colored_label(
-                                colors.muted,
+                                colors.dialogs_text_fg,
                                 format!("Detalhes indisponíveis: {error}"),
                             );
                             if ui.button("Tentar novamente").clicked() {
@@ -15087,7 +15087,7 @@ impl CacheChat {
                                                     |ui| {
                                                         ui.label(
                                                             egui::RichText::new(detail)
-                                                                .color(colors.muted),
+                                                                .color(colors.dialogs_text_fg),
                                                         );
                                                     },
                                                 );
@@ -15098,7 +15098,7 @@ impl CacheChat {
                             }
                         } else if let Some(error) = group_members_error {
                             ui.colored_label(
-                                colors.muted,
+                                colors.dialogs_text_fg,
                                 format!("Membros indisponíveis: {error}"),
                             );
                             if ui.button("Tentar novamente").clicked() {
@@ -15150,7 +15150,7 @@ impl CacheChat {
     }
 
     fn conversation(&mut self, ui: &mut Ui, show_back: bool, can_open_info: bool) {
-        let theme = crate::dev_style::current(ui.ctx());
+        let theme = crate::theme::current(ui.ctx());
         let metrics = theme.metrics;
         let colors = theme.colors;
         let (header, _) = ui.allocate_exact_size(
@@ -15192,7 +15192,7 @@ impl CacheChat {
                 Rect::from_center_size(header.left_center() + vec2(27.0, 0.0), vec2(36.0, 36.0)),
                 "back-to-dialogs",
                 Icon::Back,
-                colors.menu_icon,
+                colors.menu_icon_fg,
                 true,
             );
             if back.clicked() {
@@ -15257,7 +15257,7 @@ impl CacheChat {
             title_width,
             title,
             appearance::themed_font(ui.ctx(), appearance::STYLE_TITLE),
-            colors.text,
+            colors.window_fg,
         );
         if let Some(activity) = self.connection_activity {
             let label = match activity {
@@ -15271,12 +15271,12 @@ impl CacheChat {
             ui.scope_builder(egui::UiBuilder::new().max_rect(status_rect), |ui| {
                 ui.horizontal_centered(|ui| {
                     ui.spacing_mut().item_spacing.x = 5.0;
-                    ui.add(egui::Spinner::new().size(12.0).color(colors.accent));
+                    ui.add(egui::Spinner::new().size(12.0).color(colors.window_active_text_fg));
                     ui.add(
                         egui::Label::new(
                             egui::RichText::new(label)
                                 .small()
-                                .color(colors.accent),
+                                .color(colors.window_active_text_fg),
                         )
                         .truncate(),
                     );
@@ -15289,7 +15289,7 @@ impl CacheChat {
                 title_width,
                 &status,
                 appearance::themed_font(ui.ctx(), appearance::STYLE_SMALL),
-                colors.muted,
+                colors.dialogs_text_fg,
             );
         }
         let menu = icon_button(
@@ -15297,7 +15297,7 @@ impl CacheChat {
             Rect::from_center_size(header.right_center() - vec2(24.0, 0.0), vec2(36.0, 36.0)),
             "chat-menu",
             Icon::More,
-            colors.menu_icon,
+            colors.menu_icon_fg,
             true,
         );
         if menu.clicked() {
@@ -15377,7 +15377,7 @@ impl CacheChat {
                     ),
                     "chat-info",
                     Icon::InfoSidebar,
-                    colors.menu_icon,
+                    colors.menu_icon_fg,
                     true,
                 ),
                 if can_open_info {
@@ -15405,7 +15405,7 @@ impl CacheChat {
                     ),
                     "chat-search",
                     Icon::Search,
-                    colors.menu_icon,
+                    colors.menu_icon_fg,
                     true,
                 ),
                 "Buscar na conversa",
@@ -15422,7 +15422,7 @@ impl CacheChat {
             ui.colored_label(Color32::LIGHT_RED, error);
         }
         if self.peer.is_some() {
-            let composer_height = crate::dev_style::current(ui.ctx()).metrics.composer_height;
+            let composer_height = crate::theme::current(ui.ctx()).metrics.composer_height;
             let composing_edit = self.composing.is_some_and(|(_, editing)| editing);
             let closed_edit_draft = self
                 .peer
@@ -15509,17 +15509,17 @@ impl CacheChat {
         };
         if has_unread && read_inbox.is_none() {
             ui.colored_label(
-                colors.muted,
+                colors.dialogs_text_fg,
                 "Limite de leitura indisponível; não é possível localizar mensagens não lidas no cache.",
             );
         } else if has_unread && !unread_history_is_complete {
             ui.colored_label(
-                colors.muted,
+                colors.dialogs_text_fg,
                 "Carregue mensagens anteriores para localizar a primeira mensagem não lida.",
             );
         } else if has_unread && unread_index.is_none() {
             ui.colored_label(
-                colors.muted,
+                colors.dialogs_text_fg,
                 "O limite de leitura está carregado, mas não há mensagem recebida não lida no histórico.",
             );
         }
@@ -15700,11 +15700,11 @@ impl CacheChat {
         style.spacing.scroll.bar_inner_margin = 0.0;
         style.spacing.scroll.bar_outer_margin = 0.0;
         style.spacing.scroll.foreground_color = true;
-        style.visuals.widgets.noninteractive.fg_stroke.color = colors.history_scrollbar_handle;
-        style.visuals.widgets.inactive.fg_stroke.color = colors.history_scrollbar_handle;
-        style.visuals.widgets.hovered.fg_stroke.color = colors.history_scrollbar_handle;
-        style.visuals.widgets.active.fg_stroke.color = colors.history_scrollbar_handle;
-        style.visuals.extreme_bg_color = colors.history_scrollbar_track;
+        style.visuals.widgets.noninteractive.fg_stroke.color = colors.history_scroll_bar_bg;
+        style.visuals.widgets.inactive.fg_stroke.color = colors.history_scroll_bar_bg;
+        style.visuals.widgets.hovered.fg_stroke.color = colors.history_scroll_bar_bg;
+        style.visuals.widgets.active.fg_stroke.color = colors.history_scroll_bar_bg;
+        style.visuals.extreme_bg_color = colors.history_scroll_bg;
         scroll = scroll.scroll_bar_visibility(
             egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
         );
@@ -15867,12 +15867,12 @@ impl CacheChat {
                     ui.painter().rect_filled(
                         bounds,
                         10,
-                        colors.accent.gamma_multiply(0.12),
+                        colors.window_active_text_fg.gamma_multiply(0.12),
                     );
                     ui.painter().rect_stroke(
                         bounds,
                         10,
-                        egui::Stroke::new(1.5, colors.accent.gamma_multiply(0.75)),
+                        egui::Stroke::new(1.5, colors.window_active_text_fg.gamma_multiply(0.75)),
                         egui::StrokeKind::Inside,
                     );
                 }
@@ -16030,11 +16030,11 @@ impl CacheChat {
                 if !self.selection.is_empty() {
                     if self.selection.contains(&row.id) {
                         ui.painter()
-                            .rect_filled(bounds, 10, colors.accent.gamma_multiply(0.2));
+                            .rect_filled(bounds, 10, colors.window_active_text_fg.gamma_multiply(0.2));
                         ui.painter().rect_stroke(
                             bounds,
                             10,
-                            egui::Stroke::new(2.0, colors.accent),
+                            egui::Stroke::new(2.0, colors.window_active_text_fg),
                             egui::StrokeKind::Inside,
                         );
                     }
@@ -16442,7 +16442,7 @@ impl CacheChat {
     }
 
     fn phone_entry_screen(&mut self, ui: &mut Ui) {
-        let theme = crate::dev_style::current(ui.ctx());
+        let theme = crate::theme::current(ui.ctx());
         let available = ui.available_size();
         let card_width = available.x.min(440.0).max(300.0);
         let top_space = ((available.y - 540.0) * 0.5).max(20.0);
@@ -16452,7 +16452,7 @@ impl CacheChat {
                 ui.vertical_centered(|ui| {
                     ui.add_space(top_space);
                     egui::Frame::new()
-                        .fill(theme.colors.input_bg)
+                        .fill(theme.colors.filter_input_inactive_bg)
                         .stroke(egui::Stroke::new(1.0, theme.colors.border))
                         .corner_radius(18)
                         .inner_margin(egui::Margin::same(30))
@@ -16462,14 +16462,14 @@ impl CacheChat {
                                 ui.label(
                                     egui::RichText::new("✈")
                                         .size(40.0)
-                                        .color(theme.colors.accent),
+                                        .color(theme.colors.window_active_text_fg),
                                 );
                                 ui.add_space(5.0);
                                 ui.heading("Telegram");
                                 ui.add_space(3.0);
                                 ui.label(
                                     egui::RichText::new("Sign in with your phone number")
-                                        .color(theme.colors.muted),
+                                        .color(theme.colors.dialogs_text_fg),
                                 );
                                 if self.phone_login_fixture {
                                     ui.add_space(12.0);
@@ -16477,7 +16477,7 @@ impl CacheChat {
                                         egui::RichText::new("PREVIEW · SYNTHETIC SAMPLE ONLY")
                                             .small()
                                             .strong()
-                                            .color(theme.colors.accent),
+                                            .color(theme.colors.window_active_text_fg),
                                     );
                                 }
                                 ui.add_space(28.0);
@@ -16488,7 +16488,7 @@ impl CacheChat {
                                         ui.label(
                                             egui::RichText::new("Country")
                                                 .small()
-                                                .color(theme.colors.muted),
+                                                .color(theme.colors.dialogs_text_fg),
                                         );
                                         let country = crate::countries::by_iso(
                                             &self.phone_country_iso,
@@ -16564,7 +16564,7 @@ impl CacheChat {
                                         ui.label(
                                             egui::RichText::new("Phone number")
                                                 .small()
-                                                .color(theme.colors.muted),
+                                                .color(theme.colors.dialogs_text_fg),
                                         );
                                         let country = crate::countries::by_iso(
                                             &self.phone_country_iso,
@@ -16612,18 +16612,18 @@ impl CacheChat {
                                                 "We’ll send a login code to this number.",
                                             )
                                             .small()
-                                            .color(theme.colors.muted),
+                                            .color(theme.colors.dialogs_text_fg),
                                         );
                                         if let Some(error) = &self.phone_error {
                                             ui.add_space(8.0);
-                                            ui.colored_label(theme.colors.danger, error);
+                                            ui.colored_label(theme.colors.attention_button_fg, error);
                                         }
                                         if self.phone_login_stage
                                             == Some(PhoneLoginStage::NeedsKeys)
                                         {
                                             ui.add_space(8.0);
                                             ui.colored_label(
-                                                theme.colors.danger,
+                                                theme.colors.attention_button_fg,
                                                 "API keys are not configured for this profile.",
                                             );
                                         }
@@ -16643,7 +16643,7 @@ impl CacheChat {
                                         let next = ui.add_enabled(
                                             can_request,
                                             egui::Button::new("Next")
-                                                .fill(theme.colors.active_button)
+                                                .fill(theme.colors.active_button_bg)
                                                 .min_size(vec2(ui.available_width(), 46.0)),
                                         );
                                         if next.clicked() {
@@ -16653,7 +16653,7 @@ impl CacheChat {
                                         ui.label(
                                             egui::RichText::new("or")
                                                 .small()
-                                                .color(theme.colors.muted),
+                                                .color(theme.colors.dialogs_text_fg),
                                         );
                                         ui.add_space(6.0);
                                         let can_start_qr = !self.phone_login_fixture
@@ -16675,7 +16675,7 @@ impl CacheChat {
                                                     "This preview is inert. No login request will be sent.",
                                                 )
                                                 .small()
-                                                .color(theme.colors.muted),
+                                                .color(theme.colors.dialogs_text_fg),
                                             );
                                         }
                                     },
@@ -16687,7 +16687,7 @@ impl CacheChat {
     }
 
     fn qr_login_screen(&mut self, ui: &mut Ui) {
-        let theme = crate::dev_style::current(ui.ctx());
+        let theme = crate::theme::current(ui.ctx());
         let available = ui.available_size();
         let card_width = available.x.min(480.0).max(320.0);
         let top_space = ((available.y - 700.0) * 0.5).max(12.0);
@@ -16702,7 +16702,7 @@ impl CacheChat {
                 ui.vertical_centered(|ui| {
                     ui.add_space(top_space);
                     egui::Frame::new()
-                        .fill(theme.colors.input_bg)
+                        .fill(theme.colors.filter_input_inactive_bg)
                         .stroke(egui::Stroke::new(1.0, theme.colors.border))
                         .corner_radius(18)
                         .inner_margin(egui::Margin::same(20))
@@ -16712,7 +16712,7 @@ impl CacheChat {
                                 ui.label(
                                     egui::RichText::new("▦")
                                         .size(38.0)
-                                        .color(theme.colors.accent),
+                                        .color(theme.colors.window_active_text_fg),
                                 );
                                 ui.add_space(5.0);
                                 ui.heading("Sign in with QR code");
@@ -16721,7 +16721,7 @@ impl CacheChat {
                                     egui::RichText::new(
                                         "Scan with Telegram on your phone",
                                     )
-                                    .color(theme.colors.muted),
+                                    .color(theme.colors.dialogs_text_fg),
                                 );
                                 if self.phone_login_fixture {
                                     ui.add_space(10.0);
@@ -16729,7 +16729,7 @@ impl CacheChat {
                                         egui::RichText::new("PREVIEW · SYNTHETIC SAMPLE ONLY")
                                             .small()
                                             .strong()
-                                            .color(theme.colors.accent),
+                                            .color(theme.colors.window_active_text_fg),
                                     );
                                 }
 
@@ -16741,7 +16741,7 @@ impl CacheChat {
                                         egui::RichText::new("NONFUNCTIONAL QR PLACEHOLDER")
                                             .small()
                                             .strong()
-                                            .color(theme.colors.danger),
+                                            .color(theme.colors.attention_button_fg),
                                     );
                                 } else if remaining.is_some_and(|seconds| seconds > 0)
                                     && let Some(path) = &self.qr_login_path
@@ -16755,21 +16755,21 @@ impl CacheChat {
                                         } else {
                                             "Your QR code has expired."
                                         })
-                                        .color(theme.colors.muted),
+                                        .color(theme.colors.dialogs_text_fg),
                                     );
                                     ui.add_space(12.0);
                                 }
 
                                 ui.add_space(6.0);
                                 if let Some(error) = &self.qr_login_error {
-                                    ui.colored_label(theme.colors.danger, error);
+                                    ui.colored_label(theme.colors.attention_button_fg, error);
                                 } else if self.phone_login_fixture {
                                     ui.label(
                                         egui::RichText::new(
                                             "This preview is inert. No QR token or login request was created.",
                                         )
                                         .small()
-                                        .color(theme.colors.muted),
+                                        .color(theme.colors.dialogs_text_fg),
                                     );
                                 } else if let Some(seconds) = remaining {
                                     if seconds > 0 {
@@ -16778,13 +16778,13 @@ impl CacheChat {
                                                 "QR code expires in {seconds} seconds"
                                             ))
                                             .small()
-                                            .color(theme.colors.muted),
+                                            .color(theme.colors.dialogs_text_fg),
                                         );
                                     } else {
                                         ui.label(
                                             egui::RichText::new("QR code expired")
                                                 .small()
-                                                .color(theme.colors.danger),
+                                                .color(theme.colors.attention_button_fg),
                                         );
                                     }
                                 } else if self.login_request_pending {
@@ -16802,7 +16802,7 @@ impl CacheChat {
                                     } else {
                                         "Refresh QR code"
                                     })
-                                    .fill(theme.colors.active_button)
+                                    .fill(theme.colors.active_button_bg)
                                     .min_size(vec2(ui.available_width(), 44.0)),
                                 );
                                 if refresh.clicked() {
@@ -16824,7 +16824,7 @@ impl CacheChat {
     }
 
     fn login_code_screen(&mut self, ui: &mut Ui) {
-        let theme = crate::dev_style::current(ui.ctx());
+        let theme = crate::theme::current(ui.ctx());
         let available = ui.available_size();
         let card_width = available.x.min(440.0).max(300.0);
         let top_space = ((available.y - 500.0) * 0.5).max(20.0);
@@ -16834,7 +16834,7 @@ impl CacheChat {
                 ui.vertical_centered(|ui| {
                     ui.add_space(top_space);
                     egui::Frame::new()
-                        .fill(theme.colors.input_bg)
+                        .fill(theme.colors.filter_input_inactive_bg)
                         .stroke(egui::Stroke::new(1.0, theme.colors.border))
                         .corner_radius(18)
                         .inner_margin(egui::Margin::same(30))
@@ -16844,7 +16844,7 @@ impl CacheChat {
                                 ui.label(
                                     egui::RichText::new("✉")
                                         .size(38.0)
-                                        .color(theme.colors.accent),
+                                        .color(theme.colors.window_active_text_fg),
                                 );
                                 ui.add_space(8.0);
                                 ui.heading("Enter login code");
@@ -16857,7 +16857,7 @@ impl CacheChat {
                                 );
                                 ui.label(
                                     egui::RichText::new(sent_to)
-                                        .color(theme.colors.muted),
+                                        .color(theme.colors.dialogs_text_fg),
                                 );
                                 if self.phone_login_fixture {
                                     ui.add_space(12.0);
@@ -16865,7 +16865,7 @@ impl CacheChat {
                                         egui::RichText::new("PREVIEW · SYNTHETIC SAMPLE ONLY")
                                             .small()
                                             .strong()
-                                            .color(theme.colors.accent),
+                                            .color(theme.colors.window_active_text_fg),
                                     );
                                 }
                                 ui.add_space(26.0);
@@ -16875,7 +16875,7 @@ impl CacheChat {
                                         ui.label(
                                             egui::RichText::new("Login code")
                                                 .small()
-                                                .color(theme.colors.muted),
+                                                .color(theme.colors.dialogs_text_fg),
                                         );
                                         let code_edit = ui.add_sized(
                                             vec2(ui.available_width(), 46.0),
@@ -16891,11 +16891,11 @@ impl CacheChat {
                                         ui.label(
                                             egui::RichText::new("Check your Telegram messages.")
                                                 .small()
-                                                .color(theme.colors.muted),
+                                                .color(theme.colors.dialogs_text_fg),
                                         );
                                         if let Some(error) = &self.phone_error {
                                             ui.add_space(10.0);
-                                            ui.colored_label(theme.colors.danger, error);
+                                            ui.colored_label(theme.colors.attention_button_fg, error);
                                         }
                                         if self.login_request_pending {
                                             ui.add_space(12.0);
@@ -16910,7 +16910,7 @@ impl CacheChat {
                                         let submit = ui.add_enabled(
                                             can_submit,
                                             egui::Button::new("Continue")
-                                                .fill(theme.colors.active_button)
+                                                .fill(theme.colors.active_button_bg)
                                                 .min_size(vec2(ui.available_width(), 46.0)),
                                         );
                                         if submit.clicked() {
@@ -16933,7 +16933,7 @@ impl CacheChat {
                                                     "This preview is inert. No code will be submitted.",
                                                 )
                                                 .small()
-                                                .color(theme.colors.muted),
+                                                .color(theme.colors.dialogs_text_fg),
                                             );
                                         }
                                     },
@@ -16945,7 +16945,7 @@ impl CacheChat {
     }
 
     fn login_password_screen(&mut self, ui: &mut Ui) {
-        let theme = crate::dev_style::current(ui.ctx());
+        let theme = crate::theme::current(ui.ctx());
         let available = ui.available_size();
         let card_width = available.x.min(440.0).max(300.0);
         let top_space = ((available.y - 500.0) * 0.5).max(20.0);
@@ -16955,7 +16955,7 @@ impl CacheChat {
                 ui.vertical_centered(|ui| {
                     ui.add_space(top_space);
                     egui::Frame::new()
-                        .fill(theme.colors.input_bg)
+                        .fill(theme.colors.filter_input_inactive_bg)
                         .stroke(egui::Stroke::new(1.0, theme.colors.border))
                         .corner_radius(18)
                         .inner_margin(egui::Margin::same(30))
@@ -16965,14 +16965,14 @@ impl CacheChat {
                                 ui.label(
                                     egui::RichText::new("🔒")
                                         .size(38.0)
-                                        .color(theme.colors.accent),
+                                        .color(theme.colors.window_active_text_fg),
                                 );
                                 ui.add_space(8.0);
                                 ui.heading("Two-Step Verification");
                                 ui.add_space(6.0);
                                 ui.label(
                                     egui::RichText::new("Enter your cloud password")
-                                        .color(theme.colors.muted),
+                                        .color(theme.colors.dialogs_text_fg),
                                 );
                                 if self.phone_login_fixture {
                                     ui.add_space(12.0);
@@ -16980,7 +16980,7 @@ impl CacheChat {
                                         egui::RichText::new("PREVIEW · SYNTHETIC SAMPLE ONLY")
                                             .small()
                                             .strong()
-                                            .color(theme.colors.accent),
+                                            .color(theme.colors.window_active_text_fg),
                                     );
                                 }
                                 ui.add_space(26.0);
@@ -16991,14 +16991,14 @@ impl CacheChat {
                                             ui.label(
                                                 egui::RichText::new(format!("Hint: {hint}"))
                                                     .small()
-                                                    .color(theme.colors.muted),
+                                                    .color(theme.colors.dialogs_text_fg),
                                             );
                                             ui.add_space(10.0);
                                         }
                                         ui.label(
                                             egui::RichText::new("Password")
                                                 .small()
-                                                .color(theme.colors.muted),
+                                                .color(theme.colors.dialogs_text_fg),
                                         );
                                         let password_edit = ui.add_sized(
                                             vec2(ui.available_width(), 46.0),
@@ -17012,7 +17012,7 @@ impl CacheChat {
                                         }
                                         if let Some(error) = &self.phone_error {
                                             ui.add_space(10.0);
-                                            ui.colored_label(theme.colors.danger, error);
+                                            ui.colored_label(theme.colors.attention_button_fg, error);
                                         }
                                         if self.login_request_pending {
                                             ui.add_space(12.0);
@@ -17027,7 +17027,7 @@ impl CacheChat {
                                         let submit = ui.add_enabled(
                                             can_submit,
                                             egui::Button::new("Continue")
-                                                .fill(theme.colors.active_button)
+                                                .fill(theme.colors.active_button_bg)
                                                 .min_size(vec2(ui.available_width(), 46.0)),
                                         );
                                         if submit.clicked() {
@@ -17050,7 +17050,7 @@ impl CacheChat {
                                                     "This preview is inert. No password will be submitted.",
                                                 )
                                                 .small()
-                                                .color(theme.colors.muted),
+                                                .color(theme.colors.dialogs_text_fg),
                                             );
                                         }
                                     },
@@ -17064,7 +17064,7 @@ impl CacheChat {
     fn passcode_settings_controls(
         &mut self,
         ui: &mut Ui,
-        theme: &crate::dev_style::Theme,
+        theme: &crate::theme::Theme,
     ) {
         let ctx = ui.ctx().clone();
         let can_manage =
@@ -17076,14 +17076,14 @@ impl CacheChat {
                     "Synthetic preview only. Saving passcode changes is disabled.",
                 )
                 .small()
-                .color(theme.colors.muted),
+                .color(theme.colors.dialogs_text_fg),
             );
         } else if !can_manage {
             ui.add_space(8.0);
             ui.label(
                 egui::RichText::new("Open the connected profile to manage its passcode.")
                     .small()
-                    .color(theme.colors.muted),
+                    .color(theme.colors.dialogs_text_fg),
             );
         }
 
@@ -17095,7 +17095,7 @@ impl CacheChat {
                         .add_enabled(
                             can_manage,
                             egui::Button::new("Set passcode")
-                                .fill(theme.colors.active_button),
+                                .fill(theme.colors.active_button_bg),
                         )
                         .clicked()
                     {
@@ -17111,7 +17111,7 @@ impl CacheChat {
                     if ui
                         .add_enabled(
                             can_manage,
-                            egui::Button::new("Turn off").fill(theme.colors.danger),
+                            egui::Button::new("Turn off").fill(theme.colors.attention_button_fg),
                         )
                         .clicked()
                     {
@@ -17168,9 +17168,9 @@ impl CacheChat {
             ui.add_space(8.0);
             ui.colored_label(
                 if *success {
-                    theme.colors.accent
+                    theme.colors.window_active_text_fg
                 } else {
-                    theme.colors.danger
+                    theme.colors.attention_button_fg
                 },
                 status,
             );
@@ -17200,9 +17200,9 @@ impl CacheChat {
                         PasscodeForm::Disable => "Turn off passcode",
                     })
                     .fill(if form == PasscodeForm::Disable {
-                        theme.colors.danger
+                        theme.colors.attention_button_fg
                     } else {
-                        theme.colors.active_button
+                        theme.colors.active_button_bg
                     }),
                 )
                 .clicked()
@@ -17228,7 +17228,7 @@ impl CacheChat {
 
     fn passcode_screen(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        let theme = crate::dev_style::current(&ctx);
+        let theme = crate::theme::current(&ctx);
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(theme.colors.window_bg))
             .show(ui, |ui| {
@@ -17237,7 +17237,7 @@ impl CacheChat {
                 ui.with_layout(egui::Layout::top_down(egui::Align::Center), |ui| {
                     ui.add_space(((available.y - 390.0) * 0.5).max(24.0));
                     egui::Frame::new()
-                        .fill(theme.colors.input_bg)
+                        .fill(theme.colors.filter_input_inactive_bg)
                         .stroke(egui::Stroke::new(1.0, theme.colors.border))
                         .corner_radius(16)
                         .inner_margin(egui::Margin::same(30))
@@ -17252,7 +17252,7 @@ impl CacheChat {
                                     egui::RichText::new(
                                         "Digite o código de acesso para continuar.",
                                     )
-                                    .color(theme.colors.muted),
+                                    .color(theme.colors.dialogs_text_fg),
                                 );
                                 ui.add_space(24.0);
 
@@ -17283,14 +17283,14 @@ impl CacheChat {
                                     }
                                     if let Some(error) = &self.passcode_error {
                                         ui.add_space(10.0);
-                                        ui.colored_label(theme.colors.danger, error);
+                                        ui.colored_label(theme.colors.attention_button_fg, error);
                                     }
                                     ui.add_space(14.0);
                                     let button_width = ui.available_width();
                                     let unlock = ui.add_enabled(
                                         !self.passcode_busy,
                                         egui::Button::new("Desbloquear")
-                                            .fill(theme.colors.active_button)
+                                            .fill(theme.colors.active_button_bg)
                                             .min_size(vec2(button_width, 42.0)),
                                     );
                                     if unlock.clicked() || enter {
@@ -17301,7 +17301,7 @@ impl CacheChat {
                                     let message = self.passcode_error.as_deref().unwrap_or(
                                         "Abra este perfil no cliente Oxigram para desbloqueá-lo.",
                                     );
-                                    ui.colored_label(theme.colors.danger, message);
+                                    ui.colored_label(theme.colors.attention_button_fg, message);
                                 }
 
                                 ui.add_space(24.0);
@@ -17310,7 +17310,7 @@ impl CacheChat {
                                         "Os dados locais ficam criptografados enquanto o perfil está bloqueado.",
                                     )
                                     .small()
-                                    .color(theme.colors.muted),
+                                    .color(theme.colors.dialogs_text_fg),
                                 );
                             });
                         });
@@ -17327,11 +17327,11 @@ impl eframe::App for CacheChat {
             crate::layout::restore_visible_window(ctx, frame);
             self.window_position_checked = true;
         }
-        if let Some(watcher) = &mut self.dev_style {
+        if let Some(watcher) = &mut self.theme {
             watcher.poll(ctx);
         }
         if self.interface_scale_preference.is_none() {
-            self.interface_scale = crate::dev_style::current(ctx).metrics.interface_scale;
+            self.interface_scale = crate::theme::current(ctx).metrics.interface_scale;
         }
     }
 
@@ -17517,7 +17517,7 @@ impl eframe::App for CacheChat {
         } else if next_chat {
             self.navigate_chat(1);
         }
-        let theme = crate::dev_style::current(ui.ctx());
+        let theme = crate::theme::current(ui.ctx());
         let width = ui.available_width();
         let info_panel_id = ui.make_persistent_id("chat-info");
         let info_width = egui::PanelState::load(ui.ctx(), info_panel_id)
@@ -17626,7 +17626,7 @@ impl eframe::App for CacheChat {
                     .order(egui::Order::Foreground)
                     .show(ui.ctx(), |ui| {
                         egui::Frame::new()
-                            .fill(theme.colors.input_bg)
+                            .fill(theme.colors.filter_input_inactive_bg)
                             .corner_radius(8)
                             .inner_margin(10)
                             .show(ui, |ui| {

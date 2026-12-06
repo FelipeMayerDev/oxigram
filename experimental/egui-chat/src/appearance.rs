@@ -3,7 +3,7 @@ use eframe::egui::{
     Rect, Response, Shape, Stroke, TextStyle, TextureHandle, TextureOptions, Ui, pos2, vec2,
 };
 
-use crate::dev_style::{self, Theme};
+use crate::theme::{self, Palette, Theme};
 pub use crate::icons::Icon;
 
 pub const STRONG: &str = "Oxigram Semibold";
@@ -53,11 +53,11 @@ pub fn configure(ctx: &Context, fonts: &mut egui::FontDefinitions) {
     bold.insert(0, STRONG.into());
     fonts.families.insert(FontFamily::Name(STRONG.into()), bold);
 
-    apply_theme(ctx, dev_style::current(ctx));
+    apply_theme(ctx, theme::current(ctx));
 }
 
 pub fn apply_theme(ctx: &Context, theme: Theme) {
-    ctx.set_zoom_factor(theme.metrics.style_scale * theme.metrics.interface_scale as f32 / 150.0);
+    ctx.set_zoom_factor(theme.scale_factor(theme.metrics.interface_scale));
     ctx.all_styles_mut(|style| {
         let colors = theme.colors;
         let typography = theme.typography;
@@ -65,24 +65,25 @@ pub fn apply_theme(ctx: &Context, theme: Theme) {
         let mut visuals = egui::Visuals::dark();
         visuals.window_fill = colors.window_bg;
         visuals.panel_fill = colors.window_bg;
-        visuals.extreme_bg_color = colors.input_bg;
-        visuals.faint_bg_color = colors.hover_bg;
-        visuals.override_text_color = Some(colors.text);
-        visuals.window_corner_radius = CornerRadius::same(10);
-        visuals.menu_corner_radius = CornerRadius::same(10);
+        visuals.extreme_bg_color = colors.filter_input_inactive_bg;
+        visuals.faint_bg_color = colors.dialogs_bg_over;
+        visuals.override_text_color = Some(colors.window_fg);
+        let popup_radius = (theme.metrics.popup_radius * theme.metrics.style_scale).round() as u8;
+        visuals.window_corner_radius = CornerRadius::same(popup_radius);
+        visuals.menu_corner_radius = CornerRadius::same(popup_radius);
         visuals.window_stroke = Stroke::new(1.0, colors.border);
         visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, colors.border);
-        visuals.widgets.inactive.bg_fill = colors.input_bg;
-        visuals.widgets.inactive.weak_bg_fill = colors.input_bg;
+        visuals.widgets.inactive.bg_fill = colors.filter_input_inactive_bg;
+        visuals.widgets.inactive.weak_bg_fill = colors.filter_input_inactive_bg;
         visuals.widgets.inactive.bg_stroke = Stroke::NONE;
-        visuals.widgets.hovered.bg_fill = colors.hover_bg;
-        visuals.widgets.hovered.weak_bg_fill = colors.hover_bg;
+        visuals.widgets.hovered.bg_fill = colors.dialogs_bg_over;
+        visuals.widgets.hovered.weak_bg_fill = colors.dialogs_bg_over;
         visuals.widgets.hovered.bg_stroke = Stroke::NONE;
-        visuals.widgets.active.bg_fill = colors.bubble_out;
-        visuals.widgets.active.weak_bg_fill = colors.bubble_out;
+        visuals.widgets.active.bg_fill = colors.msg_out_bg;
+        visuals.widgets.active.weak_bg_fill = colors.msg_out_bg;
         visuals.widgets.active.bg_stroke = Stroke::NONE;
-        visuals.selection.bg_fill = colors.bubble_selected;
-        visuals.selection.stroke = Stroke::new(1.0, colors.accent);
+        visuals.selection.bg_fill = colors.msg_in_bg_selected;
+        visuals.selection.stroke = Stroke::new(1.0, colors.window_active_text_fg);
         style.visuals = visuals;
 
         // Canonical tdesktop 7.3.2 typography sizes (fsize=13, boxFontSize=14).
@@ -152,7 +153,7 @@ pub fn on_hover_text(response: Response, text: impl Into<egui::WidgetText>) -> R
         });
     }
 
-    let style = dev_style::current(ctx).tooltip;
+    let style = theme::current(ctx).tooltip;
     let frame = egui::Frame::popup(&ctx.global_style())
         .fill(style.background)
         .stroke(Stroke::new(1.0, style.border))
@@ -186,7 +187,7 @@ pub fn pattern(ctx: &Context) -> TextureHandle {
 }
 
 pub fn wallpaper(ui: &Ui, texture: Option<&TextureHandle>, pattern: bool) {
-    let theme = dev_style::current(ui.ctx());
+    let theme = theme::current(ui.ctx());
     let area = ui.max_rect();
     ui.painter().rect_filled(area, 0, theme.colors.history_bg);
     if pattern && let Some(texture) = texture {
@@ -202,34 +203,15 @@ pub fn wallpaper(ui: &Ui, texture: Option<&TextureHandle>, pattern: bool) {
     }
 }
 
-/// Canonical Telegram Desktop 7.3.2 Night theme peer name colors (`historyPeer{1..8}NameFg`).
-pub fn peer_name_color(id: i64) -> Color32 {
-    const COLORS: [u32; 7] = [
-        0xFB6169, // red
-        0xFAA357, // orange
-        0xB48BF2, // purple
-        0x85DE85, // green
-        0x62D4E3, // sea
-        0x65BDF3, // blue
-        0xFF5694, // pink
-    ];
-    let idx = peer_color_index(id);
-    rgb(COLORS[idx])
+/// Peer name color (`historyPeer*NameFg`) from the theme's 7-bucket table.
+pub fn peer_name_color(colors: &Palette, id: i64) -> Color32 {
+    colors.peer_name_fg[peer_color_index(id)]
 }
 
-/// Canonical Telegram Desktop 7.3.2 Night theme 2-stop userpic gradients (`historyPeer*UserpicBg`/`Bg2`).
-pub fn peer_avatar_gradient(id: i64) -> (Color32, Color32) {
-    const PAIRS: [(u32, u32); 7] = [
-        (0xFF845E, 0xD45246), // red
-        (0xFEBB5B, 0xF68136), // orange
-        (0xB694F9, 0x6C61DF), // purple
-        (0x9AD164, 0x46BA43), // green
-        (0x5BCBE3, 0x359AD4), // sea
-        (0x5CAFFA, 0x408ACF), // blue
-        (0xFF8AAC, 0xD95574), // pink
-    ];
-    let (top, bottom) = PAIRS[peer_color_index(id)];
-    (rgb(top), rgb(bottom))
+/// Peer 2-stop userpic gradient (`historyPeer*UserpicBg`/`Bg2`).
+pub fn peer_avatar_gradient(colors: &Palette, id: i64) -> (Color32, Color32) {
+    let index = peer_color_index(id);
+    (colors.peer_userpic_bg[index], colors.peer_userpic_bg2[index])
 }
 
 fn peer_color_index(id: i64) -> usize {
@@ -241,12 +223,8 @@ fn peer_color_index(id: i64) -> usize {
     (raw % 7) as usize
 }
 
-fn rgb(hex: u32) -> Color32 {
-    Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
-}
-
 pub fn draw_initials_avatar(p: &Painter, center: Pos2, radius: f32, peer_id: i64, title: &str) {
-    let (top, bottom) = peer_avatar_gradient(peer_id);
+    let (top, bottom) = peer_avatar_gradient(&theme::current(p.ctx()).colors, peer_id);
     draw_avatar_gradient(p, center, radius, top, bottom);
     let initial: String = title
         .split_whitespace()
@@ -271,7 +249,7 @@ pub enum FolderAvatar {
 }
 
 pub fn draw_folder_avatar(p: &Painter, center: Pos2, folder: FolderAvatar) {
-    let style = dev_style::current(p.ctx()).sidebar_icons;
+    let style = theme::current(p.ctx()).sidebar_icons;
     let radius = style.special_avatar_radius;
     let scale = radius / 23.0;
     let point = |x, y| center + vec2(x, y) * scale;
@@ -420,15 +398,15 @@ pub fn icon_button(
     color: Color32,
     enabled: bool,
 ) -> Response {
-    let theme = dev_style::current(ui.ctx());
+    let theme = theme::current(ui.ctx());
     crate::icons::button(
         ui,
         rect,
         id,
         icon,
         color,
-        theme.colors.menu_icon_hover,
-        theme.colors.hover_bg,
+        theme.colors.menu_icon_fg_over,
+        theme.colors.dialogs_bg_over,
         None,
         enabled,
     )
@@ -441,18 +419,18 @@ pub fn icon_button_active(
     icon: Icon,
     active: bool,
 ) -> Response {
-    let theme = dev_style::current(ui.ctx());
+    let theme = theme::current(ui.ctx());
     let color = if active {
-        theme.colors.accent
+        theme.colors.window_active_text_fg
     } else {
-        theme.colors.menu_icon
+        theme.colors.menu_icon_fg
     };
     let hover = if active {
-        theme.colors.accent
+        theme.colors.window_active_text_fg
     } else {
-        theme.colors.menu_icon_hover
+        theme.colors.menu_icon_fg_over
     };
-    let active_bg = active.then_some(theme.colors.input_bg);
+    let active_bg = active.then_some(theme.colors.filter_input_inactive_bg);
     crate::icons::button(
         ui,
         rect,
@@ -460,7 +438,7 @@ pub fn icon_button_active(
         icon,
         color,
         hover,
-        theme.colors.hover_bg,
+        theme.colors.dialogs_bg_over,
         active_bg,
         true,
     )

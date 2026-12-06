@@ -8,7 +8,7 @@ use oxigram_core::chats::Folder;
 use oxigram_core::store::chats::{DialogRow, Entity, Presence, entity_byte_range};
 
 use crate::appearance::{self, strong};
-use crate::dev_style::{DEFAULT_THEME, Palette};
+use crate::theme::{DEFAULT_THEME, Palette};
 
 #[derive(Clone, Debug)]
 pub struct LinkSpan {
@@ -209,9 +209,9 @@ fn build_message_job_with_fonts(
     bold_message_font: FontId,
     monospace_font: FontId,
 ) -> (LayoutJob, Vec<LinkSpan>, bool) {
-    let fg = if outgoing { colors.text_out } else { colors.text };
-    let link_fg = if outgoing { colors.link_out } else { colors.link_in };
-    let mono_fg = if outgoing { colors.mono_out } else { colors.mono_in };
+    let fg = if outgoing { colors.history_text_out_fg } else { colors.window_fg };
+    let link_fg = if outgoing { colors.history_link_out_fg } else { colors.history_link_in_fg };
+    let mono_fg = if outgoing { colors.msg_out_mono_fg } else { colors.msg_in_mono_fg };
     let code_bg = if outgoing { colors.code_out_bg } else { colors.code_in_bg };
     let spoiler_bg = if outgoing { colors.spoiler_out_bg } else { colors.spoiler_in_bg };
 
@@ -535,7 +535,7 @@ pub fn media_kind_label(kind: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::dev_style::DEFAULT_THEME;
+    use crate::theme::DEFAULT_THEME;
 
     #[test]
     fn formats_rich_entities_and_hides_spoilers_until_revealed() {
@@ -557,7 +557,7 @@ mod tests {
         let (shown, _, _) =
             build_message_job(text, &entities, false, true, 300.0, DEFAULT_THEME.colors);
         let revealed_sec = shown.sections.iter().find(|s| &shown.text[s.byte_range.clone()] == "secreto").unwrap();
-        assert_eq!(revealed_sec.format.color, DEFAULT_THEME.colors.text);
+        assert_eq!(revealed_sec.format.color, DEFAULT_THEME.colors.window_fg);
     }
 
     #[test]

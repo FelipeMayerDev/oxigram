@@ -47,12 +47,16 @@ Message deletion uses a centered modal with the shared dark surface, border, com
 
 | Theme field | Telegram Desktop palette role |
 |---|---|
-| `window_bg`, `text`, `muted`, `accent`, `border`, `divider` | `windowBg`, `windowFg`, `windowSubTextFg`, `windowActiveTextFg`, `windowShadowFg`, `windowSeparatorFg` |
-| `input_bg`, `hover_bg`, `active_bg` | `dialogsSearchBg`, `windowBgOver`, `dialogsBgActive` |
-| `bubble_in`, `bubble_out`, `bubble_selected` | `msgInBg`, `msgOutBg`, `msgInBgSelected` / `msgOutBgSelected` |
-| `reply_in_bg`, `reply_out_bg`, `reply_in_bar`, `reply_out_bar` | incoming/outgoing reply preview and bar colors |
-| `date_in`, `date_out`, `link_in`, `link_out`, `mono_in`, `mono_out` | message metadata and rich-text colors for each bubble direction |
-| `history_scrollbar_handle`, `history_scrollbar_track` | floating history scrollbar handle (`#2E343C`) and track (`history_bg`) |
+| `window_bg`, `window_fg`, `dialogs_text_fg`, `window_active_text_fg`, `border`, `divider` | `windowBg`, `windowFg`, `dialogsTextFg`, `windowActiveTextFg`; `border` and `divider` are pixel-measured with no role |
+| `filter_input_inactive_bg`, `dialogs_bg_over`, `dialogs_bg_active` | `filterInputInactiveBg`, `dialogsBgOver`, `dialogsBgActive` |
+| `msg_in_bg`, `msg_out_bg`, `msg_in_bg_selected`, `msg_out_bg_selected` | same names |
+| `reply_in_bg`, `reply_out_bg`, `msg_in_reply_bar_color`, `msg_out_reply_bar_color` | reply preview backgrounds (no role) and reply bar colors |
+| `msg_in_date_fg`, `msg_out_date_fg`, `history_link_in_fg`, `history_link_out_fg`, `msg_in_mono_fg`, `msg_out_mono_fg` | message metadata and rich-text colors for each bubble direction |
+| `history_scroll_bar_bg`, `history_scroll_bg` | floating history scrollbar handle (`#2E343C`, measured) and track (`history_bg`) |
+
+Theme fields and `theme.json` keys under `colors` use the tdesktop role names verbatim
+(`msgInBg`, `dialogsUnreadBg`, `historyPeer1NameFg`); the full value table is in
+`TELEGRAM_STYLE_METRICS.md`.
 
 The full working palette is editable in `theme.json`; fields can be added as new UI components use additional Telegram roles. Icons remain vector-drawn in Rust in this prototype, so the SVG asset migration remains open.
 

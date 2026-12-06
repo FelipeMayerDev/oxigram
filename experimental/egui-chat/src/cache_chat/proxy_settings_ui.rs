@@ -125,7 +125,7 @@ impl CacheChat {
     }
 
     pub(super) fn proxy_settings_contents(&mut self, ui: &mut Ui) {
-        let theme = crate::dev_style::current(ui.ctx());
+        let theme = crate::theme::current(ui.ctx());
         let colors = theme.colors;
         let mut selection = None;
         let mut remove = None;
@@ -153,7 +153,7 @@ impl CacheChat {
             egui::RichText::new(
                 "Select a saved proxy for new connections. Connection status is not checked here.",
             )
-            .color(colors.muted),
+            .color(colors.dialogs_text_fg),
         );
         if self.proxy_settings_fixture {
             ui.add_space(8.0);
@@ -161,14 +161,14 @@ impl CacheChat {
                 egui::RichText::new(
                     "Synthetic preview only · placeholder addresses · no network requests",
                 )
-                .color(colors.accent),
+                .color(colors.window_active_text_fg),
             );
         }
         if let Some((message, success)) = &self.proxy_message {
             ui.add_space(8.0);
             ui.colored_label(
                 if *success {
-                    colors.accent
+                    colors.window_active_text_fg
                 } else {
                     Color32::LIGHT_RED
                 },
@@ -186,7 +186,7 @@ impl CacheChat {
 
         if self.proxy_entries.is_empty() {
             egui::Frame::new()
-                .fill(colors.input_bg)
+                .fill(colors.filter_input_inactive_bg)
                 .stroke(egui::Stroke::new(1.0, colors.border))
                 .corner_radius(9)
                 .inner_margin(egui::Margin::same(14))
@@ -195,7 +195,7 @@ impl CacheChat {
                     ui.add_space(3.0);
                     ui.label(
                         egui::RichText::new("Add a SOCKS5 or HTTP proxy to get started.")
-                            .color(colors.muted),
+                            .color(colors.dialogs_text_fg),
                     );
                 });
         }
@@ -203,11 +203,11 @@ impl CacheChat {
         for (index, proxy) in self.proxy_entries.iter().enumerate() {
             let is_selected = self.active_proxy == Some(index);
             egui::Frame::new()
-                .fill(colors.input_bg)
+                .fill(colors.filter_input_inactive_bg)
                 .stroke(egui::Stroke::new(
                     if is_selected { 1.5 } else { 1.0 },
                     if is_selected {
-                        colors.accent
+                        colors.window_active_text_fg
                     } else {
                         colors.border
                     },
@@ -227,12 +227,12 @@ impl CacheChat {
                             } else {
                                 format!("{}:{}", proxy.host, proxy.port)
                             };
-                            ui.label(egui::RichText::new(address).color(colors.text));
+                            ui.label(egui::RichText::new(address).color(colors.window_fg));
                             if !proxy.username.is_empty() {
                                 ui.label(
                                     egui::RichText::new("Authentication configured")
                                         .small()
-                                        .color(colors.muted),
+                                        .color(colors.dialogs_text_fg),
                                 );
                             }
                             ui.label(
@@ -243,9 +243,9 @@ impl CacheChat {
                                 })
                                 .small()
                                 .color(if is_selected {
-                                    colors.accent
+                                    colors.window_active_text_fg
                                 } else {
-                                    colors.muted
+                                    colors.dialogs_text_fg
                                 }),
                             );
                         });
@@ -274,7 +274,7 @@ impl CacheChat {
 
         if self.proxy_settings_fixture {
             egui::Frame::new()
-                .fill(colors.input_bg)
+                .fill(colors.filter_input_inactive_bg)
                 .stroke(egui::Stroke::new(1.0, colors.border))
                 .corner_radius(9)
                 .inner_margin(egui::Margin::same(13))
@@ -286,7 +286,7 @@ impl CacheChat {
                             ui.label(
                                 egui::RichText::new("Not supported by core · preview only")
                                     .small()
-                                    .color(colors.muted),
+                                    .color(colors.dialogs_text_fg),
                             );
                         });
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -296,7 +296,7 @@ impl CacheChat {
                 });
         } else {
             egui::Frame::new()
-                    .fill(colors.input_bg)
+                    .fill(colors.filter_input_inactive_bg)
                     .stroke(egui::Stroke::new(1.0, colors.border))
                     .corner_radius(9)
                     .inner_margin(egui::Margin::same(13))
@@ -307,7 +307,7 @@ impl CacheChat {
                             egui::RichText::new(
                                 "Not supported by core yet. MTProto entries cannot be added or activated.",
                             )
-                            .color(colors.muted),
+                            .color(colors.dialogs_text_fg),
                         );
                     });
         }
@@ -315,7 +315,7 @@ impl CacheChat {
         if self.proxy_add_open {
             ui.add_space(12.0);
             egui::Frame::new()
-                .fill(colors.input_bg)
+                .fill(colors.filter_input_inactive_bg)
                 .stroke(egui::Stroke::new(1.0, colors.border))
                 .corner_radius(9)
                 .inner_margin(egui::Margin::same(14))

@@ -19,7 +19,7 @@ const LINKS: [(&str, &str, &str); 3] = [
 ];
 
 pub fn show(ctx: &Context, fixture: bool) -> bool {
-    let theme = crate::dev_style::current(ctx);
+    let theme = crate::theme::current(ctx);
     let frame = egui::Frame::popup(&ctx.global_style())
         .fill(theme.colors.window_bg)
         .inner_margin(egui::Margin::same(22))
@@ -47,7 +47,7 @@ pub fn show(ctx: &Context, fixture: bool) -> bool {
             ui.vertical_centered(|ui| {
                 let (logo, _) = ui.allocate_exact_size(vec2(72.0, 72.0), egui::Sense::hover());
                 ui.painter()
-                    .circle_filled(logo.center(), 32.0, theme.colors.active_button);
+                    .circle_filled(logo.center(), 32.0, theme.colors.active_button_bg);
                 ui.painter().text(
                     logo.center(),
                     Align2::CENTER_CENTER,
@@ -60,17 +60,17 @@ pub fn show(ctx: &Context, fixture: bool) -> bool {
                 ui.label(
                     egui::RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION")))
                         .size(12.0)
-                        .color(theme.colors.muted),
+                        .color(theme.colors.dialogs_text_fg),
                 );
                 ui.add_space(10.0);
                 ui.label(
                     egui::RichText::new("A native, open-source Telegram desktop client.")
-                        .color(theme.colors.text),
+                        .color(theme.colors.window_fg),
                 );
                 ui.label(
                     egui::RichText::new("Unofficial and not affiliated with Telegram.")
                         .small()
-                        .color(theme.colors.muted),
+                        .color(theme.colors.dialogs_text_fg),
                 );
             });
 
@@ -81,9 +81,9 @@ pub fn show(ctx: &Context, fixture: bool) -> bool {
                 let (rect, response) =
                     ui.allocate_exact_size(vec2(ui.available_width(), 52.0), egui::Sense::click());
                 let fill = if response.hovered() {
-                    theme.colors.hover_bg
+                    theme.colors.dialogs_bg_over
                 } else {
-                    theme.colors.input_bg
+                    theme.colors.filter_input_inactive_bg
                 };
                 ui.painter().rect_filled(rect, 8.0, fill);
                 ui.painter().rect_stroke(
@@ -97,21 +97,21 @@ pub fn show(ctx: &Context, fixture: bool) -> bool {
                     Align2::LEFT_CENTER,
                     *title,
                     FontId::proportional(14.0),
-                    theme.colors.accent,
+                    theme.colors.window_active_text_fg,
                 );
                 ui.painter().text(
                     Pos2::new(rect.left() + 13.0, rect.center().y + 10.0),
                     Align2::LEFT_CENTER,
                     *description,
                     FontId::proportional(11.0),
-                    theme.colors.muted,
+                    theme.colors.dialogs_text_fg,
                 );
                 ui.painter().text(
                     Pos2::new(rect.right() - 15.0, rect.center().y),
                     Align2::CENTER_CENTER,
                     "↗",
                     FontId::proportional(15.0),
-                    theme.colors.muted,
+                    theme.colors.dialogs_text_fg,
                 );
                 if response.clicked() && !fixture {
                     ctx.open_url(egui::OpenUrl::new_tab(*url));
@@ -124,7 +124,7 @@ pub fn show(ctx: &Context, fixture: bool) -> bool {
                 ui.label(
                     egui::RichText::new("MIT License")
                         .small()
-                        .color(theme.colors.muted),
+                        .color(theme.colors.dialogs_text_fg),
                 );
             });
         });

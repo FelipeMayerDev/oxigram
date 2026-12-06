@@ -21,7 +21,7 @@ pub enum Response {
 }
 
 pub fn show(ctx: &Context, id: &'static str, mut dialog: ConfirmationDialog<'_>) -> Response {
-    let theme = crate::dev_style::current(ctx);
+    let theme = crate::theme::current(ctx);
     let frame = egui::Frame::popup(&ctx.global_style())
         .fill(theme.colors.window_bg)
         .inner_margin(egui::Margin::same(20))
@@ -39,7 +39,7 @@ pub fn show(ctx: &Context, id: &'static str, mut dialog: ConfirmationDialog<'_>)
                 ui.label(dialog.description);
                 if let Some(warning) = dialog.warning {
                     ui.add_space(6.0);
-                    ui.label(RichText::new(warning).color(theme.colors.danger));
+                    ui.label(RichText::new(warning).color(theme.colors.attention_button_fg));
                 }
                 if let Some((label, checked)) = dialog.checkbox.as_mut() {
                     ui.add_space(10.0);
@@ -53,9 +53,9 @@ pub fn show(ctx: &Context, id: &'static str, mut dialog: ConfirmationDialog<'_>)
             ui.add_space(18.0);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (confirm_text, confirm_fill) = if dialog.destructive {
-                    (theme.colors.text, theme.colors.danger)
+                    (theme.colors.window_fg, theme.colors.attention_button_fg)
                 } else {
-                    (Color32::WHITE, theme.colors.active_button)
+                    (Color32::WHITE, theme.colors.active_button_bg)
                 };
                 let confirm =
                     egui::Button::new(RichText::new(dialog.confirm_label).color(confirm_text))
@@ -65,7 +65,7 @@ pub fn show(ctx: &Context, id: &'static str, mut dialog: ConfirmationDialog<'_>)
                     response = Response::Confirmed;
                 }
                 let cancel = egui::Button::new(
-                    RichText::new(dialog.cancel_label).color(theme.colors.accent),
+                    RichText::new(dialog.cancel_label).color(theme.colors.window_active_text_fg),
                 )
                 .fill(Color32::TRANSPARENT)
                 .stroke(Stroke::NONE);

@@ -1,0 +1,1046 @@
+use std::io;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{Color32, Context, Id};
+use serde::{Deserialize, Deserializer, de};
+
+pub const INTERFACE_SCALES: [u32; 12] = [75, 85, 93, 100, 112, 125, 150, 175, 200, 225, 250, 300];
+
+fn user_interface_scale_id() -> Id {
+    Id::unique("oxigram-user-interface-scale")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Theme {
+    pub colors: Palette,
+    pub metrics: Metrics,
+    pub typography: Typography,
+    pub tooltip: TooltipStyle,
+    pub photo_menu: PhotoMenuStyle,
+    pub sidebar_icons: SidebarIconsStyle,
+}
+
+impl Default for Theme {
+    fn default() -> Self {
+        DEFAULT_THEME
+    }
+}
+
+/// Canonical Telegram Desktop 7.3.2 Night theme (`night.tdesktop-theme`) palette, in tdesktop role names.
+/// Fields without an `st::` role are marked egui-only.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct Palette {
+    /// #17212B — = dialogsBg, boxBg, menuBg, historyComposeAreaBg, lightButtonBg.
+    #[serde(deserialize_with = "color")]
+    pub window_bg: Color32,
+    /// #0E1621 — egui-only: no st:: role (pixel-measured).
+    #[serde(deserialize_with = "color")]
+    pub history_bg: Color32,
+    /// #2E343C — handle as measured on screen; source value is #7F84897A (historyScrollBarBg).
+    #[serde(deserialize_with = "color")]
+    pub history_scroll_bar_bg: Color32,
+    /// #0E1621 — egui-only: track equals historyBg.
+    #[serde(deserialize_with = "color")]
+    pub history_scroll_bg: Color32,
+    /// #242F3D — = filterInputActiveBg.
+    #[serde(deserialize_with = "color")]
+    pub filter_input_inactive_bg: Color32,
+    /// #202B36 — row hover; windowBgOver is #232E3C.
+    #[serde(deserialize_with = "color")]
+    pub dialogs_bg_over: Color32,
+    /// #2B5278.
+    #[serde(deserialize_with = "color")]
+    pub dialogs_bg_active: Color32,
+    /// #0A121B — egui-only: pixel-measured.
+    #[serde(deserialize_with = "color")]
+    pub border: Color32,
+    /// #111A24 — egui-only: pixel-measured.
+    #[serde(deserialize_with = "color")]
+    pub divider: Color32,
+    /// #F5F5F5 — = dialogsNameFg, historyTextInFg.
+    #[serde(deserialize_with = "color")]
+    pub window_fg: Color32,
+    /// #E4ECF2.
+    #[serde(deserialize_with = "color")]
+    pub history_text_out_fg: Color32,
+    /// #7F91A4 — list preview; windowSubTextFg is #708499.
+    #[serde(deserialize_with = "color")]
+    pub dialogs_text_fg: Color32,
+    /// #8696A8.
+    #[serde(deserialize_with = "color")]
+    pub dialogs_date_fg: Color32,
+    /// #6D7F8F.
+    #[serde(deserialize_with = "color")]
+    pub msg_in_date_fg: Color32,
+    /// #7DA8D3.
+    #[serde(deserialize_with = "color")]
+    pub msg_out_date_fg: Color32,
+    /// #6AB3F3.
+    #[serde(deserialize_with = "color")]
+    pub window_active_text_fg: Color32,
+    /// #5288C1 — = historySendIconFg, msgServiceFg.
+    #[serde(deserialize_with = "color")]
+    pub window_bg_active: Color32,
+    /// #2F6EA5.
+    #[serde(deserialize_with = "color")]
+    pub active_button_bg: Color32,
+    /// #EC3942.
+    #[serde(deserialize_with = "color")]
+    pub attention_button_fg: Color32,
+    /// #FF525D.
+    #[serde(deserialize_with = "color")]
+    pub dialogs_draft_fg: Color32,
+    /// #182533.
+    #[serde(deserialize_with = "color")]
+    pub msg_in_bg: Color32,
+    /// #2B5278.
+    #[serde(deserialize_with = "color")]
+    pub msg_out_bg: Color32,
+    /// #2E70A5.
+    #[serde(deserialize_with = "color")]
+    pub msg_in_bg_selected: Color32,
+    /// #213245 — egui-only: no palette role in 7.3.2.
+    #[serde(deserialize_with = "color")]
+    pub reply_in_bg: Color32,
+    /// #325E87 — egui-only: no palette role in 7.3.2.
+    #[serde(deserialize_with = "color")]
+    pub reply_out_bg: Color32,
+    /// #429BDB — also the mention color: no `mentionBg` in tdesktop.
+    #[serde(deserialize_with = "color")]
+    pub msg_in_reply_bar_color: Color32,
+    /// #65B9F4.
+    #[serde(deserialize_with = "color")]
+    pub msg_out_reply_bar_color: Color32,
+    /// #70BAF5.
+    #[serde(deserialize_with = "color")]
+    pub history_link_in_fg: Color32,
+    /// #83CAFF.
+    #[serde(deserialize_with = "color")]
+    pub history_link_out_fg: Color32,
+    /// #5A8CB7.
+    #[serde(deserialize_with = "color")]
+    pub msg_in_mono_fg: Color32,
+    /// #AED1F3.
+    #[serde(deserialize_with = "color")]
+    pub msg_out_mono_fg: Color32,
+    /// #0E162190 — egui-only.
+    #[serde(deserialize_with = "color")]
+    pub code_in_bg: Color32,
+    /// #142B4290 — egui-only.
+    #[serde(deserialize_with = "color")]
+    pub code_out_bg: Color32,
+    /// #364B61 — egui-only.
+    #[serde(deserialize_with = "color")]
+    pub spoiler_in_bg: Color32,
+    /// #4976A2 — egui-only.
+    #[serde(deserialize_with = "color")]
+    pub spoiler_out_bg: Color32,
+    /// #213040D5.
+    #[serde(deserialize_with = "color")]
+    pub msg_service_bg: Color32,
+    /// #4082BC.
+    #[serde(deserialize_with = "color")]
+    pub dialogs_unread_bg: Color32,
+    /// #3E546A.
+    #[serde(deserialize_with = "color")]
+    pub dialogs_unread_bg_muted: Color32,
+    /// #1D2B3A — egui-only.
+    #[serde(deserialize_with = "color")]
+    pub fab_bg: Color32,
+    /// #243446 — egui-only.
+    #[serde(deserialize_with = "color")]
+    pub fab_hover: Color32,
+    /// #ADB4BA — egui-only.
+    #[serde(deserialize_with = "color")]
+    pub fab_fg: Color32,
+    /// #0E1621 — egui-only.
+    #[serde(deserialize_with = "color")]
+    pub rail_bg: Color32,
+    /// #25303E — egui-only.
+    #[serde(deserialize_with = "color")]
+    pub rail_active: Color32,
+    /// #768C9E — egui-only.
+    #[serde(deserialize_with = "color")]
+    pub rail_fg: Color32,
+    /// #6C7883.
+    #[serde(deserialize_with = "color")]
+    pub menu_icon_fg: Color32,
+    /// #DCDCDC.
+    #[serde(deserialize_with = "color")]
+    pub menu_icon_fg_over: Color32,
+    /// #6BBFFF — egui-only.
+    #[serde(deserialize_with = "color")]
+    pub sent_tick: Color32,
+    /// #73B9F5 — egui-only.
+    #[serde(deserialize_with = "color")]
+    pub list_sender: Color32,
+    /// #FFFFFF.
+    #[serde(deserialize_with = "color")]
+    pub window_fg_active: Color32,
+    /// #E9E8E8.
+    #[serde(deserialize_with = "color")]
+    pub window_bold_fg: Color32,
+    /// #708499.
+    #[serde(deserialize_with = "color")]
+    pub window_sub_text_fg: Color32,
+    /// #232E3C — = menu itemBgOver.
+    #[serde(deserialize_with = "color")]
+    pub window_bg_over: Color32,
+    /// #24303D.
+    #[serde(deserialize_with = "color")]
+    pub window_bg_ripple: Color32,
+    /// #25313D.
+    #[serde(deserialize_with = "color")]
+    pub dialogs_ripple_bg: Color32,
+    /// #F5F5F5.
+    #[serde(deserialize_with = "color")]
+    pub dialogs_name_fg: Color32,
+    /// #A9CAF0.
+    #[serde(deserialize_with = "color")]
+    pub dialogs_draft_fg_active: Color32,
+    /// #FFFFFF.
+    #[serde(deserialize_with = "color")]
+    pub dialogs_unread_fg: Color32,
+    /// #6AB3F3.
+    #[serde(deserialize_with = "color")]
+    pub dialogs_verified_icon_bg: Color32,
+    /// #17212B.
+    #[serde(deserialize_with = "color")]
+    pub dialogs_verified_icon_fg: Color32,
+    /// #6C7883.
+    #[serde(deserialize_with = "color")]
+    pub dialogs_menu_icon_fg: Color32,
+    /// #DCDCDC.
+    #[serde(deserialize_with = "color")]
+    pub dialogs_menu_icon_fg_over: Color32,
+    /// #242F3D.
+    #[serde(deserialize_with = "color")]
+    pub filter_input_active_bg: Color32,
+    /// #6D7883.
+    #[serde(deserialize_with = "color")]
+    pub placeholder_fg: Color32,
+    /// #4F5B67.
+    #[serde(deserialize_with = "color")]
+    pub placeholder_fg_active: Color32,
+    /// #17212B.
+    #[serde(deserialize_with = "color")]
+    pub menu_bg: Color32,
+    /// #FFFFFF.
+    #[serde(deserialize_with = "color")]
+    pub menu_bg_over: Color32,
+    /// #1F2934.
+    #[serde(deserialize_with = "color")]
+    pub menu_bg_ripple: Color32,
+    /// #232E3C.
+    #[serde(deserialize_with = "color")]
+    pub menu_item_bg_over: Color32,
+    /// #232F39.
+    #[serde(deserialize_with = "color")]
+    pub menu_separator_fg: Color32,
+    /// #000000B2.
+    #[serde(deserialize_with = "color")]
+    pub toast_bg: Color32,
+    /// #FFFFFF — = windowFgActive.
+    #[serde(deserialize_with = "color")]
+    pub toast_fg: Color32,
+    /// #576673.
+    #[serde(deserialize_with = "color")]
+    pub title_button_fg: Color32,
+    /// #242F3D.
+    #[serde(deserialize_with = "color")]
+    pub title_button_bg_active: Color32,
+    /// #E92539.
+    #[serde(deserialize_with = "color")]
+    pub title_button_close_bg_over: Color32,
+    /// #313C49.
+    #[serde(deserialize_with = "color")]
+    pub input_border_fg: Color32,
+    /// #6396CB.
+    #[serde(deserialize_with = "color")]
+    pub active_line_fg: Color32,
+    /// #2E70A5.
+    #[serde(deserialize_with = "color")]
+    pub msg_out_bg_selected: Color32,
+    /// #6A9CC5 — palette value.
+    #[serde(deserialize_with = "color")]
+    pub msg_in_date_fg_selected: Color32,
+    /// #56B2A6 — palette value.
+    #[serde(deserialize_with = "color")]
+    pub msg_out_date_fg_selected: Color32,
+    /// #71BAFA.
+    #[serde(deserialize_with = "color")]
+    pub msg_in_service_fg: Color32,
+    /// #90CAFF.
+    #[serde(deserialize_with = "color")]
+    pub msg_out_service_fg: Color32,
+    /// #F5F5F5 — = windowFg.
+    #[serde(deserialize_with = "color")]
+    pub history_text_in_fg: Color32,
+    /// #2E7AB4.
+    #[serde(deserialize_with = "color")]
+    pub msg_service_bg_selected: Color32,
+    /// #3585D44C.
+    #[serde(deserialize_with = "color")]
+    pub msg_select_overlay: Color32,
+    /// #00000054.
+    #[serde(deserialize_with = "color")]
+    pub msg_date_img_bg: Color32,
+    /// #1C4A7187.
+    #[serde(deserialize_with = "color")]
+    pub msg_date_img_bg_selected: Color32,
+    /// #FFFFFFF2.
+    #[serde(deserialize_with = "color")]
+    pub msg_date_img_fg: Color32,
+    /// #64686CBC.
+    #[serde(deserialize_with = "color")]
+    pub history_scroll_bar_bg_over: Color32,
+    /// #5A5D616B.
+    #[serde(deserialize_with = "color")]
+    pub history_scroll_bg_over: Color32,
+    /// #00000053 — default scroll area handle.
+    #[serde(deserialize_with = "color")]
+    pub scroll_bar_bg: Color32,
+    /// #0000001A — default scroll area track.
+    #[serde(deserialize_with = "color")]
+    pub scroll_bg: Color32,
+    /// #3476AB.
+    #[serde(deserialize_with = "color")]
+    pub active_button_bg_over: Color32,
+    /// #3B7CB1.
+    #[serde(deserialize_with = "color")]
+    pub active_button_bg_ripple: Color32,
+    /// #FFFFFF.
+    #[serde(deserialize_with = "color")]
+    pub active_button_fg: Color32,
+    /// #FFFFFF.
+    #[serde(deserialize_with = "color")]
+    pub active_button_fg_over: Color32,
+    /// #9ABFE7.
+    #[serde(deserialize_with = "color")]
+    pub active_button_secondary_fg: Color32,
+    /// #17212B.
+    #[serde(deserialize_with = "color")]
+    pub light_button_bg: Color32,
+    /// #1D2A39.
+    #[serde(deserialize_with = "color")]
+    pub light_button_bg_over: Color32,
+    /// #223143.
+    #[serde(deserialize_with = "color")]
+    pub light_button_bg_ripple: Color32,
+    /// #6AB2F2.
+    #[serde(deserialize_with = "color")]
+    pub light_button_fg: Color32,
+    /// #592A2A64.
+    #[serde(deserialize_with = "color")]
+    pub attention_button_bg_over: Color32,
+    /// #68323264.
+    #[serde(deserialize_with = "color")]
+    pub attention_button_bg_ripple: Color32,
+    /// #4A81BC.
+    #[serde(deserialize_with = "color")]
+    pub slider_bg_active: Color32,
+    /// #364554.
+    #[serde(deserialize_with = "color")]
+    pub slider_bg_inactive: Color32,
+    /// #4F6276.
+    #[serde(deserialize_with = "color")]
+    pub checkbox_fg: Color32,
+    /// Peer colors, the 7-bucket order `peer_color_index` uses (red, orange, purple, green, sea, blue, pink).
+    #[serde(deserialize_with = "color_array")]
+    pub peer_name_fg: [Color32; 7],
+    #[serde(deserialize_with = "color_array")]
+    pub peer_userpic_bg: [Color32; 7],
+    #[serde(deserialize_with = "color_array")]
+    pub peer_userpic_bg2: [Color32; 7],
+}
+
+impl Default for Palette {
+    fn default() -> Self {
+        DEFAULT_THEME.colors
+    }
+}
+
+/// Canonical Telegram Desktop 7.3.2 layout metrics (100% base units).
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Metrics {
+    pub top_bar_height: f32,
+    pub composer_height: f32,
+    pub dialog_row_height: f32,
+    pub dialog_avatar: f32,
+    pub dialog_avatar_left: f32,
+    pub dialog_avatar_top: f32,
+    pub dialog_name_left: f32,
+    pub dialog_name_top: f32,
+    pub dialog_preview_top: f32,
+    pub dialog_date_top: f32,
+    pub dialog_right_padding: f32,
+    pub dialog_badge_top: f32,
+    pub search_height: f32,
+    pub search_radius: f32,
+    pub bubble_max_width: f32,
+    pub bubble_radius_large: f32,
+    pub bubble_radius_small: f32,
+    pub bubble_pad_x: f32,
+    pub bubble_pad_y: f32,
+    pub bubble_gap_grouped: f32,
+    pub bubble_gap: f32,
+    pub chat_avatar: f32,
+    pub sidebar_default_width: f32,
+    pub info_panel_width: f32,
+    /// Maps Telegram Desktop style pixels to the reference logical point size.
+    pub style_scale: f32,
+    /// User-facing Telegram Desktop scale percentage.
+    pub interface_scale: u32,
+    /// Full history scrollbar width when hovered, in logical points.
+    pub history_scrollbar_width: f32,
+    /// Narrow overlay width while the history is hovered; egui choice.
+    pub history_scrollbar_idle_width: f32,
+    /// `defaultActiveButton` height.
+    pub menu_row_height: f32,
+    /// `defaultPopupMenu.radius`.
+    pub popup_radius: f32,
+    /// `roundRadiusSmall`.
+    pub round_radius_small: f32,
+    /// `buttonRadius`.
+    pub button_radius: f32,
+}
+
+impl Default for Metrics {
+    fn default() -> Self {
+        DEFAULT_THEME.metrics
+    }
+}
+
+impl Theme {
+    /// Everything `st::`-derived (metrics and type sizes) multiplied to logical points at
+    /// `interface_scale`, where 150 % is the reference the `style_scale` was measured at.
+    /// Consumers wanting point-resolved tokens call this; the app itself zooms via `scale_factor`.
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub fn scaled(mut self, interface_scale: u32) -> Self {
+        let k = self.scale_factor(interface_scale);
+        let m = &mut self.metrics;
+        for v in [
+            &mut m.top_bar_height,
+            &mut m.composer_height,
+            &mut m.dialog_row_height,
+            &mut m.dialog_avatar,
+            &mut m.dialog_avatar_left,
+            &mut m.dialog_avatar_top,
+            &mut m.dialog_name_left,
+            &mut m.dialog_name_top,
+            &mut m.dialog_preview_top,
+            &mut m.dialog_date_top,
+            &mut m.dialog_right_padding,
+            &mut m.dialog_badge_top,
+            &mut m.search_height,
+            &mut m.search_radius,
+            &mut m.bubble_max_width,
+            &mut m.bubble_radius_large,
+            &mut m.bubble_radius_small,
+            &mut m.bubble_pad_x,
+            &mut m.bubble_pad_y,
+            &mut m.bubble_gap_grouped,
+            &mut m.bubble_gap,
+            &mut m.chat_avatar,
+            &mut m.sidebar_default_width,
+            &mut m.info_panel_width,
+            &mut m.history_scrollbar_width,
+            &mut m.history_scrollbar_idle_width,
+            &mut m.menu_row_height,
+            &mut m.popup_radius,
+            &mut m.round_radius_small,
+            &mut m.button_radius,
+        ] {
+            *v *= k;
+        }
+        let t = &mut self.typography;
+        for v in [
+            &mut t.small,
+            &mut t.body,
+            &mut t.button,
+            &mut t.menu,
+            &mut t.heading,
+            &mut t.title,
+            &mut t.dialog_name,
+            &mut t.dialog_preview,
+            &mut t.dialog_date,
+            &mut t.message,
+            &mut t.sender_name,
+            &mut t.reply,
+            &mut t.caption,
+            &mut t.metadata,
+            &mut t.badge,
+            &mut t.tiny,
+            &mut t.monospace,
+        ] {
+            *v *= k;
+        }
+        self
+    }
+
+    /// Zoom that turns 100 % base values into logical points at `interface_scale`.
+    pub fn scale_factor(&self, interface_scale: u32) -> f32 {
+        self.metrics.style_scale * interface_scale as f32 / 150.0
+    }
+}
+
+/// Open Sans sizes from Telegram Desktop's shared and dialog style sheets.
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Typography {
+    pub small: f32,
+    pub body: f32,
+    pub button: f32,
+    pub menu: f32,
+    pub heading: f32,
+    pub title: f32,
+    pub dialog_name: f32,
+    pub dialog_preview: f32,
+    pub dialog_date: f32,
+    pub message: f32,
+    pub sender_name: f32,
+    pub reply: f32,
+    pub caption: f32,
+    pub metadata: f32,
+    pub badge: f32,
+    pub tiny: f32,
+    pub monospace: f32,
+}
+
+impl Default for Typography {
+    fn default() -> Self {
+        DEFAULT_THEME.typography
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TooltipStyle {
+    #[serde(deserialize_with = "color")]
+    pub background: Color32,
+    #[serde(deserialize_with = "color")]
+    pub border: Color32,
+    pub corner_radius: u8,
+    pub delay_ms: u32,
+}
+
+impl Default for TooltipStyle {
+    fn default() -> Self {
+        DEFAULT_THEME.tooltip
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct PhotoMenuStyle {
+    #[serde(deserialize_with = "color")]
+    pub background: Color32,
+    #[serde(deserialize_with = "color")]
+    pub border: Color32,
+    #[serde(deserialize_with = "color")]
+    pub hover: Color32,
+    #[serde(deserialize_with = "color")]
+    pub text: Color32,
+    #[serde(deserialize_with = "color")]
+    pub muted: Color32,
+    #[serde(deserialize_with = "color")]
+    pub accent: Color32,
+    #[serde(deserialize_with = "color")]
+    pub danger: Color32,
+    #[serde(deserialize_with = "color")]
+    pub reactions_fill: Color32,
+    pub width: f32,
+    pub row_height: f32,
+    pub reaction_size: f32,
+    pub corner_radius: u8,
+    pub row_radius: u8,
+    pub padding: i8,
+}
+
+impl Default for PhotoMenuStyle {
+    fn default() -> Self {
+        DEFAULT_THEME.photo_menu
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct SidebarIconsStyle {
+    #[serde(deserialize_with = "color")]
+    pub archive_avatar: Color32,
+    #[serde(deserialize_with = "color")]
+    pub saved_avatar_top: Color32,
+    #[serde(deserialize_with = "color")]
+    pub saved_avatar_bottom: Color32,
+    #[serde(deserialize_with = "color")]
+    pub glyph: Color32,
+    pub special_avatar_radius: f32,
+}
+
+impl Default for SidebarIconsStyle {
+    fn default() -> Self {
+        DEFAULT_THEME.sidebar_icons
+    }
+}
+
+pub const DEFAULT_THEME: Theme = Theme {
+    colors: Palette {
+        window_bg: Color32::from_rgb(0x17, 0x21, 0x2B),
+        history_bg: Color32::from_rgb(0x0E, 0x16, 0x21),
+        history_scroll_bar_bg: Color32::from_rgb(0x2E, 0x34, 0x3C),
+        history_scroll_bg: Color32::from_rgb(0x0E, 0x16, 0x21),
+        filter_input_inactive_bg: Color32::from_rgb(0x24, 0x2F, 0x3D),
+        dialogs_bg_over: Color32::from_rgb(0x20, 0x2B, 0x36),
+        dialogs_bg_active: Color32::from_rgb(0x2B, 0x52, 0x78),
+        border: Color32::from_rgb(0x0A, 0x12, 0x1B),
+        divider: Color32::from_rgb(0x11, 0x1A, 0x24),
+        window_fg: Color32::from_rgb(0xF5, 0xF5, 0xF5),
+        history_text_out_fg: Color32::from_rgb(0xE4, 0xEC, 0xF2),
+        dialogs_text_fg: Color32::from_rgb(0x7F, 0x91, 0xA4),
+        dialogs_date_fg: Color32::from_rgb(0x86, 0x96, 0xA8),
+        msg_in_date_fg: Color32::from_rgb(0x6D, 0x7F, 0x8F),
+        msg_out_date_fg: Color32::from_rgb(0x7D, 0xA8, 0xD3),
+        window_active_text_fg: Color32::from_rgb(0x6A, 0xB3, 0xF3),
+        window_bg_active: Color32::from_rgb(0x52, 0x88, 0xC1),
+        active_button_bg: Color32::from_rgb(0x2F, 0x6E, 0xA5),
+        attention_button_fg: Color32::from_rgb(0xEC, 0x39, 0x42),
+        dialogs_draft_fg: Color32::from_rgb(0xFF, 0x52, 0x5D),
+        msg_in_bg: Color32::from_rgb(0x18, 0x25, 0x33),
+        msg_out_bg: Color32::from_rgb(0x2B, 0x52, 0x78),
+        msg_in_bg_selected: Color32::from_rgb(0x2E, 0x70, 0xA5),
+        reply_in_bg: Color32::from_rgb(0x21, 0x32, 0x45),
+        reply_out_bg: Color32::from_rgb(0x32, 0x5E, 0x87),
+        msg_in_reply_bar_color: Color32::from_rgb(0x42, 0x9B, 0xDB),
+        msg_out_reply_bar_color: Color32::from_rgb(0x65, 0xB9, 0xF4),
+        history_link_in_fg: Color32::from_rgb(0x70, 0xBA, 0xF5),
+        history_link_out_fg: Color32::from_rgb(0x83, 0xCA, 0xFF),
+        msg_in_mono_fg: Color32::from_rgb(0x5A, 0x8C, 0xB7),
+        msg_out_mono_fg: Color32::from_rgb(0xAE, 0xD1, 0xF3),
+        code_in_bg: Color32::from_rgba_unmultiplied_const(0x0E, 0x16, 0x21, 0x90),
+        code_out_bg: Color32::from_rgba_unmultiplied_const(0x14, 0x2B, 0x42, 0x90),
+        spoiler_in_bg: Color32::from_rgb(0x36, 0x4B, 0x61),
+        spoiler_out_bg: Color32::from_rgb(0x49, 0x76, 0xA2),
+        msg_service_bg: Color32::from_rgba_unmultiplied_const(0x21, 0x30, 0x40, 0xD5),
+        dialogs_unread_bg: Color32::from_rgb(0x40, 0x82, 0xBC),
+        dialogs_unread_bg_muted: Color32::from_rgb(0x3E, 0x54, 0x6A),
+        fab_bg: Color32::from_rgb(0x1D, 0x2B, 0x3A),
+        fab_hover: Color32::from_rgb(0x24, 0x34, 0x46),
+        fab_fg: Color32::from_rgb(0xAD, 0xB4, 0xBA),
+        rail_bg: Color32::from_rgb(0x0E, 0x16, 0x21),
+        rail_active: Color32::from_rgb(0x25, 0x30, 0x3E),
+        rail_fg: Color32::from_rgb(0x76, 0x8C, 0x9E),
+        menu_icon_fg: Color32::from_rgb(0x6C, 0x78, 0x83),
+        menu_icon_fg_over: Color32::from_rgb(0xDC, 0xDC, 0xDC),
+        sent_tick: Color32::from_rgb(0x6B, 0xBF, 0xFF),
+        list_sender: Color32::from_rgb(0x73, 0xB9, 0xF5),
+        window_fg_active: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        window_bold_fg: Color32::from_rgb(0xE9, 0xE8, 0xE8),
+        window_sub_text_fg: Color32::from_rgb(0x70, 0x84, 0x99),
+        window_bg_over: Color32::from_rgb(0x23, 0x2E, 0x3C),
+        window_bg_ripple: Color32::from_rgb(0x24, 0x30, 0x3D),
+        dialogs_ripple_bg: Color32::from_rgb(0x25, 0x31, 0x3D),
+        dialogs_name_fg: Color32::from_rgb(0xF5, 0xF5, 0xF5),
+        dialogs_draft_fg_active: Color32::from_rgb(0xA9, 0xCA, 0xF0),
+        dialogs_unread_fg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        dialogs_verified_icon_bg: Color32::from_rgb(0x6A, 0xB3, 0xF3),
+        dialogs_verified_icon_fg: Color32::from_rgb(0x17, 0x21, 0x2B),
+        dialogs_menu_icon_fg: Color32::from_rgb(0x6C, 0x78, 0x83),
+        dialogs_menu_icon_fg_over: Color32::from_rgb(0xDC, 0xDC, 0xDC),
+        filter_input_active_bg: Color32::from_rgb(0x24, 0x2F, 0x3D),
+        placeholder_fg: Color32::from_rgb(0x6D, 0x78, 0x83),
+        placeholder_fg_active: Color32::from_rgb(0x4F, 0x5B, 0x67),
+        menu_bg: Color32::from_rgb(0x17, 0x21, 0x2B),
+        menu_bg_over: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        menu_bg_ripple: Color32::from_rgb(0x1F, 0x29, 0x34),
+        menu_item_bg_over: Color32::from_rgb(0x23, 0x2E, 0x3C),
+        menu_separator_fg: Color32::from_rgb(0x23, 0x2F, 0x39),
+        toast_bg: Color32::from_rgba_unmultiplied_const(0x00, 0x00, 0x00, 0xB2),
+        toast_fg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        title_button_fg: Color32::from_rgb(0x57, 0x66, 0x73),
+        title_button_bg_active: Color32::from_rgb(0x24, 0x2F, 0x3D),
+        title_button_close_bg_over: Color32::from_rgb(0xE9, 0x25, 0x39),
+        input_border_fg: Color32::from_rgb(0x31, 0x3C, 0x49),
+        active_line_fg: Color32::from_rgb(0x63, 0x96, 0xCB),
+        msg_out_bg_selected: Color32::from_rgb(0x2E, 0x70, 0xA5),
+        msg_in_date_fg_selected: Color32::from_rgb(0x6A, 0x9C, 0xC5),
+        msg_out_date_fg_selected: Color32::from_rgb(0x56, 0xB2, 0xA6),
+        msg_in_service_fg: Color32::from_rgb(0x71, 0xBA, 0xFA),
+        msg_out_service_fg: Color32::from_rgb(0x90, 0xCA, 0xFF),
+        history_text_in_fg: Color32::from_rgb(0xF5, 0xF5, 0xF5),
+        msg_service_bg_selected: Color32::from_rgb(0x2E, 0x7A, 0xB4),
+        msg_select_overlay: Color32::from_rgba_unmultiplied_const(0x35, 0x85, 0xD4, 0x4C),
+        msg_date_img_bg: Color32::from_rgba_unmultiplied_const(0x00, 0x00, 0x00, 0x54),
+        msg_date_img_bg_selected: Color32::from_rgba_unmultiplied_const(0x1C, 0x4A, 0x71, 0x87),
+        msg_date_img_fg: Color32::from_rgba_unmultiplied_const(0xFF, 0xFF, 0xFF, 0xF2),
+        history_scroll_bar_bg_over: Color32::from_rgba_unmultiplied_const(0x64, 0x68, 0x6C, 0xBC),
+        history_scroll_bg_over: Color32::from_rgba_unmultiplied_const(0x5A, 0x5D, 0x61, 0x6B),
+        scroll_bar_bg: Color32::from_rgba_unmultiplied_const(0x00, 0x00, 0x00, 0x53),
+        scroll_bg: Color32::from_rgba_unmultiplied_const(0x00, 0x00, 0x00, 0x1A),
+        active_button_bg_over: Color32::from_rgb(0x34, 0x76, 0xAB),
+        active_button_bg_ripple: Color32::from_rgb(0x3B, 0x7C, 0xB1),
+        active_button_fg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        active_button_fg_over: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        active_button_secondary_fg: Color32::from_rgb(0x9A, 0xBF, 0xE7),
+        light_button_bg: Color32::from_rgb(0x17, 0x21, 0x2B),
+        light_button_bg_over: Color32::from_rgb(0x1D, 0x2A, 0x39),
+        light_button_bg_ripple: Color32::from_rgb(0x22, 0x31, 0x43),
+        light_button_fg: Color32::from_rgb(0x6A, 0xB2, 0xF2),
+        attention_button_bg_over: Color32::from_rgba_unmultiplied_const(0x59, 0x2A, 0x2A, 0x64),
+        attention_button_bg_ripple: Color32::from_rgba_unmultiplied_const(0x68, 0x32, 0x32, 0x64),
+        slider_bg_active: Color32::from_rgb(0x4A, 0x81, 0xBC),
+        slider_bg_inactive: Color32::from_rgb(0x36, 0x45, 0x54),
+        checkbox_fg: Color32::from_rgb(0x4F, 0x62, 0x76),
+        peer_name_fg: [
+            Color32::from_rgb(0xFB, 0x61, 0x69),
+            Color32::from_rgb(0xFA, 0xA3, 0x57),
+            Color32::from_rgb(0xB4, 0x8B, 0xF2),
+            Color32::from_rgb(0x85, 0xDE, 0x85),
+            Color32::from_rgb(0x62, 0xD4, 0xE3),
+            Color32::from_rgb(0x65, 0xBD, 0xF3),
+            Color32::from_rgb(0xFF, 0x56, 0x94),
+        ],
+        peer_userpic_bg: [
+            Color32::from_rgb(0xFF, 0x84, 0x5E),
+            Color32::from_rgb(0xFE, 0xBB, 0x5B),
+            Color32::from_rgb(0xB6, 0x94, 0xF9),
+            Color32::from_rgb(0x9A, 0xD1, 0x64),
+            Color32::from_rgb(0x5B, 0xCB, 0xE3),
+            Color32::from_rgb(0x5C, 0xAF, 0xFA),
+            Color32::from_rgb(0xFF, 0x8A, 0xAC),
+        ],
+        peer_userpic_bg2: [
+            Color32::from_rgb(0xD4, 0x52, 0x46),
+            Color32::from_rgb(0xF6, 0x81, 0x36),
+            Color32::from_rgb(0x6C, 0x61, 0xDF),
+            Color32::from_rgb(0x46, 0xBA, 0x43),
+            Color32::from_rgb(0x35, 0x9A, 0xD4),
+            Color32::from_rgb(0x40, 0x8A, 0xCF),
+            Color32::from_rgb(0xD9, 0x55, 0x74),
+        ],
+    },
+    metrics: Metrics {
+        top_bar_height: 54.0,
+        composer_height: 46.0,
+        dialog_row_height: 62.0,
+        dialog_avatar: 46.0,
+        dialog_avatar_left: 10.0,
+        dialog_avatar_top: 8.0,
+        dialog_name_left: 68.0,
+        dialog_name_top: 10.0,
+        dialog_preview_top: 34.0,
+        dialog_date_top: 12.0,
+        dialog_right_padding: 10.0,
+        dialog_badge_top: 42.0,
+        search_height: 35.0,
+        search_radius: 18.0,
+        bubble_max_width: 430.0,
+        bubble_radius_large: 16.0,
+        bubble_radius_small: 6.0,
+        bubble_pad_x: 11.0,
+        bubble_pad_y: 8.0,
+        bubble_gap_grouped: 2.5,
+        bubble_gap: 8.0,
+        chat_avatar: 33.0,
+        sidebar_default_width: 473.0,
+        info_panel_width: 322.0,
+        history_scrollbar_width: 10.0,
+        style_scale: 0.74,
+        interface_scale: 150,
+        history_scrollbar_idle_width: 3.0,
+        menu_row_height: 34.0,
+        popup_radius: 8.0,
+        round_radius_small: 3.0,
+        button_radius: 4.0,
+    },
+    typography: Typography {
+        small: 12.0,
+        body: 13.0,
+        button: 13.0,
+        menu: 13.0,
+        heading: 15.0,
+        title: 16.0,
+        dialog_name: 13.0,
+        dialog_preview: 13.0,
+        dialog_date: 13.0,
+        message: 13.0,
+        sender_name: 13.0,
+        reply: 12.0,
+        caption: 12.5,
+        metadata: 13.0,
+        badge: 12.0,
+        tiny: 9.0,
+        monospace: 12.5,
+    },
+    tooltip: TooltipStyle {
+        background: Color32::from_rgb(0x17, 0x21, 0x2B),
+        border: Color32::from_rgb(0x11, 0x1A, 0x24),
+        corner_radius: 4,
+        delay_ms: 600,
+    },
+    photo_menu: PhotoMenuStyle {
+        background: Color32::from_rgb(0x17, 0x21, 0x2B),
+        border: Color32::from_rgb(0x0F, 0x19, 0x23),
+        hover: Color32::from_rgb(0x20, 0x2B, 0x36),
+        text: Color32::from_rgb(0xF5, 0xF5, 0xF5),
+        muted: Color32::from_rgb(0x6C, 0x78, 0x83),
+        accent: Color32::from_rgb(0x6A, 0xB3, 0xF3),
+        danger: Color32::from_rgb(0xEC, 0x39, 0x42),
+        reactions_fill: Color32::from_rgb(0x24, 0x2F, 0x3D),
+        width: 248.0,
+        row_height: 34.0,
+        reaction_size: 29.0,
+        corner_radius: 10,
+        row_radius: 6,
+        padding: 5,
+    },
+    sidebar_icons: SidebarIconsStyle {
+        archive_avatar: Color32::from_rgb(0x3E, 0x54, 0x6A),
+        saved_avatar_top: Color32::from_rgb(0x6A, 0xB3, 0xF3),
+        saved_avatar_bottom: Color32::from_rgb(0x40, 0x82, 0xBC),
+        glyph: Color32::WHITE,
+        special_avatar_radius: 23.0,
+    },
+};
+
+fn color<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Color32, D::Error> {
+    let value = String::deserialize(deserializer)?;
+    Color32::from_hex(&value)
+        .map_err(|_| de::Error::custom(format!("cor hexadecimal inválida: {value}")))
+}
+
+fn color_array<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[Color32; 7], D::Error> {
+    let values = <[String; 7]>::deserialize(deserializer)?;
+    let mut out = [Color32::TRANSPARENT; 7];
+    for (slot, value) in out.iter_mut().zip(values) {
+        *slot = Color32::from_hex(&value)
+            .map_err(|_| de::Error::custom(format!("cor hexadecimal inválida: {value}")))?;
+    }
+    Ok(out)
+}
+
+pub fn current(ctx: &Context) -> Theme {
+    ctx.data(|data| data.get_temp(Id::NULL))
+        .unwrap_or(DEFAULT_THEME)
+}
+
+pub fn update(ctx: &Context, f: impl FnOnce(&mut Theme)) {
+    let mut theme = current(ctx);
+    f(&mut theme);
+    ctx.data_mut(|data| {
+        data.insert_temp(Id::NULL, theme);
+    });
+}
+
+pub fn set_user_interface_scale(ctx: &Context, scale: u32) {
+    if !INTERFACE_SCALES.contains(&scale) {
+        return;
+    }
+    ctx.data_mut(|data| data.insert_temp(user_interface_scale_id(), scale));
+    let mut theme = current(ctx);
+    theme.metrics.interface_scale = scale;
+    ctx.data_mut(|data| {
+        data.insert_temp(Id::NULL, theme);
+    });
+    crate::appearance::apply_theme(ctx, theme);
+}
+
+const POLL_INTERVAL: Duration = Duration::from_millis(250);
+
+pub struct Watcher {
+    path: PathBuf,
+    next_check: Instant,
+    observed: Option<Result<String, io::ErrorKind>>,
+}
+
+impl Watcher {
+    pub fn new() -> Self {
+        Self {
+            path: std::env::var_os("OXIGRAM_EGUI_THEME")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("theme.json")),
+            next_check: Instant::now(),
+            observed: None,
+        }
+    }
+
+    pub fn poll(&mut self, ctx: &Context) {
+        let now = Instant::now();
+        if now < self.next_check {
+            ctx.request_repaint_after(self.next_check - now);
+            return;
+        }
+        self.next_check = now + POLL_INTERVAL;
+        ctx.request_repaint_after(POLL_INTERVAL);
+
+        let observed = std::fs::read_to_string(&self.path).map_err(|error| error.kind());
+        if self.observed.as_ref() == Some(&observed) {
+            return;
+        }
+        let theme = match &observed {
+            Ok(contents) => serde_json::from_str::<Theme>(contents)
+                .map_err(|error| error.to_string())
+                .and_then(Theme::validate),
+            Err(error) => Err(io::Error::from(*error).to_string()),
+        };
+        self.observed = Some(observed);
+        match theme {
+            Ok(mut theme) => {
+                if let Some(scale) =
+                    ctx.data(|data| data.get_temp::<u32>(user_interface_scale_id()))
+                {
+                    theme.metrics.interface_scale = scale;
+                }
+                ctx.data_mut(|data| {
+                    data.insert_temp(Id::NULL, theme);
+                });
+                crate::appearance::apply_theme(ctx, theme);
+            }
+            Err(error) => eprintln!(
+                "Tema do Oxigram ({}) ignorado. {error}",
+                self.path.display()
+            ),
+        }
+    }
+}
+
+impl Theme {
+    fn validate(self) -> Result<Self, String> {
+        let photo_menu = self.photo_menu;
+        let metrics = self.metrics;
+        for (name, value) in [
+            ("photo_menu.width", photo_menu.width),
+            ("photo_menu.row_height", photo_menu.row_height),
+            ("photo_menu.reaction_size", photo_menu.reaction_size),
+            (
+                "sidebar_icons.special_avatar_radius",
+                self.sidebar_icons.special_avatar_radius,
+            ),
+            ("metrics.top_bar_height", metrics.top_bar_height),
+            ("metrics.composer_height", metrics.composer_height),
+            ("metrics.dialog_row_height", metrics.dialog_row_height),
+            ("metrics.dialog_avatar", metrics.dialog_avatar),
+            ("metrics.dialog_avatar_left", metrics.dialog_avatar_left),
+            ("metrics.dialog_avatar_top", metrics.dialog_avatar_top),
+            ("metrics.dialog_name_left", metrics.dialog_name_left),
+            ("metrics.dialog_name_top", metrics.dialog_name_top),
+            ("metrics.dialog_preview_top", metrics.dialog_preview_top),
+            ("metrics.dialog_date_top", metrics.dialog_date_top),
+            ("metrics.dialog_right_padding", metrics.dialog_right_padding),
+            ("metrics.dialog_badge_top", metrics.dialog_badge_top),
+            ("metrics.bubble_max_width", metrics.bubble_max_width),
+            ("metrics.chat_avatar", metrics.chat_avatar),
+            ("metrics.style_scale", metrics.style_scale),
+            ("metrics.menu_row_height", metrics.menu_row_height),
+            ("metrics.popup_radius", metrics.popup_radius),
+            ("metrics.round_radius_small", metrics.round_radius_small),
+            ("metrics.button_radius", metrics.button_radius),
+            ("typography.small", self.typography.small),
+            ("typography.body", self.typography.body),
+            ("typography.button", self.typography.button),
+            ("typography.menu", self.typography.menu),
+            ("typography.heading", self.typography.heading),
+            ("typography.title", self.typography.title),
+            ("typography.dialog_name", self.typography.dialog_name),
+            ("typography.dialog_preview", self.typography.dialog_preview),
+            ("typography.dialog_date", self.typography.dialog_date),
+            ("typography.message", self.typography.message),
+            ("typography.sender_name", self.typography.sender_name),
+            ("typography.reply", self.typography.reply),
+            ("typography.caption", self.typography.caption),
+            ("typography.metadata", self.typography.metadata),
+            ("typography.badge", self.typography.badge),
+            ("typography.tiny", self.typography.tiny),
+            ("typography.monospace", self.typography.monospace),
+        ] {
+            if !value.is_finite() || value <= 0.0 {
+                return Err(format!("{name} deve ser um número positivo."));
+            }
+        }
+        if !INTERFACE_SCALES.contains(&metrics.interface_scale) {
+            return Err(
+                "metrics.interface_scale deve usar uma escala suportada entre 75 e 300%.".into(),
+            );
+        }
+        if photo_menu.padding < 0 || photo_menu.width <= f32::from(photo_menu.padding) * 2.0 {
+            return Err("photo_menu.padding deve caber na largura do menu.".into());
+        }
+        Ok(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn watcher_reloads_and_keeps_the_previous_theme_during_invalid_saves() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("theme.json");
+        let ctx = Context::default();
+        assert_eq!(current(&ctx).photo_menu.row_height, 34.0);
+
+        let mut theme = serde_json::json!({
+            "photo_menu": {
+                "background": "#17212b", "border": "#0f1923", "hover": "#202b36",
+                "text": "#f5f5f5", "muted": "#7f91a4", "accent": "#6ab3f3",
+                "danger": "#f59397", "reactions_fill": "#242f3d", "width": 258.0,
+                "row_height": 46.0, "reaction_size": 29.0, "corner_radius": 12,
+                "row_radius": 7, "padding": 5
+            },
+            "sidebar_icons": {
+                "archive_avatar": "#3e546a", "saved_avatar_top": "#6ab3f3",
+                "saved_avatar_bottom": "#4082bc", "glyph": "#ffffff",
+                "special_avatar_radius": 23.0
+            }
+        });
+        std::fs::write(&path, theme.to_string()).unwrap();
+        let mut watcher = Watcher {
+            path: path.clone(),
+            next_check: Instant::now(),
+            observed: None,
+        };
+        watcher.poll(&ctx);
+        assert_eq!(current(&ctx).photo_menu.row_height, 46.0);
+
+        std::fs::write(&path, "{").unwrap();
+        watcher.next_check = Instant::now();
+        watcher.poll(&ctx);
+        assert_eq!(current(&ctx).photo_menu.row_height, 46.0);
+
+        theme["photo_menu"]["row_height"] = 39.0.into();
+        let replacement = dir.path().join("replacement.json");
+        std::fs::write(&replacement, theme.to_string()).unwrap();
+        std::fs::rename(replacement, &path).unwrap();
+        watcher.next_check = Instant::now();
+        watcher.poll(&ctx);
+        assert_eq!(current(&ctx).photo_menu.row_height, 39.0);
+    }
+
+    #[test]
+    fn partial_theme_json_fills_tdesktop_defaults() {
+        let parsed: Theme = serde_json::from_str(r#"{"metrics":{"interface_scale":75}}"#).unwrap();
+        assert_eq!(parsed.metrics.interface_scale, 75);
+        assert_eq!(parsed.metrics.top_bar_height, 54.0);
+        assert_eq!(parsed.colors.window_bg, Color32::from_rgb(0x17, 0x21, 0x2B));
+    }
+
+    #[test]
+    fn scaled_multiplies_metrics_and_type_by_the_interface_scale() {
+        let base = DEFAULT_THEME;
+        let same = base.scaled(150);
+        assert_eq!(same.metrics.dialog_row_height, 62.0 * 0.74);
+        assert_eq!(same.typography.body, 13.0 * 0.74);
+        let half = base.scaled(75);
+        assert!((half.metrics.top_bar_height - base.metrics.top_bar_height * 0.37).abs() < 1e-5);
+    }
+
+    #[test]
+    fn bundled_theme_json_is_valid_and_matches_defaults() {
+        let parsed: Theme = serde_json::from_str(include_str!("../theme.json")).unwrap();
+        parsed.validate().unwrap();
+    }
+}

@@ -599,9 +599,7 @@ pub fn local_date(unix: i64) -> Option<NaiveDate> {
 }
 
 pub fn local_time(unix: i64) -> String {
-    chrono::DateTime::from_timestamp(unix, 0)
-        .map(|dt| dt.with_timezone(&Local).format("%H:%M").to_string())
-        .unwrap_or_default()
+    rich_text::format_time(unix)
 }
 
 pub fn attachment_label(row: &MessageRow) -> Option<String> {

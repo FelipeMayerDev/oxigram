@@ -2,6 +2,7 @@
 //! the cache.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
 
 use grammers_client::message::Message;
 use grammers_client::peer::{Dialog, Peer};
@@ -22,6 +23,10 @@ const DIALOG_PAGE: usize = 50;
 const MAX_HISTORY_PAGE: usize = 100;
 /// Telegram's limit for one text message, in UTF-16 code units.
 const MAX_MESSAGE_LEN: usize = 4096;
+/// Telegram's current regular-user poll limits.
+const MAX_POLL_QUESTION_LEN: usize = 255;
+const MAX_POLL_ANSWER_LEN: usize = 100;
+const MAX_POLL_ANSWERS: usize = 12;
 /// Telegram's fixed ID of the Archive folder.
 const ARCHIVE_FOLDER: i32 = 1;
 
@@ -40,6 +45,16 @@ pub struct SendAsIdentity {
     pub id: i64,
     pub title: String,
     pub is_self: bool,
+}
+
+/// A user in the account's blocked-user list.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockedUser {
+    /// Bot-API-style peer ID, suitable for passing back to [`unblock_user`].
+    pub id: i64,
+    pub title: String,
+    pub username: Option<String>,
 }
 
 /// How a chat is presented: enough to draw its row in the list.
@@ -268,6 +283,7 @@ pub async fn send_message(
     peer_id: i64,
     text: &str,
     reply_to: Option<i32>,
+    schedule_date: Option<i32>,
     send_as_id: Option<i64>,
 ) -> Result<MessageRow, UiError> {
     let text = text.trim();
@@ -277,6 +293,16 @@ pub async fn send_message(
     if text.encode_utf16().count() > MAX_MESSAGE_LEN {
         return Err(UiError::new("MESSAGE_TOO_LONG", "message is too long"));
     }
+    if schedule_date.is_some_and(|date| i64::from(date) <= unix_timestamp()) {
+        return Err(UiError::new(
+            "SCHEDULE_DATE_INVALID",
+            "scheduled message time must be in the future",
+        ));
+    }
+
+    let schedule_time = schedule_date.map(|date| {
+        UNIX_EPOCH + Duration::from_secs(u64::try_from(date).expect("future timestamp is positive"))
+    });
 
     let handles = tg.handles().await?;
     let peer = resolve_peer(&handles, peer_id).await?;
@@ -286,9 +312,19 @@ pub async fn send_message(
         let message = grammers_client::message::InputMessage::new()
             .text(plain)
             .fmt_entities(entities)
-            .reply_to(reply_to);
+            .reply_to(reply_to)
+            .schedule_date(schedule_time);
         let sent = handles.client.send_message(peer, message).await?;
-        return save_sent_message(&handles, peer_id, reply_to, sent);
+        let mut row = message_row(&sent, peer_id);
+        if row.reply_to_id.is_none() {
+            row.reply_to_id = reply_to;
+        }
+        if schedule_date.is_none() {
+            with_db(&handles.db, |conn| {
+                cache::save_messages(conn, std::slice::from_ref(&row))
+            })?;
+        }
+        return Ok(row);
     };
 
     let send_as = resolve_send_as(&handles, &peer, send_as_id).await?;
@@ -306,11 +342,11 @@ pub async fn send_message(
             allow_paid_floodskip: false,
             peer: (&peer).into(),
             reply_to: reply_to.map(input_reply_to),
-            message: plain,
+            message: plain.clone(),
             random_id,
             reply_markup: None,
             entities: (!entities.is_empty()).then_some(entities),
-            schedule_date: None,
+            schedule_date,
             schedule_repeat_period: None,
             send_as: Some(send_as),
             quick_reply_shortcut: None,
@@ -322,6 +358,16 @@ pub async fn send_message(
         .await?;
     let message_id = sent_message_id(updates, random_id)
         .ok_or_else(|| UiError::new("SEND_FAILED", "Telegram did not return the sent message"))?;
+    if let Some(date) = schedule_date {
+        return Ok(scheduled_message_row(
+            message_id,
+            peer_id,
+            &plain,
+            i64::from(date),
+            reply_to,
+            send_as_id,
+        ));
+    }
     let sent = handles
         .client
         .get_messages_by_id(peer, &[message_id])
@@ -333,7 +379,196 @@ pub async fn send_message(
     save_sent_message(&handles, peer_id, reply_to, sent)
 }
 
-fn save_sent_message(
+/// Sends a regular Telegram poll through `messages.sendMedia` with
+/// `inputMediaPoll`, then stores the returned message in the local cache.
+pub async fn send_poll(
+    tg: &Telegram,
+    peer_id: i64,
+    question: &str,
+    answers: &[String],
+    anonymous: bool,
+    multiple_choice: bool,
+    reply_to: Option<i32>,
+    send_as_id: Option<i64>,
+) -> Result<MessageRow, UiError> {
+    let question = question.trim();
+    if question.is_empty() {
+        return Err(UiError::new("POLL_QUESTION_INVALID", "poll question is empty"));
+    }
+    if question.chars().count() > MAX_POLL_QUESTION_LEN {
+        return Err(UiError::new(
+            "POLL_QUESTION_INVALID",
+            "poll question exceeds 255 characters",
+        ));
+    }
+    if !(2..=MAX_POLL_ANSWERS).contains(&answers.len()) {
+        return Err(UiError::new(
+            "POLL_ANSWERS_INVALID",
+            "polls require between 2 and 12 answers",
+        ));
+    }
+    let answers = answers
+        .iter()
+        .map(|answer| answer.trim())
+        .collect::<Vec<_>>();
+    if answers.iter().any(|answer| answer.is_empty()) {
+        return Err(UiError::new("POLL_ANSWER_INVALID", "poll answers cannot be empty"));
+    }
+    if answers
+        .iter()
+        .any(|answer| answer.chars().count() > MAX_POLL_ANSWER_LEN)
+    {
+        return Err(UiError::new(
+            "POLL_ANSWER_INVALID",
+            "poll answers cannot exceed 100 characters",
+        ));
+    }
+    let mut unique_answers = std::collections::HashSet::new();
+    if answers.iter().any(|answer| !unique_answers.insert(*answer)) {
+        return Err(UiError::new(
+            "POLL_OPTION_DUPLICATE",
+            "poll answers must be unique",
+        ));
+    }
+
+    let handles = tg.handles().await?;
+    let peer = resolve_peer(&handles, peer_id).await?;
+    let poll = tl::types::Poll {
+        id: 0,
+        closed: false,
+        public_voters: !anonymous,
+        multiple_choice,
+        quiz: false,
+        open_answers: false,
+        revoting_disabled: false,
+        shuffle_answers: false,
+        hide_results_until_close: false,
+        creator: false,
+        subscribers_only: false,
+        question: tl::types::TextWithEntities {
+            text: question.to_owned(),
+            entities: Vec::new(),
+        }
+        .into(),
+        answers: answers
+            .into_iter()
+            .map(|answer| {
+                tl::types::InputPollAnswer {
+                    text: tl::types::TextWithEntities {
+                        text: answer.to_owned(),
+                        entities: Vec::new(),
+                    }
+                    .into(),
+                    media: None,
+                }
+                .into()
+            })
+            .collect(),
+        close_period: None,
+        close_date: None,
+        countries_iso2: None,
+        hash: 0,
+    };
+    let media = tl::types::InputMediaPoll {
+        poll: poll.into(),
+        correct_answers: None,
+        attached_media: None,
+        solution: None,
+        solution_entities: None,
+        solution_media: None,
+    };
+
+    if let Some(send_as_id) = send_as_id {
+        let send_as = resolve_send_as(&handles, &peer, send_as_id).await?;
+        let random_id = random_message_id()?;
+        let updates = handles
+            .client
+            .invoke(&tl::functions::messages::SendMedia {
+                silent: false,
+                background: false,
+                clear_draft: false,
+                noforwards: false,
+                update_stickersets_order: false,
+                invert_media: false,
+                allow_paid_floodskip: false,
+                peer: (&peer).into(),
+                reply_to: reply_to.map(input_reply_to),
+                media: media.into(),
+                message: String::new(),
+                random_id,
+                reply_markup: None,
+                entities: None,
+                schedule_date: None,
+                schedule_repeat_period: None,
+                send_as: Some(send_as),
+                quick_reply_shortcut: None,
+                effect: None,
+                allow_paid_stars: None,
+                suggested_post: None,
+            })
+            .await?;
+        let message_id = sent_message_id(updates, random_id)
+            .ok_or_else(|| UiError::new("SEND_FAILED", "Telegram did not return the sent poll"))?;
+        let sent = handles
+            .client
+            .get_messages_by_id(peer, &[message_id])
+            .await?
+            .into_iter()
+            .next()
+            .flatten()
+            .ok_or_else(|| UiError::new("SEND_FAILED", "Telegram did not return the sent poll"))?;
+        return save_sent_message(&handles, peer_id, reply_to, sent);
+    }
+
+    let message = grammers_client::message::InputMessage::new()
+        .media(media)
+        .reply_to(reply_to);
+    let sent = handles.client.send_message(peer, message).await?;
+    save_sent_message(&handles, peer_id, reply_to, sent)
+}
+
+fn scheduled_message_row(
+    id: i32,
+    peer_id: i64,
+    text: &str,
+    date: i64,
+    reply_to: Option<i32>,
+    sender_id: i64,
+) -> MessageRow {
+    MessageRow {
+        id,
+        peer_id,
+        sender_id: Some(sender_id),
+        sender_name: String::new(),
+        sender_photo: None,
+        unread_mention: false,
+        sender_rank: String::new(),
+        date,
+        text: text.to_owned(),
+        kind: "text".into(),
+        special_media: None,
+        outgoing: true,
+        edited: false,
+        image_w: 0,
+        image_h: 0,
+        file_name: String::new(),
+        file_size: 0,
+        playable: false,
+        duration: 0,
+        waveform: Vec::new(),
+        track: String::new(),
+        grouped_id: None,
+        reactions: Vec::new(),
+        reply_to_id: reply_to,
+        comments: 0,
+        entities: Vec::new(),
+        web: None,
+        buttons: Vec::new(),
+        poll: None,
+    }
+}
+
+pub(crate) fn save_sent_message(
     handles: &Handles,
     peer_id: i64,
     reply_to: Option<i32>,
@@ -462,7 +697,7 @@ async fn send_as_identities_for(
     Ok(identities)
 }
 
-async fn resolve_send_as(
+pub(crate) async fn resolve_send_as(
     handles: &Handles,
     peer: &PeerRef,
     send_as_id: i64,
@@ -478,7 +713,7 @@ async fn resolve_send_as(
     Ok((&identity).into())
 }
 
-fn input_reply_to(reply_to_msg_id: i32) -> tl::enums::InputReplyTo {
+pub(crate) fn input_reply_to(reply_to_msg_id: i32) -> tl::enums::InputReplyTo {
     tl::types::InputReplyToMessage {
         reply_to_msg_id,
         top_msg_id: None,
@@ -494,7 +729,7 @@ fn input_reply_to(reply_to_msg_id: i32) -> tl::enums::InputReplyTo {
     .into()
 }
 
-fn random_message_id() -> Result<i64, UiError> {
+pub(crate) fn random_message_id() -> Result<i64, UiError> {
     let mut bytes = [0; 8];
     SystemRandom::new()
         .fill(&mut bytes)
@@ -502,7 +737,7 @@ fn random_message_id() -> Result<i64, UiError> {
     Ok(i64::from_le_bytes(bytes))
 }
 
-fn sent_message_id(updates: tl::enums::Updates, random_id: i64) -> Option<i32> {
+pub(crate) fn sent_message_id(updates: tl::enums::Updates, random_id: i64) -> Option<i32> {
     let updates = match updates {
         tl::enums::Updates::Updates(updates) => updates.updates,
         tl::enums::Updates::Combined(updates) => updates.updates,
@@ -513,6 +748,28 @@ fn sent_message_id(updates: tl::enums::Updates, random_id: i64) -> Option<i32> {
         tl::enums::Update::MessageId(message) if message.random_id == random_id => Some(message.id),
         _ => None,
     })
+}
+
+pub(crate) fn sent_message_ids(
+    updates: tl::enums::Updates,
+    random_ids: &[i64],
+) -> Vec<i32> {
+    let updates = match updates {
+        tl::enums::Updates::Updates(updates) => updates.updates,
+        tl::enums::Updates::Combined(updates) => updates.updates,
+        _ => Vec::new(),
+    };
+    let message_ids: std::collections::HashMap<i64, i32> = updates
+        .into_iter()
+        .filter_map(|update| match update {
+            tl::enums::Update::MessageId(message) => Some((message.random_id, message.id)),
+            _ => None,
+        })
+        .collect();
+    random_ids
+        .iter()
+        .filter_map(|random_id| message_ids.get(random_id).copied())
+        .collect()
 }
 
 /// Messages of a chat by ID (for the quotes of replies to messages that
@@ -1339,6 +1596,118 @@ fn input_peer_id(peer: &tl::enums::InputPeer, self_id: i64) -> Option<i64> {
         I::Empty => return None,
     };
     Some(dialog_id(id))
+}
+
+/// The account's blocked users, sorted by title.
+pub async fn blocked_users(tg: &Telegram) -> Result<Vec<BlockedUser>, UiError> {
+    use grammers_session::Session;
+    use grammers_session::types::PeerInfo;
+
+    const PAGE_SIZE: i32 = 100;
+    let handles = tg.handles().await?;
+    let mut offset = 0_i32;
+    let mut users_seen = std::collections::HashSet::new();
+    let mut blocked_users = Vec::new();
+
+    loop {
+        let result = handles
+            .client
+            .invoke(&tl::functions::contacts::GetBlocked {
+                my_stories_from: false,
+                offset,
+                limit: PAGE_SIZE,
+            })
+            .await?;
+        let (blocked, users, total) = match result {
+            tl::enums::contacts::Blocked::Blocked(found) => {
+                (found.blocked, found.users, None)
+            }
+            tl::enums::contacts::Blocked::Slice(found) => {
+                (found.blocked, found.users, Some(found.count))
+            }
+        };
+
+        handles
+            .session
+            .cache_peers(users.iter().cloned().map(PeerInfo::from).collect())
+            .await
+            .map_err(UiError::internal)?;
+
+        let users_by_id: std::collections::HashMap<_, _> = users
+            .into_iter()
+            .filter_map(|user| match user {
+                tl::enums::User::User(user) => Some((user.id, user)),
+                tl::enums::User::Empty(_) => None,
+            })
+            .collect();
+        let page_len = blocked.len() as i32;
+        for entry in blocked {
+            let tl::enums::PeerBlocked::Blocked(entry) = entry;
+            let tl::enums::Peer::User(peer) = entry.peer_id else {
+                continue;
+            };
+            if !users_seen.insert(peer.user_id) {
+                continue;
+            }
+            let Some(id) = PeerId::user(peer.user_id).map(dialog_id) else {
+                continue;
+            };
+            let user = users_by_id.get(&peer.user_id);
+            let title = user
+                .map(|user| {
+                    [user.first_name.as_deref(), user.last_name.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .filter(|part| !part.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .filter(|title| !title.is_empty())
+                .unwrap_or_else(|| "Unknown user".to_owned());
+            let username = user
+                .and_then(|user| user.username.clone())
+                .filter(|username| !username.is_empty());
+            blocked_users.push(BlockedUser {
+                id,
+                title,
+                username,
+            });
+        }
+
+        let next_offset = offset.saturating_add(page_len);
+        let has_more = total.map_or(page_len == PAGE_SIZE, |total| next_offset < total);
+        if !has_more || page_len == 0 {
+            break;
+        }
+        offset = next_offset;
+    }
+
+    blocked_users.sort_by_key(|user| user.title.to_lowercase());
+    Ok(blocked_users)
+}
+
+/// Removes one user from the account's blocked-user list.
+pub async fn unblock_user(tg: &Telegram, peer_id: i64) -> Result<(), UiError> {
+    if peer_id <= 0 {
+        return Err(UiError::new("PEER_NOT_USER", "blocked peer is not a user"));
+    }
+    let handles = tg.handles().await?;
+    let peer = resolve_peer(&handles, peer_id).await?;
+    let result = handles
+        .client
+        .invoke(&tl::functions::contacts::Unblock {
+            my_stories_from: false,
+            id: (&peer).into(),
+        })
+        .await?;
+    if result {
+        Ok(())
+    } else {
+        Err(UiError::new(
+            "UNBLOCK_FAILED",
+            "Telegram did not unblock this user",
+        ))
+    }
 }
 
 /// The user's chat folders, in their order.

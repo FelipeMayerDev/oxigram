@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use chrono::{Local, NaiveDate, NaiveTime, TimeZone};
 use eframe::egui::{
     self, Align2, Color32, ColorImage, FontId, Pos2, Rect, TextureHandle, TextureOptions, Ui, pos2,
     vec2,
@@ -39,6 +40,9 @@ const PINNED_LIMIT: usize = 50;
 const COMPOSER_CHARACTER_LIMIT: usize = 255;
 const COMPOSER_COUNTER_VISIBLE_AT: usize = 240;
 const MAX_ATTACHMENT_FILES: usize = 10;
+const MAX_POLL_QUESTION_LEN: usize = 255;
+const MAX_POLL_ANSWER_LEN: usize = 100;
+const MAX_POLL_ANSWERS: usize = 12;
 const APP_ID: &str = "app.oxigram.desktop";
 const DEMO_CACHE_SIZE: u64 = 428_000_000;
 const DOCUMENT_FIXTURE: &[u8] = include_bytes!("../fixtures/document-demo.txt");
@@ -60,6 +64,201 @@ fn format_cache_size(bytes: u64) -> String {
         format!("{bytes} B")
     } else {
         format!("{value:.1} {}", UNITS[unit])
+    }
+}
+
+fn attachment_is_photo(path: &Path) -> bool {
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "jpg" | "jpeg" | "png" | "webp"
+            )
+        })
+}
+
+/// Per-chat choices of the attachment box. Both start on and are clamped to
+/// what the queue still allows.
+#[derive(Clone, Copy, Default)]
+struct AttachmentOptions {
+    group_as_album: bool,
+    compress_photos: bool,
+}
+
+/// Height the composer panel adds for the attachment box (tiles, header and
+/// choices), measured in the `--fixture-attachment-queue` window.
+const ATTACHMENT_BOX_HEIGHT: f32 = 232.0;
+
+fn clamp_attachment_options(options: &mut AttachmentOptions, paths: &[PathBuf]) {
+    options.group_as_album &= paths.len() > 1;
+    options.compress_photos &= paths.iter().all(|path| attachment_is_photo(path));
+}
+
+fn attachment_thumbnail(
+    ui: &Ui,
+    cache: &mut HashMap<PathBuf, Option<TextureHandle>>,
+    path: &Path,
+) -> Option<TextureHandle> {
+    if let Some(texture) = cache.get(path) {
+        return texture.clone();
+    }
+    let image = attachment_is_photo(path)
+        .then(|| std::fs::read(path).ok())
+        .flatten()
+        .and_then(|bytes| image::load_from_memory(&bytes).ok())
+        .map(|image| crate::color_image(image.thumbnail(192, 128).to_rgba8()));
+    let texture = image.map(|image| {
+        ui.ctx().load_texture(
+            path.to_string_lossy().into_owned(),
+            image,
+            TextureOptions::LINEAR,
+        )
+    });
+    cache.insert(path.to_owned(), texture.clone());
+    texture
+}
+
+/// The attachment box above the composer: one tile per queued file, the
+/// album and send-as-photo choices. Returns the tile to remove, if any.
+fn attachment_preview_box(
+    ui: &mut Ui,
+    peer: i64,
+    paths: &[PathBuf],
+    options: &mut AttachmentOptions,
+    thumbnails: &mut HashMap<PathBuf, Option<TextureHandle>>,
+) -> Option<usize> {
+    let theme = crate::dev_style::current(ui.ctx());
+    let all_photos = paths.iter().all(|path| attachment_is_photo(path));
+    let mut remove = None;
+    egui::Frame::new()
+        .fill(theme.colors.input_bg)
+        .stroke(egui::Stroke::new(1.0, theme.colors.border))
+        .corner_radius(9.0)
+        .inner_margin(egui::Margin::same(8))
+        .show(ui, |ui| {
+            ui.label(
+                egui::RichText::new(format!("Enviar arquivos · {}", paths.len())).strong(),
+            );
+
+            egui::ScrollArea::horizontal()
+                .id_salt(("composer-attachment-previews", peer))
+                .max_height(150.0)
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        for (index, path) in paths.iter().enumerate() {
+                            egui::Frame::new()
+                                .fill(theme.colors.window_bg)
+                                .stroke(egui::Stroke::new(1.0, theme.colors.border))
+                                .corner_radius(7.0)
+                                .inner_margin(egui::Margin::same(5))
+                                .show(ui, |ui| {
+                                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                                    ui.set_width(124.0);
+                                    let extension = path
+                                        .extension()
+                                        .and_then(|extension| extension.to_str())
+                                        .unwrap_or("ARQ")
+                                        .to_ascii_uppercase();
+                                    let size = vec2(114.0, 72.0);
+                                    match attachment_thumbnail(ui, thumbnails, path) {
+                                        Some(texture) => ui.add_sized(
+                                            size,
+                                            egui::Image::new((texture.id(), size))
+                                                .fit_to_exact_size(size),
+                                        ),
+                                        None => ui.add_sized(
+                                            size,
+                                            egui::Label::new(
+                                                egui::RichText::new(extension.clone()).strong(),
+                                            )
+                                            .selectable(false),
+                                        ),
+                                    };
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                        if ui
+                                            .small_button("×")
+                                            .on_hover_text("Remover este arquivo")
+                                            .clicked()
+                                        {
+                                            remove = Some(index);
+                                        }
+                                        let name = path
+                                            .file_name()
+                                            .map(|name| name.to_string_lossy())
+                                            .unwrap_or_else(|| "arquivo".into());
+                                        ui.add(
+                                            egui::Label::new(egui::RichText::new(name).small())
+                                                .truncate(),
+                                        );
+                                    });
+                                    let details = path
+                                        .metadata()
+                                        .ok()
+                                        .filter(|metadata| metadata.is_file())
+                                        .map_or(extension.clone(), |metadata| {
+                                            format!(
+                                                "{extension} · {}",
+                                                format_cache_size(metadata.len())
+                                            )
+                                        });
+                                    ui.label(
+                                        egui::RichText::new(details)
+                                            .size(theme.typography.small)
+                                            .color(theme.colors.muted),
+                                    );
+                                    });
+                                });
+                        }
+                    });
+                });
+
+            ui.horizontal_wrapped(|ui| {
+                if paths.len() > 1 {
+                    ui.checkbox(&mut options.group_as_album, "Agrupar como álbum");
+                    ui.label(
+                        egui::RichText::new("Legenda no primeiro item")
+                            .small()
+                            .color(theme.colors.muted),
+                    );
+                } else {
+                    ui.label(
+                        egui::RichText::new("Legenda do arquivo")
+                            .small()
+                            .color(theme.colors.muted),
+                    );
+                }
+                ui.separator();
+                ui.add_enabled(
+                    all_photos,
+                    egui::Checkbox::new(&mut options.compress_photos, "Enviar como foto"),
+                )
+                .on_hover_text("Só para imagens");
+            });
+        });
+    remove
+}
+
+/// Removes one queued file of a chat and drops the queue once it is empty.
+fn drop_attachment(
+    attachments: &mut HashMap<i64, Vec<PathBuf>>,
+    options: &mut HashMap<i64, AttachmentOptions>,
+    thumbnails: &mut HashMap<PathBuf, Option<TextureHandle>>,
+    peer: i64,
+    index: usize,
+) {
+    if let Some(queue) = attachments.get_mut(&peer)
+        && index < queue.len()
+    {
+        queue.remove(index);
+    }
+    match attachments.get(&peer).filter(|queue| !queue.is_empty()) {
+        Some(queue) => clamp_attachment_options(options.entry(peer).or_default(), queue),
+        None => {
+            attachments.remove(&peer);
+            options.remove(&peer);
+            thumbnails.clear();
+        }
     }
 }
 
@@ -112,6 +311,21 @@ fn notification_option(
     });
     ui.add_space(8.0);
     changed
+}
+
+fn synthetic_blocked_users() -> Vec<online::BlockedUser> {
+    [
+        (810_001, "Avery Stone", Some("avery_preview")),
+        (810_002, "Jordan Vale", Some("jordan_sample")),
+        (810_003, "Morgan Reed", None),
+    ]
+    .into_iter()
+    .map(|(id, title, username)| online::BlockedUser {
+        id,
+        title: title.to_owned(),
+        username: username.map(str::to_owned),
+    })
+    .collect()
 }
 
 fn fixture_voice_bars() -> Vec<f32> {
@@ -729,6 +943,7 @@ impl Profile {
 enum Request {
     Lock,
     Unlock(PasscodeSecret),
+    ManagePasscode(PasscodeOperation),
     SetProxy(ProxyConfig),
     NotificationPreferences(NotificationPreferences),
     ActiveChat(Option<i64>),
@@ -741,6 +956,8 @@ enum Request {
     CacheSize,
     ClearCache,
     Contacts,
+    BlockedUsers,
+    UnblockUser(i64),
     SaveFolder(Folder),
     Avatar {
         peer: i64,
@@ -756,11 +973,22 @@ enum Request {
         peer: i64,
         reply: Option<i32>,
         media: Arc<actions::ComposerMedia>,
+        send_as_id: Option<i64>,
     },
     SendAs(i64),
     Send {
         peer: i64,
         text: String,
+        reply: Option<i32>,
+        schedule_date: Option<i32>,
+        send_as_id: Option<i64>,
+    },
+    SendPoll {
+        peer: i64,
+        question: String,
+        answers: Vec<String>,
+        anonymous: bool,
+        multiple_choice: bool,
         reply: Option<i32>,
         send_as_id: Option<i64>,
     },
@@ -775,6 +1003,7 @@ enum Request {
         sequence: u64,
         reply: Option<i32>,
         voice: crate::voice_recording::Encoded,
+        send_as_id: Option<i64>,
     },
     Edit {
         peer: i64,
@@ -804,6 +1033,9 @@ enum Request {
         paths: Vec<PathBuf>,
         caption: String,
         reply: Option<i32>,
+        send_as_id: Option<i64>,
+        group_as_album: bool,
+        compress_photos: bool,
     },
     Delete {
         peer: i64,
@@ -871,6 +1103,118 @@ enum Request {
     },
 }
 
+struct PollComposer {
+    question: String,
+    answers: Vec<String>,
+    anonymous: bool,
+    multiple_choice: bool,
+    error: Option<String>,
+    waiting: bool,
+}
+
+impl PollComposer {
+    fn new() -> Self {
+        Self {
+            question: String::new(),
+            answers: vec![String::new(), String::new()],
+            anonymous: true,
+            multiple_choice: false,
+            error: None,
+            waiting: false,
+        }
+    }
+
+    fn fixture() -> Self {
+        Self {
+            question: "Qual horário funciona melhor?".into(),
+            answers: vec!["Hoje às 15:00".into(), "Amanhã às 10:00".into()],
+            anonymous: true,
+            multiple_choice: false,
+            error: None,
+            waiting: false,
+        }
+    }
+
+    fn validation_error(&self) -> Option<&'static str> {
+        let question = self.question.trim();
+        if question.is_empty() {
+            return Some("Escreva uma pergunta.");
+        }
+        if question.chars().count() > MAX_POLL_QUESTION_LEN {
+            return Some("A pergunta pode ter até 255 caracteres.");
+        }
+        if !(2..=MAX_POLL_ANSWERS).contains(&self.answers.len()) {
+            return Some("Adicione de 2 a 12 opções.");
+        }
+        if self.answers.iter().any(|answer| answer.trim().is_empty()) {
+            return Some("Preencha ou remova as opções vazias.");
+        }
+        if self
+            .answers
+            .iter()
+            .any(|answer| answer.trim().chars().count() > MAX_POLL_ANSWER_LEN)
+        {
+            return Some("Cada opção pode ter até 100 caracteres.");
+        }
+        let mut unique = HashSet::new();
+        if self
+            .answers
+            .iter()
+            .any(|answer| !unique.insert(answer.trim()))
+        {
+            return Some("As opções precisam ser diferentes.");
+        }
+        None
+    }
+}
+
+struct ScheduleDialog {
+    peer: i64,
+    text: String,
+    reply: Option<i32>,
+    send_as_id: Option<i64>,
+    date: String,
+    time: String,
+    error: Option<String>,
+}
+
+impl ScheduleDialog {
+    fn new(peer: i64, text: String, reply: Option<i32>, send_as_id: Option<i64>) -> Self {
+        let suggested = Local::now() + chrono::Duration::hours(1);
+        Self {
+            peer,
+            text,
+            reply,
+            send_as_id,
+            date: suggested.format("%Y-%m-%d").to_string(),
+            time: suggested.format("%H:%M").to_string(),
+            error: None,
+        }
+    }
+
+    fn timestamp(&self) -> Result<i32, String> {
+        let date = NaiveDate::parse_from_str(self.date.trim(), "%Y-%m-%d")
+            .map_err(|_| "Use a data no formato AAAA-MM-DD.".to_owned())?;
+        let time = NaiveTime::parse_from_str(self.time.trim(), "%H:%M")
+            .map_err(|_| "Use o horário no formato HH:MM.".to_owned())?;
+        let local_time = match Local.from_local_datetime(&date.and_time(time)) {
+            chrono::LocalResult::Single(value) => value,
+            chrono::LocalResult::Ambiguous(_, _) => {
+                return Err("Esse horário ocorre duas vezes no fuso local.".into());
+            }
+            chrono::LocalResult::None => {
+                return Err("Esse horário não existe no fuso local.".into());
+            }
+        };
+        let timestamp = local_time.timestamp();
+        if timestamp <= Local::now().timestamp() {
+            return Err("Escolha um horário futuro.".into());
+        }
+        i32::try_from(timestamp)
+            .map_err(|_| "A data está fora do intervalo aceito pelo Telegram.".into())
+    }
+}
+
 #[derive(Clone, Copy)]
 enum ChatListAction {
     ClearHistory,
@@ -887,6 +1231,7 @@ struct ChatActionConfirmation {
 
 enum Update {
     PasscodeAvailable(bool),
+    PasscodeManaged(Result<bool, String>),
     PhoneRequired,
     LoginNeedsKeys,
     CodeSent {
@@ -914,6 +1259,8 @@ enum Update {
     CacheSize(u64),
     CacheCleared(u64),
     Contacts(Result<Vec<actions::Contact>, String>),
+    BlockedUsers(Result<Vec<online::BlockedUser>, String>),
+    UnblockedUser(i64, Result<(), String>),
     Folders(Result<Vec<Folder>, String>),
     FolderSaved(Result<Vec<Folder>, String>),
     PeerInfo(i64, Result<online::PeerInfo, String>),
@@ -964,7 +1311,11 @@ enum Update {
         peer: i64,
         result: Result<Option<MessageRow>, String>,
     },
-    SentAlbum {
+    PollSent {
+        peer: i64,
+        result: Result<MessageRow, String>,
+    },
+    SentAttachments {
         peer: i64,
         result: Result<Vec<MessageRow>, String>,
     },
@@ -1025,6 +1376,12 @@ impl PasscodeSecret {
     }
 }
 
+impl Default for PasscodeSecret {
+    fn default() -> Self {
+        Self(String::new())
+    }
+}
+
 struct VoiceDraft {
     peer: i64,
     sequence: u64,
@@ -1050,6 +1407,22 @@ impl Drop for PasscodeSecret {
     fn drop(&mut self) {
         self.0.zeroize();
     }
+}
+
+enum PasscodeOperation {
+    Enable { new: PasscodeSecret },
+    Change {
+        current: PasscodeSecret,
+        new: PasscodeSecret,
+    },
+    Disable { current: PasscodeSecret },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PasscodeForm {
+    Enable,
+    Change,
+    Disable,
 }
 
 enum PhotoOutput {
@@ -1971,6 +2344,75 @@ fn history_date_pill_fixture_data() -> (DialogRow, Vec<MessageRow>) {
     (dialog, history)
 }
 
+fn locale_formatting_fixture_data() -> (DialogRow, Vec<MessageRow>) {
+    const PEER: i64 = -96;
+    let today = chrono::Local::now().date_naive();
+    let timestamp = |date: chrono::NaiveDate, hour, minute| {
+        date.and_hms_opt(hour, minute, 0)
+            .and_then(|date| date.and_local_timezone(chrono::Local).earliest())
+            .map(|date| date.timestamp())
+            .unwrap_or_else(|| chrono::Local::now().timestamp())
+    };
+    let yesterday = today.pred_opt().unwrap_or(today);
+    let two_days_ago = yesterday.pred_opt().unwrap_or(yesterday);
+    let mut history = vec![
+        fixture_message(
+            PEER,
+            1,
+            "As datas acompanham o locale configurado.",
+            timestamp(two_days_ago, 11, 20),
+        ),
+        fixture_message(
+            PEER,
+            2,
+            "Este exemplo mostra ontem com um horário local.",
+            timestamp(yesterday, 16, 42),
+        ),
+        fixture_message(
+            PEER,
+            3,
+            "Hoje, a formatação compacta usa 1,5K reações.",
+            timestamp(today, 9, 5),
+        ),
+        fixture_message(
+            PEER,
+            4,
+            "Os horários e contagens vêm de dados sintéticos.",
+            timestamp(today, 9, 18),
+        ),
+    ];
+    history[2].reactions.push(chats::Reaction {
+        emoji: "👍".into(),
+        count: 1_500,
+        mine: true,
+    });
+    history[3].comments = 23_400;
+    let last = history.last().expect("locale fixture has messages");
+    let dialog = DialogRow {
+        id: PEER,
+        kind: "group".into(),
+        title: "Projeto Aurora · locale".into(),
+        last_text: last.text.clone(),
+        last_date: last.date,
+        last_outgoing: last.outgoing,
+        last_id: last.id,
+        unread: 0,
+        read_inbox: Some(0),
+        details: Default::default(),
+        pinned: false,
+        archived: false,
+        photo_id: None,
+        read_outbox: last.id,
+        unread_reactions: 0,
+        muted: false,
+        contact: false,
+        bot: false,
+        presence: None,
+        can_post: true,
+    };
+    (dialog, history)
+}
+
 fn unread_divider_fixture_data() -> (DialogRow, Vec<MessageRow>) {
     const PEER: i64 = -84;
     const FIXTURE_NOW: i64 = 1_796_400_000;
@@ -2638,6 +3080,8 @@ fn worker(
                     }),
                 },
                 Request::Contacts
+                | Request::BlockedUsers
+                | Request::UnblockUser(_)
                 | Request::SaveFolder(_)
                 | Request::NotificationPreferences(_)
                 | Request::ActiveChat(_)
@@ -2647,6 +3091,7 @@ fn worker(
                 | Request::SubmitLoginPassword(_)
                 | Request::BackToPhone(_)
                 | Request::Send { .. }
+                | Request::SendPoll { .. }
                 | Request::PrepareVoice { .. }
                 | Request::SendVoice { .. }
                 | Request::Edit { .. }
@@ -2680,6 +3125,7 @@ fn worker(
                 | Request::BotCommands(_)
                 | Request::Lock
                 | Request::Unlock(_)
+                | Request::ManagePasscode(_)
                 | Request::SetProxy(_)
                 | Request::SignOut => continue,
                 Request::Image { key, original } => Update::Image(
@@ -3013,6 +3459,27 @@ fn online_worker(
                 drop(passcode);
                 continue;
             }
+            Request::ManagePasscode(operation) => {
+                let result = match operation {
+                    PasscodeOperation::Enable { new } => runtime
+                        .block_on(telegram.enable_passcode(new.expose()))
+                        .map(|()| true)
+                        .map_err(|error| passcode_error(&error)),
+                    PasscodeOperation::Change { current, new } => runtime
+                        .block_on(telegram.change_passcode(current.expose(), new.expose()))
+                        .map(|()| true)
+                        .map_err(|error| passcode_error(&error)),
+                    PasscodeOperation::Disable { current } => runtime
+                        .block_on(telegram.disable_passcode(current.expose()))
+                        .map(|()| false)
+                        .map_err(|error| passcode_error(&error)),
+                };
+                if result.is_ok() {
+                    connected = false;
+                }
+                sink.publish(Update::PasscodeManaged(result));
+                continue;
+            }
             Request::SetProxy(config) => {
                 let result = runtime
                     .block_on(telegram.set_proxy(config))
@@ -3114,6 +3581,18 @@ fn online_worker(
                     .map_err(live_error);
                 sink.publish(Update::Contacts(contacts));
             }
+            Request::BlockedUsers => {
+                let users = runtime
+                    .block_on(online::blocked_users(&telegram))
+                    .map_err(live_error);
+                sink.publish(Update::BlockedUsers(users));
+            }
+            Request::UnblockUser(peer) => {
+                let result = runtime
+                    .block_on(online::unblock_user(&telegram, peer))
+                    .map_err(live_error);
+                sink.publish(Update::UnblockedUser(peer, result));
+            }
             Request::SaveFolder(folder) => {
                 let result = runtime
                     .block_on(online::save_folder(&telegram, &folder))
@@ -3202,14 +3681,38 @@ fn online_worker(
                 peer,
                 text,
                 reply,
+                schedule_date,
                 send_as_id,
             } => sink.publish(Update::Sent {
                 peer,
                 result: runtime
                     .block_on(online::send_message(
-                        &telegram, peer, &text, reply, send_as_id,
+                        &telegram, peer, &text, reply, schedule_date, send_as_id,
                     ))
                     .map(Some)
+                    .map_err(live_error),
+            }),
+            Request::SendPoll {
+                peer,
+                question,
+                answers,
+                anonymous,
+                multiple_choice,
+                reply,
+                send_as_id,
+            } => sink.publish(Update::PollSent {
+                peer,
+                result: runtime
+                    .block_on(online::send_poll(
+                        &telegram,
+                        peer,
+                        &question,
+                        &answers,
+                        anonymous,
+                        multiple_choice,
+                        reply,
+                        send_as_id,
+                    ))
                     .map_err(live_error),
             }),
             Request::PrepareVoice {
@@ -3238,17 +3741,19 @@ fn online_worker(
                 sequence,
                 reply,
                 voice,
+                send_as_id,
             } => {
                 let sink = sink.clone();
                 let telegram = telegram.clone();
                 runtime.spawn(async move {
-                    let result = actions::send_voice(
+                    let result = actions::send_voice_as(
                         &telegram,
                         peer,
                         reply,
                         voice.bytes,
                         voice.duration,
                         voice.waveform,
+                        send_as_id,
                     )
                     .await
                     .map_err(live_error);
@@ -3271,37 +3776,27 @@ fn online_worker(
                 paths,
                 caption,
                 reply,
+                send_as_id,
+                group_as_album,
+                compress_photos,
             } => {
                 let sink = sink.clone();
                 let telegram = telegram.clone();
                 runtime.spawn(async move {
-                    if paths.len() == 1 {
-                        let path = paths.into_iter().next().expect("one attachment");
-                        let result =
-                            match tokio::task::spawn_blocking(move || attachment_bytes(&path)).await {
-                                Ok(Ok((name, bytes))) => {
-                                    let file = actions::OutgoingFile {
-                                        peer_id: peer,
-                                        name,
-                                        caption,
-                                        reply_to: reply,
-                                        as_photo: false,
-                                        token: String::new(),
-                                        video: None,
-                                    };
-                                    actions::send_file(&telegram, file, bytes)
-                                        .await
-                                        .map(Some)
-                                        .map_err(live_error)
-                                }
-                                Ok(Err(error)) => Err(error),
-                                Err(error) => Err(error.to_string()),
-                            };
-                        sink.publish(Update::Sent { peer, result });
-                    } else {
-                        let result = send_attachment_album(&telegram, peer, paths, &caption, reply).await;
-                        sink.publish(Update::SentAlbum { peer, result });
-                    }
+                    let result = send_attachments(
+                        &telegram,
+                        peer,
+                        paths,
+                        &caption,
+                        reply,
+                        send_as_id,
+                        AttachmentOptions {
+                            group_as_album,
+                            compress_photos,
+                        },
+                    )
+                    .await;
+                    sink.publish(Update::SentAttachments { peer, result });
                 });
             }
             Request::PickAttachment { peer, media_only } => {
@@ -3355,11 +3850,17 @@ fn online_worker(
                     sink.publish(Update::PickerThumbnail(media.id, image));
                 });
             }
-            Request::SendPickerMedia { peer, reply, media } => {
+            Request::SendPickerMedia { peer, reply, media, send_as_id } => {
                 let sink = sink.clone();
                 let telegram = telegram.clone();
                 runtime.spawn(async move {
-                    let result = actions::send_picker_media(&telegram, peer, reply, &media)
+                    let result = actions::send_picker_media_as(
+                        &telegram,
+                        peer,
+                        reply,
+                        &media,
+                        send_as_id,
+                    )
                         .await
                         .map(Some)
                         .map_err(live_error);
@@ -3680,6 +4181,7 @@ fn online_worker(
             }
             Request::Lock
             | Request::Unlock(_)
+            | Request::ManagePasscode(_)
             | Request::SetProxy(_)
             | Request::NotificationPreferences(_)
             | Request::ActiveChat(_)
@@ -3766,35 +4268,26 @@ fn attachment_bytes(path: &Path) -> Result<(String, Vec<u8>), String> {
     Ok((name, bytes))
 }
 
-async fn send_attachment_album(
+/// Sends queued files as one album, or as separate messages when not
+/// grouped. The caption goes under the first one.
+async fn send_attachments(
     telegram: &Telegram,
     peer: i64,
     paths: Vec<PathBuf>,
     caption: &str,
     reply: Option<i32>,
+    send_as_id: Option<i64>,
+    options: AttachmentOptions,
 ) -> Result<Vec<MessageRow>, String> {
-    if !(2..=MAX_ATTACHMENT_FILES).contains(&paths.len()) {
-        return Err(format!(
-            "Escolha entre 2 e {MAX_ATTACHMENT_FILES} arquivos para enviar juntos."
-        ));
-    }
-
-    let photos = paths.iter().all(|path| {
-        path.extension()
-            .and_then(|extension| extension.to_str())
-            .is_some_and(|extension| {
-                matches!(
-                    extension.to_ascii_lowercase().as_str(),
-                    "jpg" | "jpeg" | "png" | "webp"
-                )
-            })
-    });
+    let album = options.group_as_album && paths.len() > 1;
     static NEXT_UPLOAD: AtomicU64 = AtomicU64::new(0);
     let upload_group = NEXT_UPLOAD.fetch_add(1, Ordering::Relaxed);
     let mut tokens = Vec::with_capacity(paths.len());
     let mut items = Vec::with_capacity(paths.len());
+    let mut rows = Vec::with_capacity(paths.len());
 
     for (index, path) in paths.into_iter().enumerate() {
+        let as_photo = options.compress_photos && attachment_is_photo(&path);
         let file = match tokio::task::spawn_blocking(move || attachment_bytes(&path)).await {
             Ok(file) => file,
             Err(error) => {
@@ -3809,22 +4302,48 @@ async fn send_attachment_album(
                 return Err(error);
             }
         };
-        let token = format!("composer-{peer}-{upload_group}-{index}");
-        if let Err(error) = actions::upload_file(telegram, &name, &token, bytes).await {
-            actions::discard_uploads(telegram, &tokens);
-            return Err(live_error(error));
+        if album {
+            let token = format!("composer-{peer}-{upload_group}-{index}");
+            if let Err(error) = actions::upload_file(telegram, &name, &token, bytes).await {
+                actions::discard_uploads(telegram, &tokens);
+                return Err(live_error(error));
+            }
+            tokens.push(token.clone());
+            items.push(actions::AlbumItem {
+                token,
+                as_photo,
+                video: String::new(),
+            });
+        } else {
+            // ponytail: a file that fails mid-queue leaves the whole queue to
+            // be resent; drop the sent ones from the queue if that bites.
+            let file = actions::OutgoingFile {
+                peer_id: peer,
+                name,
+                caption: if rows.is_empty() { caption } else { "" }.to_owned(),
+                reply_to: reply.filter(|_| rows.is_empty()),
+                as_photo,
+                token: String::new(),
+                video: None,
+            };
+            let sent = match send_as_id {
+                Some(send_as_id) => {
+                    actions::send_file_as(telegram, file, bytes, send_as_id).await
+                }
+                None => actions::send_file(telegram, file, bytes).await,
+            }
+            .map_err(live_error)?;
+            rows.push(sent);
         }
-        tokens.push(token.clone());
-        items.push(actions::AlbumItem {
-            token,
-            as_photo: photos,
-            video: String::new(),
-        });
     }
 
-    actions::send_album(telegram, peer, items, caption, reply)
-        .await
-        .map_err(live_error)
+    if album {
+        actions::send_album_as(telegram, peer, items, caption, reply, send_as_id)
+            .await
+            .map_err(live_error)
+    } else {
+        Ok(rows)
+    }
 }
 
 fn database<'a>(
@@ -4302,18 +4821,7 @@ fn dialog_preview(row: &DialogRow) -> String {
 }
 
 fn dialog_date(unix: i64) -> String {
-    let Some(date) = chrono::DateTime::from_timestamp(unix, 0) else {
-        return String::new();
-    };
-    if unix <= 0 {
-        return String::new();
-    }
-    let date = date.with_timezone(&chrono::Local);
-    if date.date_naive() == chrono::Local::now().date_naive() {
-        date.format("%H:%M").to_string()
-    } else {
-        date.format("%d/%m").to_string()
-    }
+    crate::rich_text::format_dialog_date(unix)
 }
 
 fn mute_until_after(seconds: u64) -> i32 {
@@ -4325,13 +4833,7 @@ fn mute_until_after(seconds: u64) -> i32 {
 }
 
 fn local_time(unix: i64) -> String {
-    chrono::DateTime::from_timestamp(unix, 0)
-        .map(|date| {
-            date.with_timezone(&chrono::Local)
-                .format("%H:%M")
-                .to_string()
-        })
-        .unwrap_or_default()
+    crate::rich_text::format_time(unix)
 }
 
 #[derive(Default)]
@@ -4681,6 +5183,7 @@ impl PickerState {
         ui: &mut Ui,
         request: &mpsc::Sender<Request>,
         connected: bool,
+        send_as_id: Option<i64>,
         sending: &mut Option<i64>,
         peer: i64,
         composing: Option<(i32, bool)>,
@@ -4917,6 +5420,7 @@ impl PickerState {
                                                     peer,
                                                     reply,
                                                     media: asset.clone(),
+                                                    send_as_id,
                                                 })
                                                 .is_ok()
                                             {
@@ -4981,7 +5485,11 @@ pub struct CacheChat {
     send_as_errors: HashMap<i64, String>,
     send_as_selection: HashMap<i64, i64>,
     send_as_fixture: bool,
+    send_as_media_fixture: bool,
     send_as_fixture_popup_pending: bool,
+    poll_composer_fixture: bool,
+    scheduled_message_fixture: bool,
+    schedule_dialog: Option<ScheduleDialog>,
     bot_commands: HashMap<i64, Vec<(String, String)>>,
     bot_commands_requested: HashSet<i64>,
     bot_commands_errors: HashMap<i64, String>,
@@ -4990,6 +5498,7 @@ pub struct CacheChat {
     autocomplete_fixture: bool,
     read_state_menu_fixture: bool,
     chat_context_actions_fixture: bool,
+    message_context_menu_fixture: bool,
     chat_confirmation_fixture: bool,
     chat_context_menu_preview_pending: bool,
     composer_focus_pending: bool,
@@ -5031,18 +5540,35 @@ pub struct CacheChat {
     passcode_enabled: bool,
     unlock_available: bool,
     passcode_input: String,
+    passcode_form: Option<PasscodeForm>,
+    passcode_current: PasscodeSecret,
+    passcode_new: PasscodeSecret,
+    passcode_confirmation: PasscodeSecret,
+    passcode_management_busy: bool,
+    passcode_management_status: Option<(String, bool)>,
     passcode_error: Option<String>,
     passcode_busy: bool,
     passcode_lock_fixture: bool,
     passcode_autolock_fixture: bool,
+    passcode_settings_fixture: bool,
     last_user_activity: Instant,
     drawer_open: bool,
+    about_open: bool,
+    about_fixture: bool,
     settings_open: bool,
     settings_search: String,
     settings_account: bool,
     settings_general: bool,
     settings_data_storage: bool,
     settings_security: bool,
+    blocked_users: Vec<online::BlockedUser>,
+    blocked_users_loading: bool,
+    blocked_users_loaded: bool,
+    blocked_users_request_sent: bool,
+    blocked_users_error: Option<String>,
+    blocked_users_fixture: bool,
+    confirm_unblock_user: Option<online::BlockedUser>,
+    unblock_user_pending: Option<i64>,
     settings_proxy: bool,
     settings_notifications: bool,
     my_account_fixture: bool,
@@ -5099,10 +5625,13 @@ pub struct CacheChat {
     editing_draft: ComposerDraft,
     closed_edit_drafts: HashMap<i64, ComposerDraft>,
     sending: Option<i64>,
+    poll_composer: Option<PollComposer>,
     sending_closed_edit_draft: Option<i64>,
     voice: Option<VoiceDraft>,
     voice_sequence: u64,
     attachments: HashMap<i64, Vec<PathBuf>>,
+    attachment_options: HashMap<i64, AttachmentOptions>,
+    attachment_thumbnails: HashMap<PathBuf, Option<TextureHandle>>,
     picker: PickerState,
     media_viewer: Option<MediaKey>,
     media_viewer_transform: MediaViewerTransform,
@@ -5290,10 +5819,13 @@ impl CacheChat {
         pinned_fixture: bool,
         document_fixture: bool,
         poll_fixture: bool,
+        poll_composer_fixture: bool,
         settings_fixture: bool,
+        blocked_users_fixture: bool,
         autostart_settings_fixture: bool,
         new_messages_fixture: bool,
         history_date_pill_fixture: bool,
+        locale_formatting_fixture: bool,
         contacts_fixture: bool,
         global_search_fixture: bool,
         autocomplete_fixture: bool,
@@ -5328,6 +5860,7 @@ impl CacheChat {
         login_password_fixture: bool,
         attachment_queue_fixture: bool,
         chat_context_actions_fixture: bool,
+        message_context_menu_fixture: bool,
         chat_confirmation_fixture: bool,
         history_scrollbar_fixture: bool,
         login_qr_fixture: bool,
@@ -5337,6 +5870,10 @@ impl CacheChat {
         responsive_columns_fixture: bool,
         send_as_fixture: bool,
         my_account_fixture: bool,
+        send_as_media_fixture: bool,
+        about_fixture: bool,
+        passcode_settings_fixture: bool,
+        scheduled_message_fixture: bool,
     ) -> Self {
         let mut shortcut_bindings = if shortcut_editor_fixture {
             BTreeMap::new()
@@ -5380,10 +5917,13 @@ impl CacheChat {
         let synthetic_fixture = pinned_fixture
             || document_fixture
             || poll_fixture
+            || poll_composer_fixture
             || settings_fixture
+            || blocked_users_fixture
             || autostart_settings_fixture
             || new_messages_fixture
             || history_date_pill_fixture
+            || locale_formatting_fixture
             || contacts_fixture
             || global_search_fixture
             || autocomplete_fixture
@@ -5398,9 +5938,12 @@ impl CacheChat {
             || folder_editor_fixture
             || read_state_menu_fixture
             || chat_context_actions_fixture
+            || message_context_menu_fixture
             || chat_confirmation_fixture
+            || blocked_users_fixture
             || passcode_lock_fixture
             || responsive_columns_fixture
+            || passcode_settings_fixture
             || download_progress_fixture
             || voice_recording_fixture
             || proxy_settings_fixture
@@ -5412,6 +5955,7 @@ impl CacheChat {
             || viewer_filmstrip_fixture
             || shortcut_editor_fixture
             || passcode_autolock_fixture
+            || passcode_settings_fixture
             || connection_status_fixture
             || unread_divider_fixture
             || italic_entities_fixture
@@ -5422,6 +5966,9 @@ impl CacheChat {
             || history_scrollbar_fixture
             || send_as_fixture
             || my_account_fixture
+            || send_as_media_fixture
+            || about_fixture
+            || scheduled_message_fixture
             || folder_editor_fixture;
         let sticker_fixture_without_isolated_home = sticker_history_fixture
             && std::env::var_os("OXIGRAM_HOME").is_none();
@@ -5429,9 +5976,11 @@ impl CacheChat {
             Some(viewer_filmstrip_cache_root())
         } else if read_state_menu_fixture
             || chat_context_actions_fixture
+            || message_context_menu_fixture
             || chat_confirmation_fixture
             || passcode_lock_fixture
             || composer_counter_fixture
+            || poll_composer_fixture
             || download_progress_fixture
             || voice_recording_fixture
             || sticker_fixture_without_isolated_home
@@ -5442,8 +5991,10 @@ impl CacheChat {
             || typing_preview_fixture
             || reply_preview_fixture
             || connection_status_fixture
+            || locale_formatting_fixture
             || shortcut_editor_fixture
             || passcode_autolock_fixture
+            || passcode_settings_fixture
             || unread_divider_fixture
             || italic_entities_fixture
             || login_fixture
@@ -5455,6 +6006,9 @@ impl CacheChat {
             || responsive_columns_fixture
             || send_as_fixture
             || my_account_fixture
+            || send_as_media_fixture
+            || about_fixture
+            || scheduled_message_fixture
             || folder_editor_fixture
         {
             None
@@ -5566,7 +6120,11 @@ impl CacheChat {
             send_as_errors: HashMap::new(),
             send_as_selection: HashMap::new(),
             send_as_fixture,
+            send_as_media_fixture,
             send_as_fixture_popup_pending: send_as_fixture,
+            poll_composer_fixture,
+            scheduled_message_fixture,
+            schedule_dialog: None,
             bot_commands: HashMap::new(),
             bot_commands_requested: HashSet::new(),
             bot_commands_errors: HashMap::new(),
@@ -5575,6 +6133,7 @@ impl CacheChat {
             autocomplete_fixture,
             read_state_menu_fixture,
             chat_context_actions_fixture,
+            message_context_menu_fixture,
             chat_confirmation_fixture,
             chat_context_menu_preview_pending: chat_context_actions_fixture,
             composer_focus_pending: autocomplete_fixture || composer_counter_fixture,
@@ -5618,24 +6177,47 @@ impl CacheChat {
             passcode_enabled: passcode_lock_fixture || passcode_autolock_fixture,
             unlock_available: passcode_lock_fixture || passcode_autolock_fixture,
             passcode_input: String::new(),
+            passcode_form: passcode_settings_fixture.then_some(PasscodeForm::Enable),
+            passcode_current: PasscodeSecret::default(),
+            passcode_new: PasscodeSecret::default(),
+            passcode_confirmation: PasscodeSecret::default(),
+            passcode_management_busy: false,
+            passcode_management_status: None,
             passcode_error: passcode_lock_fixture.then(|| "Código incorreto. Tente novamente.".into()),
             passcode_busy: false,
             passcode_lock_fixture,
             passcode_autolock_fixture,
+            passcode_settings_fixture,
             last_user_activity: Instant::now(),
             drawer_open: false,
+            about_open: about_fixture,
+            about_fixture,
             settings_open: settings_fixture
+                || blocked_users_fixture
                 || autostart_settings_fixture
                 || proxy_settings_fixture
                 || notifications_fixture
                 || shortcut_editor_fixture
                 || passcode_autolock_fixture
-                || my_account_fixture,
+                || my_account_fixture
+                || passcode_settings_fixture,
             settings_search: String::new(),
             settings_account: my_account_fixture,
             settings_general: autostart_settings_fixture,
             settings_data_storage: settings_fixture && !notifications_fixture,
-            settings_security: passcode_autolock_fixture,
+            settings_security: passcode_autolock_fixture || passcode_settings_fixture || blocked_users_fixture,
+            blocked_users: if blocked_users_fixture {
+                synthetic_blocked_users()
+            } else {
+                Vec::new()
+            },
+            blocked_users_loading: false,
+            blocked_users_loaded: blocked_users_fixture,
+            blocked_users_request_sent: false,
+            blocked_users_error: None,
+            blocked_users_fixture,
+            confirm_unblock_user: None,
+            unblock_user_pending: None,
             settings_proxy: proxy_settings_fixture && !notifications_fixture,
             settings_notifications: notifications_fixture,
             my_account_fixture,
@@ -5703,10 +6285,13 @@ impl CacheChat {
             editing_draft: ComposerDraft::default(),
             closed_edit_drafts: HashMap::new(),
             sending: None,
+            poll_composer: None,
             sending_closed_edit_draft: None,
             voice: None,
             voice_sequence: 0,
             attachments: HashMap::new(),
+            attachment_options: HashMap::new(),
+            attachment_thumbnails: HashMap::new(),
             picker: PickerState::new(ctx),
             media_viewer: None,
             media_viewer_transform: MediaViewerTransform::default(),
@@ -5822,7 +6407,27 @@ impl CacheChat {
             all_notifications_muted: preferences.mute_all,
             quit_requested: false,
         };
-        if send_as_fixture {
+        if scheduled_message_fixture {
+            let (dialog, history, identities) = send_as_fixture_data();
+            let peer = dialog.id;
+            let reply = history.last().map(|message| message.id);
+            let text = "A pauta revisada chega antes da reunião.".to_owned();
+            let send_as_id = default_send_as_id(&identities, peer);
+            if let Some(send_as_id) = send_as_id {
+                app.send_as_selection.insert(peer, send_as_id);
+            }
+            app.send_as_identities.insert(peer, identities);
+            app.peer = Some(peer);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            app.composing = reply.map(|id| (id, false));
+            app.drafts.entry(peer).or_default().text = text.clone();
+            app.schedule_dialog = Some(ScheduleDialog::new(peer, text, reply, send_as_id));
+            app.filter();
+            app.more = false;
+        } else if send_as_fixture {
             let (dialog, history, identities) = send_as_fixture_data();
             let peer = dialog.id;
             if let Some(default) = default_send_as_id(&identities, peer) {
@@ -5836,6 +6441,17 @@ impl CacheChat {
             app.history_latest_id = app.history.last().map(|row| row.id);
             app.filter();
             app.more = false;
+            if send_as_media_fixture {
+                app.attachments
+                    .insert(peer, vec![PathBuf::from("fixtures/preview.jpg")]);
+                app.drafts.insert(
+                    peer,
+                    ComposerDraft {
+                        text: "Material para a reunião da equipe".to_owned(),
+                        ..Default::default()
+                    },
+                );
+            }
         } else if responsive_columns_fixture {
             let (dialog, history, pinned) = pinned_fixture_data();
             let mut marina = dialog.clone();
@@ -5870,6 +6486,29 @@ impl CacheChat {
         } else if unread_divider_fixture {
             let (dialog, history) = unread_divider_fixture_data();
             app.peer = Some(dialog.id);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            app.filter();
+            app.more = false;
+        } else if message_context_menu_fixture {
+            const PEER: i64 = -1_000_000_000_001;
+            let (mut dialog, mut history) = reply_preview_fixture_data();
+            dialog.id = PEER;
+            dialog.kind = "channel".into();
+            dialog.title = "Canal sintético · demonstração".into();
+            for message in &mut history {
+                message.peer_id = PEER;
+                if message.id == 11 {
+                    message.text = "A pauta da reunião está pronta.".into();
+                    message.kind = "text".into();
+                    message.image_w = 0;
+                    message.image_h = 0;
+                }
+            }
+            let peer = dialog.id;
+            app.peer = Some(peer);
             app.dialogs = vec![dialog];
             app.history = history;
             app.history_established = true;
@@ -6107,6 +6746,9 @@ impl CacheChat {
             app.history_latest_id = app.history.last().map(|row| row.id);
             app.filter();
             app.more = false;
+        } else if about_fixture {
+            app.filter();
+            app.more = false;
         } else if synthetic_fixture && !passcode_lock_fixture && !notifications_fixture {
             let (mut dialog, mut history, pinned) = pinned_fixture_data();
             let pinned = if connection_status_fixture {
@@ -6151,6 +6793,9 @@ impl CacheChat {
             }
             app.filter();
             app.more = false;
+            if poll_composer_fixture {
+                app.poll_composer = Some(PollComposer::fixture());
+            }
         }
         if special_media_fixture {
             let (dialog, history) = special_media_fixture_data();
@@ -6268,6 +6913,17 @@ impl CacheChat {
             app.history_established = true;
             app.history_latest_id = app.history.last().map(|row| row.id);
             app.at_bottom = false;
+            app.filter();
+            app.more = false;
+        }
+        if locale_formatting_fixture {
+            let (dialog, history) = locale_formatting_fixture_data();
+            app.peer = Some(dialog.id);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.pinned = Pinned::default();
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
             app.filter();
             app.more = false;
         }
@@ -6908,6 +7564,167 @@ impl CacheChat {
         }
     }
 
+
+    fn open_privacy_security(&mut self) {
+        self.settings_general = false;
+        self.settings_data_storage = false;
+        self.settings_security = true;
+        self.settings_proxy = false;
+        self.settings_notifications = false;
+        self.settings_shortcuts = false;
+        self.settings_search.clear();
+        if !self.cache_only {
+            self.request_blocked_users();
+        }
+    }
+
+    fn request_blocked_users(&mut self) {
+        if self.blocked_users_loading || self.blocked_users_request_sent {
+            return;
+        }
+        self.blocked_users_loading = true;
+        self.blocked_users_error = None;
+        if !self.live || !self.connected {
+            self.blocked_users_loading = false;
+            self.blocked_users_error = Some("Connect to load this account's blocked users.".into());
+            return;
+        }
+        if self.request.send(Request::BlockedUsers).is_ok() {
+            self.blocked_users_request_sent = true;
+        } else {
+            self.blocked_users_loading = false;
+            self.blocked_users_error = Some("Could not load blocked users.".into());
+        }
+    }
+
+    fn blocked_users_card(&mut self, ui: &mut egui::Ui) {
+        let theme = crate::dev_style::current(ui.ctx());
+        egui::Frame::new()
+            .fill(theme.colors.input_bg)
+            .stroke(egui::Stroke::new(1.0, theme.colors.border))
+            .corner_radius(10)
+            .inner_margin(egui::Margin::same(18))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new("Blocked Users").size(15.0).strong());
+                        ui.add_space(4.0);
+                        let count = self.blocked_users.len();
+                        let summary = if count == 1 {
+                            "1 blocked user".to_owned()
+                        } else {
+                            format!("{count} blocked users")
+                        };
+                        ui.label(egui::RichText::new(summary).color(theme.colors.muted));
+                    });
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            if ui
+                                .add_enabled(
+                                    !self.cache_only && !self.blocked_users_loading,
+                                    egui::Button::new("Refresh"),
+                                )
+                                .clicked()
+                            {
+                                self.request_blocked_users();
+                            }
+                        },
+                    );
+                });
+                ui.add_space(16.0);
+                ui.separator();
+                ui.add_space(10.0);
+                if self.blocked_users_loading {
+                    ui.weak("Loading…");
+                    return;
+                }
+                let error = self.blocked_users_error.clone();
+                if let Some(error) = error {
+                    ui.colored_label(theme.colors.danger, error);
+                    if ui.add(egui::Button::new("Retry")).clicked() {
+                        self.request_blocked_users();
+                    }
+                    return;
+                }
+                if self.cache_only && !self.blocked_users_fixture {
+                    ui.weak("Unavailable in cache-only previews.");
+                    return;
+                }
+                let count = self.blocked_users.len();
+                for index in 0..count {
+                    let user = self.blocked_users[index].clone();
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(egui::RichText::new(&user.title).strong());
+                            if let Some(username) = &user.username {
+                                ui.label(
+                                    egui::RichText::new(format!("@{username}"))
+                                        .color(theme.colors.muted),
+                                );
+                            }
+                        });
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                let pending = self.unblock_user_pending == Some(user.id);
+                                let button = egui::Button::new(if pending {
+                                    "Unblocking…"
+                                } else {
+                                    "Unblock"
+                                })
+                                .corner_radius(7);
+                                if ui.add_enabled(!pending && !self.cache_only, button).clicked() {
+                                    self.confirm_unblock_user = Some(user.clone());
+                                }
+                            },
+                        );
+                    });
+                    if index + 1 < count {
+                        ui.add_space(10.0);
+                    }
+                }
+                if count == 0 {
+                    ui.weak("Nobody is blocked.");
+                }
+            });
+    }
+
+    fn unblock_confirmation_window(&mut self, ctx: &egui::Context) {
+        let Some(user) = self.confirm_unblock_user.clone() else {
+            return;
+        };
+        let description = format!("Are you sure you want to unblock {}?", user.title);
+        let response = crate::confirmation_dialog::show(
+            ctx,
+            "confirm_unblock_user",
+            crate::confirmation_dialog::ConfirmationDialog {
+                title: "Unblock user",
+                description: &description,
+                warning: None,
+                note: None,
+                checkbox: None,
+                cancel_label: "Cancel",
+                confirm_label: "Unblock",
+                confirm_enabled: !self.cache_only,
+                destructive: false,
+            },
+        );
+        match response {
+            crate::confirmation_dialog::Response::Open => {}
+            crate::confirmation_dialog::Response::Confirmed => {
+                self.confirm_unblock_user = None;
+                self.blocked_users_error = None;
+                self.unblock_user_pending = Some(user.id);
+                if self.request.send(Request::UnblockUser(user.id)).is_err() {
+                    self.unblock_user_pending = None;
+                    self.blocked_users_error = Some("Could not start unblocking this user.".into());
+                }
+            }
+            crate::confirmation_dialog::Response::Cancelled
+            | crate::confirmation_dialog::Response::Dismissed => self.confirm_unblock_user = None,
+        }
+    }
     fn retry_contacts(&mut self) {
         self.contacts_loading = true;
         self.contacts_error = None;
@@ -6976,6 +7793,10 @@ impl CacheChat {
     fn clear_passcode_input(&mut self, ctx: &egui::Context) {
         self.passcode_input.zeroize();
         let id = egui::Id::unique("oxigram-passcode-input");
+        Self::clear_secret_widget(ctx, id);
+    }
+
+    fn clear_secret_widget(ctx: &egui::Context, id: egui::Id) {
         ctx.data_mut(|data| data.remove::<egui::text_edit::TextEditState>(id));
         ctx.memory_mut(|memory| {
             if memory.focused() == Some(id) {
@@ -6983,6 +7804,95 @@ impl CacheChat {
                 memory.stop_text_input();
             }
         });
+    }
+
+    fn clear_passcode_management_inputs(&mut self, ctx: &egui::Context) {
+        self.passcode_current.0.zeroize();
+        self.passcode_new.0.zeroize();
+        self.passcode_confirmation.0.zeroize();
+        for id in [
+            egui::Id::unique("oxigram-passcode-current"),
+            egui::Id::unique("oxigram-passcode-new"),
+            egui::Id::unique("oxigram-passcode-confirmation"),
+        ] {
+            Self::clear_secret_widget(ctx, id);
+        }
+    }
+
+    fn open_passcode_form(&mut self, form: PasscodeForm, ctx: &egui::Context) {
+        self.clear_passcode_management_inputs(ctx);
+        self.passcode_management_status = None;
+        self.passcode_form = Some(form);
+    }
+
+    fn cancel_passcode_form(&mut self, ctx: &egui::Context) {
+        self.clear_passcode_management_inputs(ctx);
+        self.passcode_management_status = None;
+        self.passcode_form = None;
+        self.passcode_management_busy = false;
+    }
+
+    fn submit_passcode_management(&mut self, ctx: &egui::Context) {
+        if !self.live || self.cache_only || self.locked || self.passcode_management_busy {
+            self.clear_passcode_management_inputs(ctx);
+            return;
+        }
+        let Some(form) = self.passcode_form else {
+            return;
+        };
+
+        let current = std::mem::take(&mut self.passcode_current);
+        let new = std::mem::take(&mut self.passcode_new);
+        let confirmation = std::mem::take(&mut self.passcode_confirmation);
+        self.clear_passcode_management_inputs(ctx);
+
+        let operation = match form {
+            PasscodeForm::Enable | PasscodeForm::Change => {
+                if new.0 != confirmation.0 {
+                    self.passcode_management_status =
+                        Some(("The passcodes do not match.".into(), false));
+                    return;
+                }
+                if !oxigram_core::vault::valid_passcode(&new.0) {
+                    self.passcode_management_status =
+                        Some(("Passcodes must have at least 4 characters.".into(), false));
+                    return;
+                }
+                if form == PasscodeForm::Enable {
+                    PasscodeOperation::Enable { new }
+                } else {
+                    if current.0.is_empty() {
+                        self.passcode_management_status =
+                            Some(("Enter your current passcode.".into(), false));
+                        return;
+                    }
+                    PasscodeOperation::Change { current, new }
+                }
+            }
+            PasscodeForm::Disable => {
+                if current.0.is_empty() {
+                    self.passcode_management_status =
+                        Some(("Enter your current passcode.".into(), false));
+                    return;
+                }
+                PasscodeOperation::Disable { current }
+            }
+        };
+        drop(confirmation);
+        self.passcode_management_status = None;
+        self.passcode_management_busy = true;
+        if self
+            .request
+            .send(Request::ManagePasscode(operation))
+            .is_err()
+        {
+            self.passcode_management_busy = false;
+            self.passcode_management_status = Some((
+                "Passcode settings are unavailable right now.".into(),
+                false,
+            ));
+        }
+        ctx.request_repaint();
     }
 
     fn clear_locked_view(&mut self, ctx: &egui::Context) {
@@ -7064,11 +7974,17 @@ impl CacheChat {
         self.sending = None;
         self.sending_closed_edit_draft = None;
         self.attachments.clear();
+        self.attachment_options.clear();
+        self.attachment_thumbnails.clear();
         self.picker = PickerState::new(ctx);
         self.media_viewer = None;
         self.media_viewer_transform.reset(None);
         self.profile_photo_viewer = None;
         self.confirm_delete = None;
+        self.confirm_unblock_user = None;
+        self.unblock_user_pending = None;
+        self.blocked_users.clear();
+        self.blocked_users_loaded = false;
         self.forward = None;
         self.forward_query.clear();
         self.forward_target = None;
@@ -7103,7 +8019,11 @@ impl CacheChat {
             self.playing = None;
         }
         self.clear_passcode_input(ctx);
+        self.clear_passcode_management_inputs(ctx);
+        self.passcode_form = None;
+        self.passcode_management_status = None;
         self.passcode_busy = false;
+        self.passcode_management_busy = false;
         ctx.memory_mut(|memory| memory.stop_text_input());
         // TextEditState includes undo history; drop it with the other transient
         // widget data so a cleared draft or search cannot be restored.
@@ -7198,6 +8118,7 @@ impl CacheChat {
                 && !matches!(
                     &update,
                     Update::PasscodeAvailable(_)
+                        | Update::PasscodeManaged(_)
                         | Update::Unlock(_)
                         | Update::LockFailed(_)
                         | Update::LockUnavailable(_)
@@ -7210,6 +8131,27 @@ impl CacheChat {
                 Update::PasscodeAvailable(enabled) => {
                     self.passcode_enabled = enabled;
                     self.unlock_available = enabled;
+                }
+                Update::PasscodeManaged(Ok(enabled)) => {
+                    let message = match self.passcode_form {
+                        Some(PasscodeForm::Enable) => "Passcode protection enabled.",
+                        Some(PasscodeForm::Change) => "Passcode changed.",
+                        Some(PasscodeForm::Disable) => "Passcode protection disabled.",
+                        None => "Passcode settings saved.",
+                    };
+                    self.passcode_enabled = enabled;
+                    self.unlock_available = enabled;
+                    self.passcode_management_busy = false;
+                    self.passcode_management_status = Some((message.into(), true));
+                    self.passcode_form = None;
+                    self.clear_passcode_management_inputs(ctx);
+                    self.last_user_activity = Instant::now();
+                    let _ = self.request_dialogs();
+                }
+                Update::PasscodeManaged(Err(error)) => {
+                    self.passcode_management_busy = false;
+                    self.clear_passcode_management_inputs(ctx);
+                    self.passcode_management_status = Some((error, false));
                 }
                 Update::PhoneRequired => {
                     self.qr_login_visible = false;
@@ -7399,6 +8341,32 @@ impl CacheChat {
                             self.contacts_error = None;
                         }
                         Err(error) => self.contacts_error = Some(error),
+                    }
+                }
+                Update::BlockedUsers(result) => {
+                    self.blocked_users_request_sent = false;
+                    self.blocked_users_loading = false;
+                    match result {
+                        Ok(users) => {
+                            self.blocked_users = users;
+                            self.blocked_users_loaded = true;
+                            self.blocked_users_error = None;
+                        }
+                        Err(error) => self.blocked_users_error = Some(error),
+                    }
+                }
+                Update::UnblockedUser(peer, result) => {
+                    self.unblock_user_pending = None;
+                    match result {
+                        Ok(()) => {
+                            if let Some(index) =
+                                self.blocked_users.iter().position(|user| user.id == peer)
+                            {
+                                let user = self.blocked_users.remove(index);
+                                self.notify(format!("{} unblocked", user.title));
+                            }
+                        }
+                        Err(error) => self.blocked_users_error = Some(error),
                     }
                 }
                 Update::Folders(Ok(folders)) => {
@@ -7695,7 +8663,28 @@ impl CacheChat {
                         Err(error) => self.error = Some(error),
                     }
                 }
-                Update::SentAlbum { peer, result } => {
+                Update::PollSent { peer, result } => {
+                    self.sending = None;
+                    match result {
+                        Ok(row) => {
+                            self.poll_composer = None;
+                            if self.peer == Some(peer) {
+                                self.composing = None;
+                                self.upsert(row);
+                                self.force_latest = true;
+                            }
+                        }
+                        Err(error) => {
+                            if let Some(composer) = self.poll_composer.as_mut() {
+                                composer.waiting = false;
+                                composer.error = Some(error);
+                            } else {
+                                self.error = Some(error);
+                            }
+                        }
+                    }
+                }
+                Update::SentAttachments { peer, result } => {
                     self.sending = None;
                     let closed_edit_draft = self.sending_closed_edit_draft.take() == Some(peer);
                     match result {
@@ -7706,6 +8695,8 @@ impl CacheChat {
                                 self.drafts.remove(&peer);
                             }
                             self.attachments.remove(&peer);
+                            self.attachment_options.remove(&peer);
+                            self.attachment_thumbnails.clear();
                             if self.peer == Some(peer) {
                                 self.composing = None;
                                 for row in rows {
@@ -8052,12 +9043,16 @@ impl CacheChat {
 
     fn queue_attachments(&mut self, peer: i64, paths: Vec<PathBuf>) {
         let full = Self::append_attachments(self.attachments.entry(peer).or_default(), paths);
-        if self
+        if let Some(queue) = self
             .attachments
             .get(&peer)
-            .is_some_and(|attachments| attachments.is_empty())
+            .filter(|queue| !queue.is_empty())
         {
+            clamp_attachment_options(self.attachment_options.entry(peer).or_default(), queue);
+        } else {
             self.attachments.remove(&peer);
+            self.attachment_options.remove(&peer);
+            self.attachment_thumbnails.clear();
         }
         if full {
             self.notify(format!("A fila aceita até {MAX_ATTACHMENT_FILES} arquivos."));
@@ -8535,7 +9530,7 @@ impl CacheChat {
         }
     }
 
-    fn send_recorded_voice(&mut self, peer: i64) {
+    fn send_recorded_voice(&mut self, peer: i64, send_as_id: Option<i64>) {
         let Some(draft) = self.voice.take() else { return };
         let VoiceDraft { peer: draft_peer, sequence, reply, state } = draft;
         if draft_peer != peer {
@@ -8558,7 +9553,13 @@ impl CacheChat {
             });
             return;
         };
-        let result = self.request.send(Request::SendVoice { peer, sequence, reply, voice: encoded });
+        let result = self.request.send(Request::SendVoice {
+            peer,
+            sequence,
+            reply,
+            voice: encoded,
+            send_as_id,
+        });
         let state = if result.is_ok() {
             self.sending = Some(peer);
             VoiceState::Sending(preview)
@@ -8569,12 +9570,14 @@ impl CacheChat {
         self.voice = Some(VoiceDraft { peer: draft_peer, sequence, reply, state });
     }
 
-    fn voice_bar(&mut self, ui: &mut Ui, peer: i64) {
+    fn voice_bar(
+        &mut self,
+        ui: &mut Ui,
+        peer: i64,
+        send_as_id: Option<i64>,
+        send_as_ready: bool,
+    ) {
         let Some(voice) = self.voice.as_ref().filter(|voice| voice.peer == peer) else { return };
-        let send_as_channel = self
-            .dialogs
-            .iter()
-            .any(|dialog| dialog.id == peer && dialog.kind == "channel");
         let theme = crate::dev_style::current(ui.ctx());
         let mut action = None;
         ui.horizontal_centered(|ui| match &voice.state {
@@ -8592,10 +9595,7 @@ impl CacheChat {
                 ui.label("Mensagem de voz");
                 paint_voice_waveform(ui, &preview.bars, 180.0);
                 ui.label(format_voice_duration(preview.duration));
-                if send_as_channel {
-                    ui.add_enabled(false, egui::Button::new("Enviar"));
-                    ui.weak("Mensagens de voz não aceitam Send as.");
-                } else if ui.button("Enviar").clicked() {
+                if ui.add_enabled(send_as_ready, egui::Button::new("Enviar")).clicked() {
                     action = Some(3);
                 }
                 if ui.button("Cancelar").clicked() { action = Some(2); }
@@ -8615,7 +9615,9 @@ impl CacheChat {
         });
         if action == Some(1) { self.stop_voice(); }
         else if action == Some(2) { self.cancel_voice(); }
-        else if action == Some(3) && !send_as_channel { self.send_recorded_voice(peer); }
+        else if action == Some(3) && send_as_ready {
+            self.send_recorded_voice(peer, send_as_id);
+        }
         if self.voice.as_ref().is_some_and(|voice| voice.peer == peer && matches!(voice.state, VoiceState::Recording(_))) {
             ui.ctx().request_repaint_after(Duration::from_millis(200));
         }
@@ -8733,6 +9735,9 @@ impl CacheChat {
                     }
                 });
         });
+        if self.send_as_media_fixture {
+            ui.weak("A identidade selecionada também vale para anexos, stickers, GIFs, álbuns e voz.");
+        }
         if let Some(selected_id) = selected_id {
             self.send_as_selection.insert(peer, selected_id);
         }
@@ -8770,7 +9775,6 @@ impl CacheChat {
             }
             self.stop_voice();
         }
-        self.voice_bar(ui, peer);
         let voice_active = self.voice.as_ref().is_some_and(|voice| voice.peer == peer);
         if let Some((id, edit)) = self.composing {
             let row = self
@@ -8790,6 +9794,7 @@ impl CacheChat {
         }
         let editing = self.composing.is_some_and(|(_, edit)| edit);
         let (send_as_id, send_as_ready) = self.composer_send_as(ui, peer, editing);
+        self.voice_bar(ui, peer, send_as_id, send_as_ready);
         if self.live && !editing
             && let Some(dialog) = self.dialogs.iter().find(|dialog| dialog.id == peer)
         {
@@ -9028,89 +10033,52 @@ impl CacheChat {
                     .collect::<Vec<_>>()
             });
             if !dropped.is_empty() {
-                attachment_queue_full = Self::append_attachments(
-                    self.attachments.entry(peer).or_default(),
-                    dropped,
-                );
+                attachment_queue_full =
+                    Self::append_attachments(self.attachments.entry(peer).or_default(), dropped);
+                if let Some(queue) = self
+                    .attachments
+                    .get(&peer)
+                    .filter(|queue| !queue.is_empty())
+                {
+                    clamp_attachment_options(
+                        self.attachment_options.entry(peer).or_default(),
+                        queue,
+                    );
+                }
             }
         }
         let queued_attachments = self.attachments.get(&peer).cloned().unwrap_or_default();
         if send_as_id.is_some() && !queued_attachments.is_empty() {
             ui.weak("A seleção de remetente vale para texto; remova os anexos para enviar.");
         }
-        let mut remove_attachment = None;
-        if can_attach && !queued_attachments.is_empty() {
-            if queued_attachments.len() == 1 {
-                let name = queued_attachments[0]
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "arquivo".to_owned());
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(format!("Anexo · {name}"));
-                    if ui.button("Remover").clicked() {
-                        remove_attachment = Some(0);
-                    }
-                });
-            } else {
-                egui::Frame::new()
-                    .fill(theme.colors.input_bg)
-                    .stroke(egui::Stroke::new(1.0, theme.colors.border))
-                    .corner_radius(8.0)
-                    .inner_margin(egui::Margin::same(8))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "Prévia · {} arquivos",
-                                    queued_attachments.len()
-                                ))
-                                .strong(),
-                            );
-                            ui.label(
-                                egui::RichText::new("Legenda compartilhada abaixo")
-                                    .small()
-                                    .color(theme.colors.muted),
-                            );
-                        });
-                        ui.horizontal_wrapped(|ui| {
-                            for (index, path) in queued_attachments.iter().enumerate() {
-                                egui::Frame::new()
-                                    .fill(theme.colors.active_bg)
-                                    .corner_radius(6.0)
-                                    .inner_margin(egui::Margin::symmetric(7, 3))
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            let name = path
-                                                .file_name()
-                                                .map(|name| name.to_string_lossy())
-                                                .unwrap_or_else(|| "arquivo".into());
-                                            ui.add(egui::Label::new(name).truncate());
-                                            if ui
-                                                .small_button("×")
-                                                .on_hover_text("Remover este arquivo")
-                                                .clicked()
-                                            {
-                                                remove_attachment = Some(index);
-                                            }
-                                        });
-                                    });
-                            }
-                        });
-                    });
-            }
+        if send_as_id.is_some() && !queued_attachments.is_empty() {
+            ui.weak("A seleção de remetente vale para texto; remova os anexos para enviar.");
         }
-        if let Some(index) = remove_attachment {
-            let remove_queue = if let Some(queue) = self.attachments.get_mut(&peer) {
-                if index < queue.len() {
-                    queue.remove(index);
-                }
-                queue.is_empty()
-            } else {
-                false
-            };
-            if remove_queue {
-                self.attachments.remove(&peer);
-            }
+        let mut options = self
+            .attachment_options
+            .get(&peer)
+            .copied()
+            .unwrap_or_default();
+        let removed = if can_attach && !queued_attachments.is_empty() {
+            attachment_preview_box(
+                ui,
+                peer,
+                &queued_attachments,
+                &mut options,
+                &mut self.attachment_thumbnails,
+            )
+        } else {
+            None
+        };
+        self.attachment_options.insert(peer, options);
+        if let Some(index) = removed {
+            drop_attachment(
+                &mut self.attachments,
+                &mut self.attachment_options,
+                &mut self.attachment_thumbnails,
+                peer,
+                index,
+            );
         }
         let mut begin_voice = false;
         ui.horizontal_centered(|ui| {
@@ -9145,6 +10113,16 @@ impl CacheChat {
                     });
                     ui.close();
                 }
+                if ui
+                    .add_enabled(
+                        !matches!(self.composing, Some((_, true))) && self.sending.is_none(),
+                        egui::Button::new("Enquete…"),
+                    )
+                    .clicked()
+                {
+                    self.poll_composer = Some(PollComposer::new());
+                    ui.close();
+                }
             });
             let (emoji_rect, _) =
                 ui.allocate_exact_size(vec2(button_size, button_size), egui::Sense::hover());
@@ -9160,10 +10138,7 @@ impl CacheChat {
                 "Emoji, stickers e GIFs",
             );
             if emoji_button.clicked() {
-                self.picker.open(
-                    self.connected && send_as_ready && send_as_id.is_none(),
-                    &self.request,
-                );
+                self.picker.open(self.connected && send_as_ready, &self.request);
             }
             egui::Popup::menu(&emoji_button)
                 .width(356.0)
@@ -9173,7 +10148,8 @@ impl CacheChat {
                     self.picker.show(
                         ui,
                         &self.request,
-                        self.connected && send_as_ready && send_as_id.is_none(),
+                        self.connected && send_as_ready,
+                        send_as_id,
                         &mut self.sending,
                         peer,
                         self.composing,
@@ -9182,12 +10158,16 @@ impl CacheChat {
                     );
                 });
             let enabled = self.sending != Some(peer) && !voice_active;
+            let show_schedule_button =
+                !draft.text.trim().is_empty() && queued_attachments.is_empty() && !editing;
+            let schedule_button_width = if show_schedule_button { button_size + 4.0 } else { 0.0 };
             let show_character_count =
                 draft.text.chars().count() >= COMPOSER_COUNTER_VISIBLE_AT;
             let counter_width = if show_character_count { 68.0 } else { 0.0 };
             let counter_spacing = if show_character_count { 8.0 } else { 0.0 };
             let text_width = (ui.available_width()
                 - button_size
+                - schedule_button_width
                 - 8.0
                 - counter_width
                 - counter_spacing)
@@ -9437,8 +10417,31 @@ impl CacheChat {
                 && enabled
                 && self.sending.is_none()
                 && send_as_ready
-                && (send_as_id.is_none() || !has_attachment)
                 && (!draft.text.trim().is_empty() || has_attachment);
+            let can_schedule = ready && show_schedule_button && self.live && !self.scheduled_message_fixture;
+            let mut schedule_clicked = false;
+            if show_schedule_button {
+                let (schedule_rect, _) = ui.allocate_exact_size(
+                    vec2(button_size, button_size),
+                    egui::Sense::hover(),
+                );
+                let schedule = appearance::on_hover_text(
+                    icon_button(
+                        ui,
+                        Rect::from_center_size(schedule_rect.center(), vec2(36.0, 36.0)),
+                        "composer-schedule-message",
+                        Icon::Schedule,
+                        theme.colors.menu_icon,
+                        can_schedule,
+                    ),
+                    if can_schedule {
+                        "Agendar mensagem"
+                    } else {
+                        "Conecte-se para agendar uma mensagem"
+                    },
+                );
+                schedule_clicked = can_schedule && schedule.clicked();
+            }
             let (button, _) = ui.allocate_exact_size(
                 vec2(button_size, button_size),
                 egui::Sense::hover(),
@@ -9447,7 +10450,6 @@ impl CacheChat {
             let can_record = self.live
                 && self.connected
                 && send_as_ready
-                && send_as_id.is_none()
                 && self.sending.is_none()
                 && !voice_active
                 && empty_composer;
@@ -9465,8 +10467,6 @@ impl CacheChat {
                         "Gravar mensagem de voz"
                     } else if !send_as_ready {
                         "Carregando ou sem remetentes permitidos"
-                    } else if send_as_id.is_some() {
-                        "Envio como está disponível só para texto"
                     } else {
                         "Conecte-se para gravar uma mensagem de voz"
                     },
@@ -9494,11 +10494,15 @@ impl CacheChat {
                                 paths,
                                 caption: text,
                                 reply,
+                                send_as_id,
+                                group_as_album: options.group_as_album,
+                                compress_photos: options.compress_photos,
                             },
                             _ => Request::Send {
                                 peer,
                                 text,
                                 reply,
+                                schedule_date: None,
                                 send_as_id,
                             },
                         }
@@ -9509,6 +10513,18 @@ impl CacheChat {
                     self.sending_closed_edit_draft = using_closed_edit_draft.then_some(peer);
                 }
             }
+            if schedule_clicked {
+                let reply = self
+                    .composing
+                    .filter(|(_, editing)| !editing)
+                    .map(|(id, _)| id);
+                self.schedule_dialog = Some(ScheduleDialog::new(
+                    peer,
+                    draft.text.clone(),
+                    reply,
+                    send_as_id,
+                ));
+            }
         });
         if attachment_queue_full {
             self.notify(format!("A fila aceita até {MAX_ATTACHMENT_FILES} arquivos."));
@@ -9516,9 +10532,285 @@ impl CacheChat {
         if begin_voice {
             self.start_voice(peer);
         }
+        let reply_to = self
+            .composing
+            .filter(|(_, editing)| !editing)
+            .map(|(id, _)| id);
+        self.poll_composer_window(ui.ctx(), peer, reply_to, send_as_id, send_as_ready);
+    }
+
+    fn poll_composer_window(
+        &mut self,
+        ctx: &egui::Context,
+        peer: i64,
+        reply_to: Option<i32>,
+        send_as_id: Option<i64>,
+        send_as_ready: bool,
+    ) {
+        let fixture = self.poll_composer_fixture;
+        let live = self.live;
+        let connected = self.connected;
+        let sending = self.sending == Some(peer);
+        let Some(form) = self.poll_composer.as_mut() else {
+            return;
+        };
+        let modal = egui::Modal::new(egui::Id::unique("poll_composer")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.heading("Criar enquete");
+            ui.label("Pergunta");
+            ui.add(
+                egui::TextEdit::singleline(&mut form.question)
+                    .hint_text("Faça uma pergunta")
+                    .char_limit(MAX_POLL_QUESTION_LEN)
+                    .desired_width(f32::INFINITY),
+            );
+            ui.add_space(8.0);
+            ui.label("Opções");
+            let mut remove_last = false;
+            egui::ScrollArea::vertical()
+                .max_height(250.0)
+                .show(ui, |ui| {
+                    for (index, answer) in form.answers.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{}.", index + 1));
+                            ui.add_enabled_ui(!form.waiting, |ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(answer)
+                                        .hint_text(format!("Opção {}", index + 1))
+                                        .char_limit(MAX_POLL_ANSWER_LEN)
+                                        .desired_width(f32::INFINITY),
+                                );
+                            });
+                        });
+                    }
+                });
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(!form.waiting && form.answers.len() < MAX_POLL_ANSWERS, |ui| {
+                    if ui.small_button("＋ Adicionar opção").clicked() {
+                        form.answers.push(String::new());
+                    }
+                });
+                ui.add_enabled_ui(!form.waiting && form.answers.len() > 2, |ui| {
+                    remove_last = ui.small_button("− Remover última").clicked();
+                });
+            });
+            if remove_last {
+                form.answers.pop();
+            }
+            ui.add_space(8.0);
+            ui.checkbox(&mut form.anonymous, "Votação anônima");
+            ui.checkbox(&mut form.multiple_choice, "Permitir múltiplas respostas");
+
+            if let Some(error) = form.validation_error() {
+                ui.colored_label(crate::dev_style::current(ui.ctx()).colors.danger, error);
+            }
+            if let Some(error) = &form.error {
+                ui.colored_label(crate::dev_style::current(ui.ctx()).colors.danger, error);
+            }
+            if fixture {
+                ui.weak("Prévia sintética · o envio está desativado.");
+            } else if !live || !connected {
+                ui.weak("Conecte-se para enviar a enquete.");
+            }
+
+            let validation_error = form.validation_error().is_some();
+            let can_send = !fixture
+                && live
+                && connected
+                && send_as_ready
+                && !sending
+                && !form.waiting
+                && !validation_error;
+            let mut submission = None;
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(!form.waiting, egui::Button::new("Cancelar"))
+                    .clicked()
+                {
+                    ui.close();
+                }
+                let label = if form.waiting {
+                    "Enviando…"
+                } else {
+                    "Enviar enquete"
+                };
+                if ui.add_enabled(can_send, egui::Button::new(label)).clicked() {
+                    submission = Some((
+                        form.question.trim().to_owned(),
+                        form.answers
+                            .iter()
+                            .map(|answer| answer.trim().to_owned())
+                            .collect::<Vec<_>>(),
+                        form.anonymous,
+                        form.multiple_choice,
+                    ));
+                }
+            });
+            submission
+        });
+        let should_close = modal.should_close() && !form.waiting;
+        let submission = modal.inner;
+        if should_close {
+            self.poll_composer = None;
+            return;
+        }
+        if let Some((question, answers, anonymous, multiple_choice)) = submission {
+            let request = Request::SendPoll {
+                peer,
+                question,
+                answers,
+                anonymous,
+                multiple_choice,
+                reply: reply_to,
+                send_as_id,
+            };
+            match self.request.send(request) {
+                Ok(()) => {
+                    form.waiting = true;
+                    form.error = None;
+                    self.sending = Some(peer);
+                }
+                Err(error) => form.error = Some(format!("Não foi possível enviar: {error}")),
+            }
+        }
+    }
+
+    fn schedule_message_window(&mut self, ctx: &egui::Context) {
+        let Some(mut schedule) = self.schedule_dialog.take() else {
+            return;
+        };
+        let can_send = self.live
+            && self.connected
+            && !self.scheduled_message_fixture
+            && self.sending != Some(schedule.peer);
+        let theme = crate::dev_style::current(ctx);
+        let mut close = false;
+        let mut send_now = false;
+        let mut send_date = None;
+
+        egui::Modal::new(egui::Id::unique("schedule-message-dialog"))
+            .frame(
+                egui::Frame::popup(&ctx.global_style())
+                    .fill(theme.colors.window_bg)
+                    .inner_margin(egui::Margin::same(20))
+                    .corner_radius(10)
+                    .stroke(egui::Stroke::new(1.0, theme.colors.border)),
+            )
+            .backdrop_color(Color32::from_black_alpha(160))
+            .show(ctx, |ui| {
+                ui.set_width(400.0);
+                ui.heading("Agendar mensagem");
+                ui.add_space(4.0);
+                ui.label("Escolha quando o Telegram deve enviar esta mensagem.");
+                ui.add_space(12.0);
+
+                egui::Frame::new()
+                    .fill(theme.colors.input_bg)
+                    .corner_radius(8)
+                    .inner_margin(egui::Margin::same(10))
+                    .show(ui, |ui| {
+                        if let Some(reply) = schedule.reply {
+                            ui.label(format!("Resposta à mensagem #{reply}"));
+                        }
+                        let identity = schedule.send_as_id.and_then(|id| {
+                            self.send_as_identities
+                                .get(&schedule.peer)?
+                                .iter()
+                                .find(|identity| identity.id == id)
+                        });
+                        if let Some(identity) = identity {
+                            ui.label(format!("Enviar como {}", identity.title));
+                        }
+                        ui.add(
+                            egui::Label::new(&schedule.text)
+                                .wrap()
+                                .selectable(false),
+                        );
+                    });
+
+                ui.add_space(14.0);
+                ui.label(egui::RichText::new("Data e horário locais").strong());
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.label("Data");
+                    let date = ui.add(
+                        egui::TextEdit::singleline(&mut schedule.date)
+                            .desired_width(150.0)
+                            .hint_text("AAAA-MM-DD"),
+                    );
+                    ui.label("Hora");
+                    let time = ui.add(
+                        egui::TextEdit::singleline(&mut schedule.time)
+                            .desired_width(86.0)
+                            .hint_text("HH:MM"),
+                    );
+                    if date.changed() || time.changed() {
+                        schedule.error = None;
+                    }
+                });
+                ui.add_space(4.0);
+                ui.weak("Use AAAA-MM-DD e HH:MM no fuso deste dispositivo.");
+                let validation = schedule.timestamp();
+                if let Err(error) = &validation {
+                    ui.colored_label(theme.colors.danger, error);
+                }
+                if let Some(error) = &schedule.error {
+                    ui.colored_label(theme.colors.danger, error);
+                }
+                if self.scheduled_message_fixture {
+                    ui.add_space(6.0);
+                    ui.weak("Prévia sintética · envio e agendamento desativados");
+                }
+
+                ui.add_space(16.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let schedule_enabled = can_send && validation.is_ok();
+                    if ui
+                        .add_enabled(schedule_enabled, egui::Button::new("Agendar mensagem"))
+                        .clicked()
+                    {
+                        send_date = validation.ok();
+                    }
+                    if ui
+                        .add_enabled(can_send, egui::Button::new("Enviar agora"))
+                        .clicked()
+                    {
+                        send_now = true;
+                    }
+                    if ui.button("Voltar").clicked() {
+                        close = true;
+                    }
+                });
+            });
+
+        if close {
+            return;
+        }
+        let schedule_date = if send_now {
+            Some(None)
+        } else {
+            send_date.map(Some)
+        };
+        if let Some(schedule_date) = schedule_date {
+            let request = Request::Send {
+                peer: schedule.peer,
+                text: schedule.text.clone(),
+                reply: schedule.reply,
+                schedule_date,
+                send_as_id: schedule.send_as_id,
+            };
+            if self.request.send(request).is_ok() {
+                self.sending = Some(schedule.peer);
+                self.sending_closed_edit_draft = None;
+                return;
+            }
+            schedule.error = Some("Não foi possível iniciar o envio.".into());
+        }
+        self.schedule_dialog = Some(schedule);
     }
 
     fn action_windows(&mut self, ctx: &egui::Context) {
+        self.schedule_message_window(ctx);
         if self.search_open
             && let Some(peer) = self.peer
         {
@@ -10358,6 +11650,14 @@ impl CacheChat {
                 .and_then(|photo| photo.parse::<i64>().ok())
                 .and_then(|photo| self.request_avatar_photo(profile.id, photo))
         });
+        if !self.settings_security && self.passcode_form.is_some() {
+            if self.passcode_management_busy {
+                self.clear_passcode_management_inputs(ctx);
+                self.passcode_form = None;
+            } else {
+                self.cancel_passcode_form(ctx);
+            }
+        }
         let was_capturing_shortcut = self.shortcut_capture.is_some();
         if was_capturing_shortcut {
             self.capture_shortcut_input(ctx);
@@ -10425,7 +11725,8 @@ impl CacheChat {
                                     let show_shortcuts = query.is_empty()
                                         || "keyboard shortcuts".contains(&query);
                                     let show_security = query.is_empty()
-                                        || "privacy security passcode auto-lock".contains(&query);
+                                        || "privacy security blocked users unblock passcode auto-lock"
+                                            .contains(&query);
                                     if show_account {
                                         let row = egui::Button::new("My Account")
                                             .selected(self.settings_account)
@@ -10539,14 +11840,7 @@ impl CacheChat {
                                             .add_sized(vec2(ui.available_width(), 38.0), row)
                                             .clicked()
                                         {
-                                            self.settings_account = false;
-                                            self.settings_general = false;
-                                            self.settings_data_storage = false;
-                                            self.settings_security = true;
-                                            self.settings_proxy = false;
-                                            self.settings_notifications = false;
-                                            self.settings_shortcuts = false;
-                                            self.settings_search.clear();
+                                            self.open_privacy_security();
                                         }
                                     }
                                     if show_shortcuts {
@@ -10608,7 +11902,7 @@ impl CacheChat {
                                     ui.heading("Privacy & Security");
                                     ui.label(
                                         egui::RichText::new(
-                                            "Choose when this profile locks after inactivity.",
+                                            "Manage blocked users and when this profile locks after inactivity.",
                                         )
                                         .color(theme.colors.muted),
                                     );
@@ -10929,7 +12223,10 @@ impl CacheChat {
                                         egui::RichText::new(description)
                                             .color(theme.colors.muted),
                                     );
+                                    self.passcode_settings_controls(ui, &theme);
                                 });
+                            ui.add_space(14.0);
+                            self.blocked_users_card(ui);
                         } else if self.settings_data_storage {
                             egui::Frame::new()
                                 .fill(theme.colors.input_bg)
@@ -11223,6 +12520,13 @@ impl CacheChat {
             self.confirm_clear_cache = false;
             self.settings_shortcuts = false;
             self.shortcut_capture = None;
+            if self.passcode_form.is_some() {
+                self.clear_passcode_management_inputs(ctx);
+                self.passcode_form = None;
+                if !self.passcode_management_busy {
+                    self.passcode_management_status = None;
+                }
+            }
         }
         self.cache_confirmation_window(ctx);
     }
@@ -11515,6 +12819,22 @@ impl CacheChat {
                                     self.settings_search.clear();
                                     self.settings_open = true;
                                 }
+                                if drawer_row(
+                                    ui,
+                                    "drawer-about",
+                                    Icon::InfoSidebar,
+                                    "Sobre o Oxigram",
+                                    can_interact,
+                                    None,
+                                    false,
+                                    opacity,
+                                    None,
+                                )
+                                .clicked()
+                                {
+                                    self.drawer_open = false;
+                                    self.about_open = true;
+                                }
                                 #[cfg(target_os = "linux")]
                                 {
                                     let enabled = can_interact && self.connected;
@@ -11623,6 +12943,12 @@ impl CacheChat {
                         );
                     });
             });
+    }
+
+    fn about_dialog(&mut self, ctx: &egui::Context) {
+        if self.about_open && crate::about_dialog::show(ctx, self.about_fixture) {
+            self.about_open = false;
+        }
     }
 
     fn logout_confirmation(&mut self, ctx: &egui::Context) {
@@ -14126,14 +15452,14 @@ impl CacheChat {
                 0.0
             };
             let preview_height = if self.composing.is_some() { 60.0 } else { 0.0 };
-            let attachment_count = self
+            let attachment_height = if self
                 .peer
                 .and_then(|peer| self.attachments.get(&peer))
-                .map_or(0, Vec::len);
-            let attachment_height = match attachment_count {
-                0 => 0.0,
-                1 => 30.0,
-                count => 58.0 + (count.div_ceil(2) as f32 * 26.0),
+                .is_some_and(|queue| !queue.is_empty())
+            {
+                ATTACHMENT_BOX_HEIGHT
+            } else {
+                0.0
             };
             let panel_height = composer_height.max(line_height * draft_rows as f32 + 12.0)
                 + 40.0
@@ -14739,7 +16065,8 @@ impl CacheChat {
                 {
                     self.media_viewer = Some(key);
                 }
-                if self.connected {
+                if self.connected || self.message_context_menu_fixture {
+                    let preview_context_menu = self.message_context_menu_fixture && row.id == 12;
                     let options = photo_menu::Options {
                         reply: can_post,
                         edit: row.outgoing && row.kind == "text" && row.entities.is_empty(),
@@ -14762,10 +16089,12 @@ impl CacheChat {
                             .map_or(&[], Vec::as_slice),
                         mine: &row.reactions,
                     };
-                    if let Some(action) = photo_menu::show(&response, options) {
-                        self.photo_action(index, action, ui.ctx());
+                    if let Some(action) = photo_menu::show(&response, options, preview_context_menu) {
+                        if self.connected {
+                            self.photo_action(index, action, ui.ctx());
+                        }
                     }
-                    if response.secondary_clicked() {
+                    if response.secondary_clicked() && self.connected {
                         self.load_photo_reactions(key.0);
                     }
                     continue;
@@ -15732,6 +17061,171 @@ impl CacheChat {
             });
     }
 
+    fn passcode_settings_controls(
+        &mut self,
+        ui: &mut Ui,
+        theme: &crate::dev_style::Theme,
+    ) {
+        let ctx = ui.ctx().clone();
+        let can_manage =
+            self.live && !self.cache_only && !self.locked && !self.passcode_management_busy;
+        if self.passcode_settings_fixture {
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new(
+                    "Synthetic preview only. Saving passcode changes is disabled.",
+                )
+                .small()
+                .color(theme.colors.muted),
+            );
+        } else if !can_manage {
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new("Open the connected profile to manage its passcode.")
+                    .small()
+                    .color(theme.colors.muted),
+            );
+        }
+
+        if self.passcode_form.is_none() {
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if !self.passcode_enabled {
+                    if ui
+                        .add_enabled(
+                            can_manage,
+                            egui::Button::new("Set passcode")
+                                .fill(theme.colors.active_button),
+                        )
+                        .clicked()
+                    {
+                        self.open_passcode_form(PasscodeForm::Enable, &ctx);
+                    }
+                } else {
+                    if ui
+                        .add_enabled(can_manage, egui::Button::new("Change passcode"))
+                        .clicked()
+                    {
+                        self.open_passcode_form(PasscodeForm::Change, &ctx);
+                    }
+                    if ui
+                        .add_enabled(
+                            can_manage,
+                            egui::Button::new("Turn off").fill(theme.colors.danger),
+                        )
+                        .clicked()
+                    {
+                        self.open_passcode_form(PasscodeForm::Disable, &ctx);
+                    }
+                }
+            });
+            return;
+        }
+
+        let form = self.passcode_form.expect("passcode form is open");
+        ui.add_space(14.0);
+        ui.separator();
+        ui.add_space(12.0);
+        ui.label(
+            egui::RichText::new(match form {
+                PasscodeForm::Enable => "Set a passcode",
+                PasscodeForm::Change => "Change passcode",
+                PasscodeForm::Disable => "Turn off passcode protection",
+            })
+            .strong(),
+        );
+        ui.add_space(8.0);
+        ui.add_enabled_ui(can_manage && !self.passcode_management_busy, |ui| {
+            if matches!(form, PasscodeForm::Change | PasscodeForm::Disable) {
+                ui.add_sized(
+                    vec2(ui.available_width(), 36.0),
+                    egui::TextEdit::singleline(&mut self.passcode_current.0)
+                        .id(egui::Id::unique("oxigram-passcode-current"))
+                        .password(true)
+                        .hint_text("Current passcode"),
+                );
+                ui.add_space(8.0);
+            }
+            if matches!(form, PasscodeForm::Enable | PasscodeForm::Change) {
+                ui.add_sized(
+                    vec2(ui.available_width(), 36.0),
+                    egui::TextEdit::singleline(&mut self.passcode_new.0)
+                        .id(egui::Id::unique("oxigram-passcode-new"))
+                        .password(true)
+                        .hint_text("New passcode · at least 4 characters"),
+                );
+                ui.add_space(8.0);
+                ui.add_sized(
+                    vec2(ui.available_width(), 36.0),
+                    egui::TextEdit::singleline(&mut self.passcode_confirmation.0)
+                        .id(egui::Id::unique("oxigram-passcode-confirmation"))
+                        .password(true)
+                        .hint_text("Confirm new passcode"),
+                );
+            }
+        });
+        if let Some((status, success)) = &self.passcode_management_status {
+            ui.add_space(8.0);
+            ui.colored_label(
+                if *success {
+                    theme.colors.accent
+                } else {
+                    theme.colors.danger
+                },
+                status,
+            );
+        }
+        if self.passcode_management_busy {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(match form {
+                    PasscodeForm::Enable => "Encrypting profile data…",
+                    PasscodeForm::Change => "Changing passcode…",
+                    PasscodeForm::Disable => "Decrypting profile data…",
+                });
+            });
+        }
+
+        let mut submit = false;
+        let mut cancel = false;
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(
+                    can_manage && !self.passcode_management_busy,
+                    egui::Button::new(match form {
+                        PasscodeForm::Enable => "Set passcode",
+                        PasscodeForm::Change => "Change passcode",
+                        PasscodeForm::Disable => "Turn off passcode",
+                    })
+                    .fill(if form == PasscodeForm::Disable {
+                        theme.colors.danger
+                    } else {
+                        theme.colors.active_button
+                    }),
+                )
+                .clicked()
+            {
+                submit = true;
+            }
+            if ui
+                .add_enabled(
+                    !self.passcode_management_busy,
+                    egui::Button::new("Cancel"),
+                )
+                .clicked()
+            {
+                cancel = true;
+            }
+        });
+        if submit {
+            self.submit_passcode_management(&ctx);
+        } else if cancel {
+            self.cancel_passcode_form(&ctx);
+        }
+    }
+
     fn passcode_screen(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let theme = crate::dev_style::current(&ctx);
@@ -15886,6 +17380,7 @@ impl eframe::App for CacheChat {
         let can_use_chat_shortcut = !self.search_open
             && !self.global_search_open
             && !self.shortcuts_open
+            && !self.about_open
             && !self.settings_open
             && !self.drawer_open
             && !self.chat_menu_open
@@ -15897,6 +17392,7 @@ impl eframe::App for CacheChat {
             && self.profile_photo_viewer.is_none()
             && self.report.is_none()
             && self.confirm_delete.is_none()
+            && self.confirm_unblock_user.is_none()
             && self.forward.is_none()
             && self.selection.is_empty();
         let can_use_global_shortcut = can_use_chat_shortcut
@@ -16117,8 +17613,10 @@ impl eframe::App for CacheChat {
         self.navigation_drawer(ui.ctx());
         self.settings_window(ui.ctx());
         self.logout_confirmation(ui.ctx());
+        self.unblock_confirmation_window(ui.ctx());
         self.chat_context_confirmation_window(ui.ctx());
         self.folder_editor_window(ui.ctx());
+        self.about_dialog(ui.ctx());
         if let Some((message, expires)) = self.notice.as_ref() {
             if let Some(remaining) = expires.checked_duration_since(Instant::now()) {
                 ui.ctx().request_repaint_after(remaining);
@@ -16143,7 +17641,11 @@ impl eframe::App for CacheChat {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        if self.proxy_settings_fixture || self.notifications_fixture || self.tray_menu_fixture {
+        if self.about_fixture
+            || self.proxy_settings_fixture
+            || self.notifications_fixture
+            || self.tray_menu_fixture
+        {
             return;
         }
         eframe::set_value(

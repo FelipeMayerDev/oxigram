@@ -8,6 +8,7 @@ use eframe::egui::{
 use image::AnimationDecoder;
 
 mod appearance;
+mod about_dialog;
 mod bubble;
 mod cache_chat;
 mod composer_format;
@@ -50,6 +51,7 @@ fn main() -> eframe::Result {
     let rendering = fastframe_text::detect();
     let document_fixture = std::env::args().any(|arg| arg == "--fixture-document");
     let poll_fixture = std::env::args().any(|arg| arg == "--fixture-poll");
+    let poll_composer_fixture = std::env::args().any(|arg| arg == "--fixture-poll-composer");
     let audio_fixture = std::env::args().any(|arg| arg == "--fixture-audio-playback");
     let autostart_settings_fixture =
         std::env::args().any(|arg| arg == "--fixture-settings-autostart");
@@ -60,10 +62,14 @@ fn main() -> eframe::Result {
     let read_state_menu_fixture = std::env::args().any(|arg| arg == "--fixture-read-state-menu");
     let chat_context_actions_fixture = std::env::args()
         .any(|arg| arg == "--fixture-chat-context-actions");
+    let message_context_menu_fixture = std::env::args()
+        .any(|arg| arg == "--fixture-message-context-menu");
     let chat_confirmation_fixture = std::env::args()
         .any(|arg| arg == "--fixture-chat-confirmation");
     let passcode_lock_fixture = std::env::args().any(|arg| arg == "--fixture-passcode-lock");
     let passcode_autolock_fixture = std::env::args().any(|arg| arg == "--fixture-passcode-autolock");
+    let passcode_settings_fixture =
+        std::env::args().any(|arg| arg == "--fixture-passcode-settings");
     let history_scrollbar_fixture = std::env::args()
         .any(|arg| arg == "--fixture-history-scrollbar");
     let responsive_columns_variant = std::env::args().find_map(|arg| match arg.as_str() {
@@ -108,15 +114,25 @@ fn main() -> eframe::Result {
     });
     let service_channel_fixture = std::env::args().any(|arg| arg == "--fixture-service-channel");
     let tray_menu_fixture = std::env::args().any(|arg| arg == "--fixture-tray-menu");
-    let send_as_fixture = std::env::args().any(|arg| arg == "--fixture-send-as");
+    let send_as_media_fixture = std::env::args()
+        .any(|arg| arg == "--fixture-send-as-media");
+    let send_as_fixture = send_as_media_fixture
+        || std::env::args().any(|arg| arg == "--fixture-send-as");
+    let about_fixture = std::env::args().any(|arg| arg == "--fixture-about");
+    let scheduled_message_fixture =
+        std::env::args().any(|arg| arg == "--fixture-scheduled-message");
     let live = !std::env::args().any(|arg| arg.starts_with("--fixture-"))
         && std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
     let settings_fixture = std::env::args().any(|arg| arg == "--fixture-settings");
+    let blocked_users_fixture = std::env::args()
+        .any(|arg| arg == "--fixture-settings-blocked-users");
     let new_messages_fixture = std::env::args().any(|arg| arg == "--fixture-new-messages");
     let history_date_pill_fixture = std::env::args()
         .any(|arg| arg == "--fixture-history-date-pill");
+    let locale_formatting_fixture = std::env::args()
+        .any(|arg| arg == "--fixture-locale-formatting");
     let contacts_fixture = std::env::args().any(|arg| arg == "--fixture-contacts");
     let global_search_fixture = std::env::args().any(|arg| arg == "--fixture-global-search");
     let autocomplete_fixture = std::env::args().any(|arg| arg == "--fixture-autocomplete");
@@ -129,11 +145,14 @@ fn main() -> eframe::Result {
         || pinned_fixture
         || document_fixture
         || poll_fixture
+        || poll_composer_fixture
         || settings_fixture
+        || blocked_users_fixture
         || autostart_settings_fixture
         || my_account_fixture
         || new_messages_fixture
         || history_date_pill_fixture
+        || locale_formatting_fixture
         || contacts_fixture
         || global_search_fixture
         || autocomplete_fixture
@@ -149,9 +168,11 @@ fn main() -> eframe::Result {
         || voice_recording_fixture
         || read_state_menu_fixture
         || chat_context_actions_fixture
+        || message_context_menu_fixture
         || chat_confirmation_fixture
         || passcode_lock_fixture
         || passcode_autolock_fixture
+        || passcode_settings_fixture
         || download_progress_fixture
         || proxy_settings_fixture
         || notifications_fixture
@@ -172,9 +193,19 @@ fn main() -> eframe::Result {
         || history_scrollbar_fixture
         || responsive_columns_fixture
         || send_as_fixture
+        || about_fixture
+        || scheduled_message_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
-    let title = if send_as_fixture {
+    let title = if poll_composer_fixture {
+        "Oxigram · egui · enquete de demonstração"
+    } else if locale_formatting_fixture {
+        "Oxigram · egui · prévia de formatação de locale"
+    } else if about_fixture {
+        "Oxigram · egui · About preview"
+    } else if scheduled_message_fixture {
+        "Oxigram · egui · scheduled message preview"
+    } else if send_as_fixture {
         "Oxigram · egui · Send as composer preview"
     } else if history_scrollbar_fixture {
         "Oxigram · egui · barra de rolagem de demonstração"
@@ -186,6 +217,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · system startup settings preview"
     } else if my_account_fixture {
         "Oxigram · egui · My Account preview"
+    } else if blocked_users_fixture {
+        "Oxigram · egui · blocked users settings preview"
     } else if responsive_columns_fixture {
         "Oxigram · egui · colunas responsivas de demonstração"
     } else if folder_editor_fixture {
@@ -218,6 +251,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · status de leitura de demonstração"
     } else if chat_context_actions_fixture {
         "Oxigram · egui · ações de conversa de demonstração"
+    } else if message_context_menu_fixture {
+        "Oxigram · egui · menu de mensagem sintética"
     } else if chat_confirmation_fixture {
         "Oxigram · egui · confirmação de demonstração"
     } else if sticker_history_fixture {
@@ -240,6 +275,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · tela de bloqueio de demonstração"
     } else if passcode_autolock_fixture {
         "Oxigram · egui · bloqueio automático de demonstração"
+    } else if passcode_settings_fixture {
+        "Oxigram · egui · configuração de código de demonstração"
     } else if live {
         "Oxigram · egui + FastFrame · Telegram"
     } else if document_fixture {
@@ -253,7 +290,13 @@ fn main() -> eframe::Result {
     } else {
         "Oxigram · egui + FastFrame · release"
     };
-    let app_id = if send_as_fixture {
+    let app_id = if poll_composer_fixture {
+        "app.oxigram.egui.poll-composer-preview"
+    } else if about_fixture {
+        "app.oxigram.egui.about-preview"
+    } else if scheduled_message_fixture {
+        "app.oxigram.egui.scheduled-message-preview"
+    } else if send_as_fixture {
         "app.oxigram.egui.send-as-preview"
     } else if my_account_fixture {
         "app.oxigram.egui.my-account-preview"
@@ -265,6 +308,8 @@ fn main() -> eframe::Result {
         "app.oxigram.egui.service-messages-preview"
     } else if autostart_settings_fixture {
         "app.oxigram.egui.autostart-settings-preview"
+    } else if blocked_users_fixture {
+        "app.oxigram.egui.blocked-users-preview"
     } else if responsive_columns_fixture {
         match responsive_columns_variant {
             Some("small") => "app.oxigram.egui.responsive-columns-small-preview",
@@ -298,6 +343,8 @@ fn main() -> eframe::Result {
         "app.oxigram.egui.read-state-menu-preview"
     } else if chat_context_actions_fixture {
         "app.oxigram.egui.chat-context-actions-preview"
+    } else if message_context_menu_fixture {
+        "app.oxigram.egui.message-context-menu-preview"
     } else if chat_confirmation_fixture {
         "app.oxigram.egui.chat-confirmation-preview"
     } else if sticker_history_fixture {
@@ -318,6 +365,8 @@ fn main() -> eframe::Result {
         "app.oxigram.egui.passcode-preview"
     } else if passcode_autolock_fixture {
         "app.oxigram.egui.passcode-autolock-preview"
+    } else if passcode_settings_fixture {
+        "app.oxigram.egui.passcode-settings-preview"
     } else if live {
         "app.oxigram.egui.live"
     } else if cached {
@@ -332,12 +381,14 @@ fn main() -> eframe::Result {
             viewport: egui::ViewportBuilder::default()
                 .with_app_id(app_id)
                 .with_inner_size(match responsive_columns_variant {
+                    _ if locale_formatting_fixture => [840.0, 550.0],
                     Some("small") => [380.0, 700.0],
                     Some("medium") => [500.0, 700.0],
                     Some("large") => [760.0, 700.0],
                     _ if responsive_columns_fixture => [1200.0, 800.0],
                     _ => [1080.0, 760.0],
                 })
+                .with_fullscreen(message_context_menu_fixture)
                 .with_min_inner_size(if responsive_columns_fixture {
                     [360.0, 430.0]
                 } else {
@@ -358,11 +409,17 @@ fn main() -> eframe::Result {
             ctx.set_fonts(fonts);
             ctx.all_styles_mut(|style| rendering.apply_to_visuals(&mut style.visuals));
             if cached {
-                let preferences = if passcode_autolock_fixture || responsive_columns_fixture {
+                let preferences = if about_fixture
+                    || passcode_autolock_fixture
+                    || passcode_settings_fixture
+                    || responsive_columns_fixture
+                    || message_context_menu_fixture
+                {
                     layout::Preferences::default()
                 } else if autostart_settings_fixture
                     || info_notifications_fixture
                     || info_presence_fixture
+                    || blocked_users_fixture
                 {
                     layout::Preferences::default()
                 } else if notifications_fixture {
@@ -393,10 +450,13 @@ fn main() -> eframe::Result {
                     pinned_fixture,
                     document_fixture,
                     poll_fixture,
+                    poll_composer_fixture,
                     settings_fixture,
+                    blocked_users_fixture,
                     autostart_settings_fixture,
                     new_messages_fixture,
                     history_date_pill_fixture,
+                    locale_formatting_fixture,
                     contacts_fixture,
                     global_search_fixture,
                     autocomplete_fixture,
@@ -431,6 +491,7 @@ fn main() -> eframe::Result {
                     login_password_fixture,
                     attachment_queue_fixture,
                     chat_context_actions_fixture,
+                    message_context_menu_fixture,
                     chat_confirmation_fixture,
                     history_scrollbar_fixture,
                     login_qr_fixture,
@@ -440,6 +501,10 @@ fn main() -> eframe::Result {
                     responsive_columns_fixture,
                     send_as_fixture,
                     my_account_fixture,
+                    send_as_media_fixture,
+                    about_fixture,
+                    passcode_settings_fixture,
+                    scheduled_message_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

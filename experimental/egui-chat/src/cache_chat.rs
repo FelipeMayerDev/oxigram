@@ -5144,6 +5144,7 @@ pub struct CacheChat {
     autocomplete_fixture: bool,
     read_state_menu_fixture: bool,
     chat_context_actions_fixture: bool,
+    message_context_menu_fixture: bool,
     chat_confirmation_fixture: bool,
     chat_context_menu_preview_pending: bool,
     composer_focus_pending: bool,
@@ -5488,6 +5489,7 @@ impl CacheChat {
         login_password_fixture: bool,
         attachment_queue_fixture: bool,
         chat_context_actions_fixture: bool,
+        message_context_menu_fixture: bool,
         chat_confirmation_fixture: bool,
         history_scrollbar_fixture: bool,
         login_qr_fixture: bool,
@@ -5558,6 +5560,7 @@ impl CacheChat {
             || folder_editor_fixture
             || read_state_menu_fixture
             || chat_context_actions_fixture
+            || message_context_menu_fixture
             || chat_confirmation_fixture
             || blocked_users_fixture
             || passcode_lock_fixture
@@ -5589,6 +5592,7 @@ impl CacheChat {
             Some(viewer_filmstrip_cache_root())
         } else if read_state_menu_fixture
             || chat_context_actions_fixture
+            || message_context_menu_fixture
             || chat_confirmation_fixture
             || passcode_lock_fixture
             || composer_counter_fixture
@@ -5734,6 +5738,7 @@ impl CacheChat {
             autocomplete_fixture,
             read_state_menu_fixture,
             chat_context_actions_fixture,
+            message_context_menu_fixture,
             chat_confirmation_fixture,
             chat_context_menu_preview_pending: chat_context_actions_fixture,
             composer_focus_pending: autocomplete_fixture || composer_counter_fixture,
@@ -6038,6 +6043,29 @@ impl CacheChat {
         } else if unread_divider_fixture {
             let (dialog, history) = unread_divider_fixture_data();
             app.peer = Some(dialog.id);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            app.filter();
+            app.more = false;
+        } else if message_context_menu_fixture {
+            const PEER: i64 = -1_000_000_000_001;
+            let (mut dialog, mut history) = reply_preview_fixture_data();
+            dialog.id = PEER;
+            dialog.kind = "channel".into();
+            dialog.title = "Canal sintético · demonstração".into();
+            for message in &mut history {
+                message.peer_id = PEER;
+                if message.id == 11 {
+                    message.text = "A pauta da reunião está pronta.".into();
+                    message.kind = "text".into();
+                    message.image_w = 0;
+                    message.image_h = 0;
+                }
+            }
+            let peer = dialog.id;
+            app.peer = Some(peer);
             app.dialogs = vec![dialog];
             app.history = history;
             app.history_established = true;
@@ -14865,7 +14893,8 @@ impl CacheChat {
                 {
                     self.media_viewer = Some(key);
                 }
-                if self.connected {
+                if self.connected || self.message_context_menu_fixture {
+                    let preview_context_menu = self.message_context_menu_fixture && row.id == 12;
                     let options = photo_menu::Options {
                         reply: can_post,
                         edit: row.outgoing && row.kind == "text" && row.entities.is_empty(),
@@ -14888,10 +14917,12 @@ impl CacheChat {
                             .map_or(&[], Vec::as_slice),
                         mine: &row.reactions,
                     };
-                    if let Some(action) = photo_menu::show(&response, options) {
-                        self.photo_action(index, action, ui.ctx());
+                    if let Some(action) = photo_menu::show(&response, options, preview_context_menu) {
+                        if self.connected {
+                            self.photo_action(index, action, ui.ctx());
+                        }
                     }
-                    if response.secondary_clicked() {
+                    if response.secondary_clicked() && self.connected {
                         self.load_photo_reactions(key.0);
                     }
                     continue;

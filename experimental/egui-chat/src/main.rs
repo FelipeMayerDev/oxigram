@@ -59,6 +59,8 @@ fn main() -> eframe::Result {
     let read_state_menu_fixture = std::env::args().any(|arg| arg == "--fixture-read-state-menu");
     let chat_context_actions_fixture = std::env::args()
         .any(|arg| arg == "--fixture-chat-context-actions");
+    let message_context_menu_fixture = std::env::args()
+        .any(|arg| arg == "--fixture-message-context-menu");
     let chat_confirmation_fixture = std::env::args()
         .any(|arg| arg == "--fixture-chat-confirmation");
     let passcode_lock_fixture = std::env::args().any(|arg| arg == "--fixture-passcode-lock");
@@ -150,6 +152,7 @@ fn main() -> eframe::Result {
         || voice_recording_fixture
         || read_state_menu_fixture
         || chat_context_actions_fixture
+        || message_context_menu_fixture
         || chat_confirmation_fixture
         || passcode_lock_fixture
         || passcode_autolock_fixture
@@ -219,6 +222,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · status de leitura de demonstração"
     } else if chat_context_actions_fixture {
         "Oxigram · egui · ações de conversa de demonstração"
+    } else if message_context_menu_fixture {
+        "Oxigram · egui · menu de mensagem sintética"
     } else if chat_confirmation_fixture {
         "Oxigram · egui · confirmação de demonstração"
     } else if sticker_history_fixture {
@@ -299,6 +304,8 @@ fn main() -> eframe::Result {
         "app.oxigram.egui.read-state-menu-preview"
     } else if chat_context_actions_fixture {
         "app.oxigram.egui.chat-context-actions-preview"
+    } else if message_context_menu_fixture {
+        "app.oxigram.egui.message-context-menu-preview"
     } else if chat_confirmation_fixture {
         "app.oxigram.egui.chat-confirmation-preview"
     } else if sticker_history_fixture {
@@ -339,6 +346,7 @@ fn main() -> eframe::Result {
                     _ if responsive_columns_fixture => [1200.0, 800.0],
                     _ => [1080.0, 760.0],
                 })
+                .with_fullscreen(message_context_menu_fixture)
                 .with_min_inner_size(if responsive_columns_fixture {
                     [360.0, 430.0]
                 } else {
@@ -359,7 +367,10 @@ fn main() -> eframe::Result {
             ctx.set_fonts(fonts);
             ctx.all_styles_mut(|style| rendering.apply_to_visuals(&mut style.visuals));
             if cached {
-                let preferences = if passcode_autolock_fixture || responsive_columns_fixture {
+                let preferences = if passcode_autolock_fixture
+                    || responsive_columns_fixture
+                    || message_context_menu_fixture
+                {
                     layout::Preferences::default()
                 } else if autostart_settings_fixture
                     || info_notifications_fixture
@@ -434,6 +445,7 @@ fn main() -> eframe::Result {
                     login_password_fixture,
                     attachment_queue_fixture,
                     chat_context_actions_fixture,
+                    message_context_menu_fixture,
                     chat_confirmation_fixture,
                     history_scrollbar_fixture,
                     login_qr_fixture,

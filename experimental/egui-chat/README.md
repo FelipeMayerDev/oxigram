@@ -134,6 +134,16 @@ Para conferir os rótulos de status de leitura no menu de contexto das conversas
 cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-read-state-menu
 ```
 
+Para conferir o menu de uma mensagem com conteúdo sintético, abra a fixture em diretórios isolados. Ela mostra uma conversa de demonstração e abre o menu de contexto automaticamente; nenhuma ação é enviada:
+
+```sh
+message_menu_sandbox=$(mktemp -d)
+mkdir -p "$message_menu_sandbox/home" "$message_menu_sandbox/data" "$message_menu_sandbox/config"
+OXIGRAM_HOME="$message_menu_sandbox/home" XDG_DATA_HOME="$message_menu_sandbox/data" XDG_CONFIG_HOME="$message_menu_sandbox/config" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-message-context-menu
+```
+
+![Menu sintético de contexto de mensagem](screenshots/message-context-menu.png)
+
 Para conferir a caixa reutilizável de confirmação de limpeza do histórico sem abrir um perfil ou conectar ao Telegram, rode a fixture sintética em diretórios isolados. O botão de confirmação fica desativado e nenhuma conversa real pode ser alterada:
 
 ```sh

@@ -47,7 +47,7 @@ pub fn popup_frame(ctx: &egui::Context) -> Frame {
         .stroke(Stroke::new(1.0, style.border))
 }
 
-pub fn show(response: &Response, options: Options<'_>) -> Option<Action> {
+pub fn show(response: &Response, options: Options<'_>, force_open: bool) -> Option<Action> {
     let theme = dev_style::current(&response.ctx);
     let style = theme.photo_menu;
     let expanded_id = response.id.with("expanded_reactions");
@@ -56,7 +56,13 @@ pub fn show(response: &Response, options: Options<'_>) -> Option<Action> {
             .ctx
             .data_mut(|data| data.remove::<bool>(expanded_id));
     }
-    egui::Popup::context_menu(response)
+    let popup = egui::Popup::context_menu(response);
+    let popup = if force_open {
+        popup.open(true).anchor(response)
+    } else {
+        popup
+    };
+    popup
         .width(style.width)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .frame(popup_frame(&response.ctx))

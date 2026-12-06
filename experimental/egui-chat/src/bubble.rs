@@ -88,6 +88,8 @@ pub struct PaintOutput {
     pub audio_speed_rect: Option<Rect>,
     /// Copy button of each code block, with the code it copies.
     pub copy_code: Vec<(Rect, String)>,
+    /// Selection-mode checkbox of the bubble, while a selection is active.
+    pub selection_checkbox: Option<Rect>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -1441,6 +1443,8 @@ impl Bubble {
         audio: AudioDisplay,
         reply_image: Option<&TextureHandle>,
         album_media: Option<(&[MessageRow], &[Option<TextureHandle>])>,
+        selecting: bool,
+        selected: bool,
     ) -> PaintOutput {
         let p = ui.painter();
         let colors = theme.colors;
@@ -1493,6 +1497,8 @@ impl Bubble {
                 audio_seek_rect: None,
                 audio_speed_rect: None,
                 copy_code: Vec::new(),
+                // Service pills are status text, not messages to select.
+                selection_checkbox: None,
             };
         }
 
@@ -2086,6 +2092,10 @@ impl Bubble {
             _ => Vec::new(),
         };
 
+        let selection_checkbox = selecting.then(|| {
+            paint_selection_checkbox(p, rect, self.left_aligned, selected, colors)
+        });
+
         PaintOutput {
             bounds: rect,
             media_rect,
@@ -2101,8 +2111,53 @@ impl Bubble {
             audio_seek_rect,
             audio_speed_rect,
             copy_code,
+            selection_checkbox,
         }
     }
+}
+
+/// Selection-mode checkbox, `defaultCheckbox.diameter` (22 style px) square,
+/// riding the bubble's outer top corner like tdesktop's selection overlay.
+fn paint_selection_checkbox(
+    p: &egui::Painter,
+    bubble: Rect,
+    left_aligned: bool,
+    selected: bool,
+    colors: crate::theme::Palette,
+) -> Rect {
+    const SIZE: f32 = 22.0;
+    const RADIUS: f32 = 6.0;
+    let center = if left_aligned {
+        pos2(bubble.left(), bubble.top() + 10.0)
+    } else {
+        pos2(bubble.right(), bubble.top() + 10.0)
+    };
+    let rect = Rect::from_center_size(center, vec2(SIZE, SIZE));
+    if selected {
+        p.rect_filled(rect, RADIUS as u8, colors.window_bg_active);
+        // Hand-drawn check: short down-stroke into a long up-stroke.
+        p.line_segment(
+            [pos2(rect.left() + 5.5, rect.center().y + 1.0), pos2(rect.center().x - 1.0, rect.bottom() - 7.0)],
+            Stroke::new(2.0, Color32::WHITE),
+        );
+        p.line_segment(
+            [pos2(rect.center().x - 1.0, rect.bottom() - 7.0), pos2(rect.right() - 5.0, rect.top() + 7.0)],
+            Stroke::new(2.0, Color32::WHITE),
+        );
+    } else {
+        p.rect_filled(
+            rect,
+            RADIUS as u8,
+            Color32::from_black_alpha(110),
+        );
+        p.rect_stroke(
+            rect,
+            RADIUS as u8,
+            Stroke::new(1.5, colors.checkbox_fg),
+            egui::StrokeKind::Inside,
+        );
+    }
+    rect
 }
 
 pub fn paint_date_pill(

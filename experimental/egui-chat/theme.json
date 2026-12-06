@@ -8,6 +8,7 @@
     "dialogsBgOver": "#202B36",
     "dialogsBgActive": "#2B5278",
     "border": "#0A121B",
+    "windowShadowFg": "#000000",
     "divider": "#111A24",
     "windowFg": "#F5F5F5",
     "historyTextOutFg": "#E4ECF2",

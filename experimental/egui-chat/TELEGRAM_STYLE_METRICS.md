@@ -185,10 +185,9 @@ Fonts come from `ui/basic.style` and the per-feature styles. `font(size flags)` 
 | `tagInfoPreviewAdminsOnlyLabel` | 12 | `typography.small` |
 
 tdesktop has no `mediumFont`, no italic family, and no per-style line height: `defaultTextStyle.lineHeight`
-is `0px`, so line height is the font's own metric. Current `Typography` defaults that differ from the
-source values above: `dialog_date` 12 (13), `metadata` 11.5 (13), `badge` 11 (12), `title` 14 (16),
-`tiny` 10 (9), `reply` 12 and `caption` 12.5 (no `st::` counterpart), `heading` 15 (no counterpart;
-message body is 13).
+is `0px`, so line height is the font's own metric. `Typography` defaults follow the source values:
+`dialog_date`, `metadata` 13, `badge` 12, `title` 16, `tiny` 9. `reply` 12 and `caption` 12.5 have no
+`st::` counterpart; `heading` 15 has none either (message body is 13).
 
 ## 4. Colors (default dark theme: `night.tdesktop-theme`)
 

@@ -5,7 +5,7 @@ use eframe::egui::{
 };
 
 use crate::appearance;
-use crate::dev_style::{self, Theme};
+use crate::theme::{self, Theme};
 use crate::icons::{self, Icon};
 
 /// A tdesktop popup menu: rows of icon + label, separators, hover, danger colour.
@@ -15,7 +15,7 @@ pub fn menu<F: FnOnce(&mut Menu)>(
     force_open: bool,
     add: F,
 ) {
-    let theme = dev_style::current(ui.ctx());
+    let theme = theme::current(ui.ctx());
     let style = theme.photo_menu;
     let frame = egui::Frame::popup(&ui.ctx().global_style())
         .fill(style.background)
@@ -87,9 +87,9 @@ impl Menu<'_> {
         let icon_color = if danger {
             style.danger
         } else if active {
-            colors.menu_icon_hover
+            colors.menu_icon_fg_over
         } else {
-            colors.menu_icon
+            colors.menu_icon_fg
         };
         icons::draw(
             painter,
@@ -103,7 +103,7 @@ impl Menu<'_> {
             Align2::LEFT_CENTER,
             label,
             appearance::themed_font(self.ui.ctx(), appearance::STYLE_MENU),
-            if danger { style.danger } else { colors.text },
+            if danger { style.danger } else { colors.window_fg },
         );
         if let Some(shortcut) = shortcut {
             painter.text(
@@ -149,9 +149,9 @@ pub fn badge(p: &egui::Painter, right: f32, center_y: f32, count: i32, muted: bo
         rect,
         9,
         if muted {
-            theme.colors.badge_muted
+            theme.colors.dialogs_unread_bg_muted
         } else {
-            theme.colors.badge
+            theme.colors.dialogs_unread_bg
         },
     );
     p.text(rect.center(), Align2::CENTER_CENTER, label, font, Color32::WHITE);
@@ -181,7 +181,7 @@ pub fn icon_button(
     size: f32,
     enabled: bool,
 ) -> egui::Response {
-    let theme = dev_style::current(ui.ctx());
+    let theme = theme::current(ui.ctx());
     let colors = theme.colors;
     let response = ui.interact(
         rect,
@@ -191,7 +191,7 @@ pub fn icon_button(
     let hovered = enabled && (response.hovered() || response.is_pointer_button_down_on());
     if hovered {
         ui.painter()
-            .circle_filled(rect.center(), 18.0, colors.hover_bg);
+            .circle_filled(rect.center(), 18.0, colors.dialogs_bg_over);
     }
     icons::draw(
         ui.painter(),
@@ -199,11 +199,11 @@ pub fn icon_button(
         icon,
         size,
         if !enabled {
-            colors.menu_icon.gamma_multiply(0.45)
+            colors.menu_icon_fg.gamma_multiply(0.45)
         } else if hovered {
-            colors.menu_icon_hover
+            colors.menu_icon_fg_over
         } else {
-            colors.menu_icon
+            colors.menu_icon_fg
         },
     );
     response
@@ -211,7 +211,7 @@ pub fn icon_button(
 
 /// The composer's rightmost button: blue send icon when there is something to send.
 pub fn send_button(ui: &mut Ui, rect: egui::Rect, icon: Icon, enabled: bool) -> bool {
-    let theme = dev_style::current(ui.ctx());
+    let theme = theme::current(ui.ctx());
     let response = ui.interact(
         rect,
         ui.scope_id().with("composer-send"),
@@ -220,7 +220,7 @@ pub fn send_button(ui: &mut Ui, rect: egui::Rect, icon: Icon, enabled: bool) -> 
     let hovered = enabled && (response.hovered() || response.is_pointer_button_down_on());
     if hovered {
         ui.painter()
-            .circle_filled(rect.center(), 18.0, theme.colors.hover_bg);
+            .circle_filled(rect.center(), 18.0, theme.colors.dialogs_bg_over);
     }
     icons::draw(
         ui.painter(),
@@ -228,9 +228,9 @@ pub fn send_button(ui: &mut Ui, rect: egui::Rect, icon: Icon, enabled: bool) -> 
         icon,
         22.0,
         if enabled {
-            theme.colors.window_active
+            theme.colors.window_bg_active
         } else {
-            theme.colors.menu_icon
+            theme.colors.menu_icon_fg
         },
     );
     response.clicked()
@@ -238,16 +238,16 @@ pub fn send_button(ui: &mut Ui, rect: egui::Rect, icon: Icon, enabled: bool) -> 
 
 /// A pill-shaped tdesktop `RoundButton` (blue when `active`).
 pub fn round_button(ui: &mut Ui, text: &str, active: bool) -> egui::Response {
-    let theme = dev_style::current(ui.ctx());
+    let theme = theme::current(ui.ctx());
     let fill = if active {
-        theme.colors.active_button
+        theme.colors.active_button_bg
     } else {
-        theme.colors.input_bg
+        theme.colors.filter_input_inactive_bg
     };
     let response = ui.add(
         egui::Button::new(
             egui::RichText::new(text)
-                .color(if active { Color32::WHITE } else { theme.colors.accent })
+                .color(if active { Color32::WHITE } else { theme.colors.window_active_text_fg })
                 .strong(),
         )
         .fill(fill)

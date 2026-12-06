@@ -800,6 +800,70 @@ fn viewable_media(row: &MessageRow) -> bool {
     image_message(row) || matches!(row.kind.as_str(), "gif" | "sticker")
 }
 
+/// Own single media whose caption the composer can edit through
+/// `Request::Edit`. Albums are left out: editing one caption would not
+/// represent the album.
+fn editable_caption(row: &MessageRow) -> bool {
+    matches!(
+        row.kind.as_str(),
+        "photo" | "video" | "gif" | "document"
+    ) && row.grouped_id.is_none()
+}
+
+/// Whether the entities carry a kind the composer's typing shortcuts
+/// (`markup::parse`) write back, so a formatting-aware copy can be rebuilt.
+fn round_trips_markdown(row: &MessageRow) -> bool {
+    row.entities.iter().any(|entity| {
+        matches!(
+            entity.kind.as_str(),
+            "bold" | "italic" | "strike" | "spoiler" | "code" | "pre"
+        )
+    })
+}
+
+/// Rebuilds the typing-shortcut markers from the entities that round-trip
+/// (`**bold**`, `__italic__`, `~~strike~~`, `||spoiler||`, `` `code` `` and
+/// ```` ```pre``` ````), mirroring how the composer stores formatting. Other
+/// entities (links, mentions) keep their visible text.
+fn message_with_formatting(row: &MessageRow) -> String {
+    const MARKERS: [(&str, &str); 6] = [
+        ("pre", "```"),
+        ("bold", "**"),
+        ("italic", "__"),
+        ("strike", "~~"),
+        ("spoiler", "||"),
+        ("code", "`"),
+    ];
+    let text = row.text.as_str();
+    // (byte offset, open?, marker); markers wrap spans like a stack, so at the
+    // same offset closings come first.
+    let mut events: Vec<(usize, bool, &'static str)> = Vec::new();
+    for entity in &row.entities {
+        let Some((_, marker)) = MARKERS.iter().find(|(kind, _)| *kind == entity.kind) else {
+            continue;
+        };
+        let Some((start, end)) = chats::entity_byte_range(text, entity.offset, entity.length)
+        else {
+            continue;
+        };
+        events.push((start, true, marker));
+        events.push((end, false, marker));
+    }
+    events.sort_by(|(start, open, _), (other_start, other_open, _)| {
+        start.cmp(other_start).then(open.cmp(other_open))
+    });
+    let mut out = String::with_capacity(text.len());
+    let mut at = 0;
+    for (offset, _, marker) in events {
+        let offset = offset.min(text.len());
+        out.push_str(&text[at..offset]);
+        out.push_str(marker);
+        at = offset;
+    }
+    out.push_str(&text[at..]);
+    out
+}
+
 fn album_end(rows: &[MessageRow], start: usize) -> usize {
     let Some(row) = rows.get(start) else {
         return start;
@@ -1078,6 +1142,12 @@ enum Request {
         compress_photos: bool,
     },
     Delete {
+        peer: i64,
+        ids: Vec<i32>,
+    },
+    /// The same deletion with `revoke`, so the message disappears for every
+    /// participant (own messages outside channels).
+    DeleteEveryone {
         peer: i64,
         ids: Vec<i32>,
     },
@@ -1570,6 +1640,15 @@ struct Pinned {
     /// Pinned rows in the shared-media API's newest-first order.
     rows: Vec<(i32, String)>,
     index: usize,
+}
+
+/// The messages awaiting the delete confirmation, and whether they are
+/// deleted for everyone or only for this account.
+#[derive(Clone)]
+struct ConfirmDelete {
+    peer: i64,
+    ids: Vec<i32>,
+    revoke: bool,
 }
 
 struct DialogTyping {
@@ -3192,6 +3271,7 @@ fn worker(
                 | Request::PickerThumbnail(_)
                 | Request::SendPickerMedia { .. }
                 | Request::Delete { .. }
+                | Request::DeleteEveryone { .. }
                 | Request::Forward { .. }
                 | Request::React { .. }
                 | Request::PinMessage { .. }
@@ -3976,6 +4056,17 @@ fn online_worker(
             Request::Delete { peer, ids } => {
                 let result =
                     runtime.block_on(actions::delete_messages(&telegram, peer, &ids, false));
+                match result {
+                    Ok(()) => sink.publish(Update::Event(vec![UiEvent::Deleted {
+                        peer_id: Some(peer),
+                        ids,
+                    }])),
+                    Err(error) => sink.publish(Update::Action(Err(live_error(error)))),
+                }
+            }
+            Request::DeleteEveryone { peer, ids } => {
+                let result =
+                    runtime.block_on(actions::delete_messages(&telegram, peer, &ids, true));
                 match result {
                     Ok(()) => sink.publish(Update::Event(vec![UiEvent::Deleted {
                         peer_id: Some(peer),
@@ -6276,7 +6367,7 @@ pub struct CacheChat {
     media_viewer: Option<MediaKey>,
     media_viewer_transform: MediaViewerTransform,
     profile_photo_viewer: Option<(String, TextureHandle)>,
-    confirm_delete: Option<(i64, Vec<i32>)>,
+    confirm_delete: Option<ConfirmDelete>,
     confirm_chat_action: Option<ChatActionConfirmation>,
     confirm_chat_action_pending: bool,
     forward: Option<(i64, Vec<i32>)>,
@@ -7228,7 +7319,25 @@ impl CacheChat {
                     message.image_w = 0;
                     message.image_h = 0;
                 }
+                // Message 12 previews the menu pinned, with formatted text so
+                // the copy submenu shows both copy variants.
+                if message.id == 12 {
+                    message.entities = vec![chats::Entity {
+                        kind: "bold".into(),
+                        offset: 0,
+                        length: "A apresentação".encode_utf16().count() as i32,
+                        target: None,
+                    }];
+                }
             }
+            app.pinned = Pinned {
+                rows: history
+                    .iter()
+                    .find(|message| message.id == 12)
+                    .map(|message| vec![(12, pinned_preview(message))])
+                    .unwrap_or_default(),
+                index: 0,
+            };
             let peer = dialog.id;
             app.peer = Some(peer);
             app.dialogs = vec![dialog];
@@ -10250,6 +10359,11 @@ impl CacheChat {
         }
     }
 
+    /// Whether this history row is the chat's pinned message.
+    fn message_pinned(&self, row: &MessageRow) -> bool {
+        self.pinned.rows.iter().any(|(id, _)| *id == row.id)
+    }
+
     fn photo_action(&mut self, index: usize, action: photo_menu::Action, ctx: &egui::Context) {
         use photo_menu::Action;
         let row = &self.history[index];
@@ -10265,10 +10379,12 @@ impl CacheChat {
                 };
             }
             Action::Pin => {
+                // The menu item reflected the pinned state; sending toggles it.
+                let pinned = self.message_pinned(row);
                 let _ = self.request.send(Request::PinMessage {
                     peer: key.0,
                     id: key.1,
-                    pinned: true,
+                    pinned: !pinned,
                 });
             }
             Action::OpenUrl => {
@@ -10316,7 +10432,21 @@ impl CacheChat {
             Action::CopyText => {
                 ctx.copy_text(chats::mask_spoilers(&row.text, &row.entities).into_owned())
             }
-            Action::Delete => self.confirm_delete = Some((key.0, vec![key.1])),
+            Action::CopyFormatted => ctx.copy_text(message_with_formatting(row)),
+            Action::Delete => {
+                self.confirm_delete = Some(ConfirmDelete {
+                    peer: key.0,
+                    ids: vec![key.1],
+                    revoke: false,
+                })
+            }
+            Action::DeleteEveryone => {
+                self.confirm_delete = Some(ConfirmDelete {
+                    peer: key.0,
+                    ids: vec![key.1],
+                    revoke: true,
+                })
+            }
             Action::React(emoji) => {
                 let _ = self.request.send(Request::React {
                     peer: key.0,
@@ -11867,7 +11997,8 @@ impl CacheChat {
                 self.navigate_to_message(peer, id, ctx);
             }
         }
-        if let Some((peer, ids)) = self.confirm_delete.clone() {
+        if let Some(confirm) = self.confirm_delete.clone() {
+            let ConfirmDelete { peer, ids, revoke } = &confirm;
             let prompt = if ids.len() == 1 {
                 "Excluir esta mensagem?".to_owned()
             } else {
@@ -11887,7 +12018,10 @@ impl CacheChat {
                     ui.heading("Excluir mensagem");
                     ui.add_space(6.0);
                     ui.label(prompt);
-                    if channel_peer(peer) {
+                    if *revoke {
+                        ui.add_space(6.0);
+                        ui.label("A mensagem será excluída para todos os participantes.");
+                    } else if channel_peer(*peer) {
                         ui.add_space(6.0);
                         ui.label("Em canais e supergrupos a exclusão vale para todos.");
                     }
@@ -11896,17 +12030,32 @@ impl CacheChat {
                         egui::Layout::right_to_left(egui::Align::Center),
                         |ui| {
                             let delete = egui::Button::new(
-                                egui::RichText::new("Excluir")
-                                    .font(appearance::themed_font(
-                                        ui.ctx(),
-                                        appearance::STYLE_BUTTON,
-                                    ))
-                                    .color(Color32::WHITE),
+                                egui::RichText::new(if *revoke {
+                                    "Excluir para todos"
+                                } else {
+                                    "Excluir"
+                                })
+                                .font(appearance::themed_font(
+                                    ui.ctx(),
+                                    appearance::STYLE_BUTTON,
+                                ))
+                                .color(Color32::WHITE),
                             )
                             .fill(theme.colors.attention_button_fg)
                             .corner_radius(16);
+                            let request = if *revoke {
+                                Request::DeleteEveryone {
+                                    peer: *peer,
+                                    ids: ids.clone(),
+                                }
+                            } else {
+                                Request::Delete {
+                                    peer: *peer,
+                                    ids: ids.clone(),
+                                }
+                            };
                             if ui.add(delete).clicked() {
-                                let _ = self.request.send(Request::Delete { peer, ids });
+                                let _ = self.request.send(request);
                                 self.confirm_delete = None;
                             }
                             if ui.button("Cancelar").clicked() {
@@ -12526,7 +12675,11 @@ impl CacheChat {
                 self.start_forward(peer, self.selection.iter().copied().collect());
             }
             if ui.button("Excluir…").clicked() {
-                self.confirm_delete = Some((peer, self.selection.iter().copied().collect()));
+                self.confirm_delete = Some(ConfirmDelete {
+                    peer,
+                    ids: self.selection.iter().copied().collect(),
+                    revoke: false,
+                });
             }
             if ui.button("Cancelar seleção").clicked() {
                 self.selection.clear();
@@ -17657,13 +17810,21 @@ impl CacheChat {
                 }
                 if self.connected || self.message_context_menu_fixture {
                     let preview_context_menu = self.message_context_menu_fixture && row.id == 12;
+                    // Channels and supergroups only ever delete for everyone.
+                    let channel = channel_peer(row.peer_id);
                     let options = photo_menu::Options {
                         reply: can_post,
-                        edit: row.outgoing && row.kind == "text" && row.entities.is_empty(),
+                        // Plain text messages and captions of own media; the
+                        // edit path re-parses markup, so formatted text is
+                        // left out for now.
+                        edit: row.outgoing
+                            && row.entities.is_empty()
+                            && (row.kind == "text" || editable_caption(row)),
                         pin: true,
+                        pinned: self.message_pinned(row),
                         export: image_message(row) && row.playable && !self.exporting_photo,
                         copy_image: image_message(row) && row.playable,
-                        link: channel_peer(row.peer_id),
+                        link: channel,
                         open_url: row.web.as_ref().is_some_and(|web| {
                             web.url.starts_with("https://") || web.url.starts_with("http://")
                         }),
@@ -17672,7 +17833,13 @@ impl CacheChat {
                         select: true,
                         copy_text: !row.text.is_empty(),
                         copy_label: "Copiar texto",
-                        delete: row.outgoing || can_post || !channel_peer(row.peer_id),
+                        copy_formatted: !row.text.is_empty() && round_trips_markdown(row),
+                        delete: !channel,
+                        delete_everyone: if channel {
+                            row.outgoing || can_post
+                        } else {
+                            row.outgoing
+                        },
                         reactions: self
                             .photo_reactions
                             .get(&row.peer_id)

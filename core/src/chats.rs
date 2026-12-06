@@ -206,6 +206,146 @@ pub async fn shared_media(
     Ok(rows)
 }
 
+/// A chat's pending scheduled messages, soonest first. Not cached: they leave
+/// this list as soon as Telegram sends them.
+pub async fn scheduled_messages(tg: &Telegram, peer_id: i64) -> Result<Vec<MessageRow>, UiError> {
+    let handles = tg.handles().await?;
+    let peer = resolve_peer(&handles, peer_id).await?;
+    let result = handles
+        .client
+        .invoke(&tl::functions::messages::GetScheduledHistory {
+            peer: (&peer).into(),
+            hash: 0,
+        })
+        .await?;
+    let messages = match result {
+        tl::enums::messages::Messages::Messages(page) => page.messages,
+        tl::enums::messages::Messages::Slice(page) => page.messages,
+        tl::enums::messages::Messages::ChannelMessages(page) => page.messages,
+        tl::enums::messages::Messages::NotModified(_) => Vec::new(),
+    };
+    let mut rows = Vec::with_capacity(messages.len());
+    for message in messages {
+        if let tl::enums::Message::Message(raw) = message {
+            rows.push(scheduled_row(&raw, peer_id));
+        }
+    }
+    rows.sort_by_key(|row| row.date);
+    Ok(rows)
+}
+
+/// Cancels scheduled messages by deleting them, as official clients do.
+pub async fn delete_scheduled_messages(
+    tg: &Telegram,
+    peer_id: i64,
+    ids: &[i32],
+) -> Result<(), UiError> {
+    let handles = tg.handles().await?;
+    let peer = resolve_peer(&handles, peer_id).await?;
+    handles
+        .client
+        .invoke(&tl::functions::messages::DeleteScheduledMessages {
+            peer: (&peer).into(),
+            id: ids.to_vec(),
+        })
+        .await?;
+    Ok(())
+}
+
+/// A scheduled message as a history row, from the raw response of
+/// `messages.getScheduledHistory`: regular history APIs never see these, so
+/// the shared `message_row` (which needs a client-backed message) does not
+/// apply. Only what the scheduled list shows is mapped.
+fn scheduled_row(raw: &tl::types::Message, peer_id: i64) -> MessageRow {
+    let text = match &raw.media {
+        Some(tl::enums::MessageMedia::WebPage(_)) | None => raw.message.clone(),
+        Some(_) => String::new(),
+    };
+    let (kind, file_name) = match &raw.media {
+        Some(media) => scheduled_media_details(media),
+        None => ("text", String::new()),
+    };
+    MessageRow {
+        id: raw.id,
+        peer_id,
+        sender_id: raw
+            .from_id
+            .as_ref()
+            .map(|from| dialog_id(PeerId::from(from.clone()))),
+        sender_name: String::new(),
+        sender_photo: None,
+        unread_mention: false,
+        sender_rank: String::new(),
+        date: i64::from(raw.date),
+        text,
+        kind: kind.to_owned(),
+        special_media: None,
+        outgoing: raw.out,
+        edited: false,
+        image_w: 0,
+        image_h: 0,
+        file_name,
+        file_size: 0,
+        playable: false,
+        duration: 0,
+        waveform: Vec::new(),
+        track: String::new(),
+        grouped_id: raw.grouped_id.map(|id| id.to_string()),
+        reactions: Vec::new(),
+        reply_to_id: raw
+            .reply_to
+            .as_ref()
+            .and_then(|reply| match reply {
+                tl::enums::MessageReplyHeader::Header(header) => header.reply_to_msg_id,
+                _ => None,
+            }),
+        comments: 0,
+        entities: entities(raw.entities.as_deref().unwrap_or_default()),
+        web: None,
+        buttons: Vec::new(),
+        poll: None,
+    }
+}
+
+/// The row kind and file name of a scheduled message's media, enough for the
+/// preview label of the scheduled list.
+fn scheduled_media_details(media: &tl::enums::MessageMedia) -> (&'static str, String) {
+    use tl::enums::{DocumentAttribute as A, MessageMedia as M};
+    match media {
+        M::Photo(_) => ("photo", String::new()),
+        M::Document(document) => {
+            let Some(tl::enums::Document::Document(document)) = document.document.as_ref() else {
+                return ("document", String::new());
+            };
+            let file_name = document
+                .attributes
+                .iter()
+                .find_map(|attribute| match attribute {
+                    A::Filename(attribute) => Some(attribute.file_name.clone()),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            let kind = document
+                .attributes
+                .iter()
+                .find_map(|attribute| match attribute {
+                    A::Animated => Some("gif"),
+                    A::Sticker(_) => Some("sticker"),
+                    A::Video(_) => Some("video"),
+                    A::Audio(audio) => Some(if audio.voice { "voice" } else { "audio" }),
+                    _ => None,
+                })
+                .unwrap_or("document");
+            (kind, file_name)
+        }
+        M::Geo(_) | M::GeoLive(_) | M::Venue(_) => ("location", String::new()),
+        M::Contact(_) => ("contact", String::new()),
+        M::Poll(_) => ("poll", String::new()),
+        M::Dice(_) => ("dice", String::new()),
+        _ => ("text", String::new()),
+    }
+}
+
 /// A visible member of a group and their title, when they have one.
 pub struct GroupMember {
     pub id: i64,

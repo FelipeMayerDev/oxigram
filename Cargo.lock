@@ -4788,6 +4788,7 @@ dependencies = [
  "grammers-crypto",
  "grammers-mtproto",
  "grammers-session",
+ "mime_guess",
  "qrcode",
  "ring",
  "rusqlite",

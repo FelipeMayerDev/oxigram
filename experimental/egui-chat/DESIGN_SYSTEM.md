@@ -62,3 +62,4 @@ The full working palette is editable in `theme.json`; fields can be added as new
 - [Telegram Desktop `window.style`](https://github.com/telegramdesktop/tdesktop/blob/dev/Telegram/SourceFiles/window/window.style): window and column width bounds.
 - [Desktop App Toolkit `basic.style`](https://github.com/desktop-app/lib_ui/blob/master/ui/basic.style): shared font sizes and common text style.
 - [Desktop App Toolkit font setup](https://github.com/desktop-app/lib_ui/blob/master/ui/style/style_core_font.cpp): bundled font registration and fallback behavior.
+- [Telegram Desktop style metrics](TELEGRAM_STYLE_METRICS.md): every `st::` constant behind the tokens above, with source file and value.

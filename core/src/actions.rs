@@ -870,6 +870,74 @@ pub async fn composer_media(tg: &Telegram, stickers: bool) -> Result<Vec<Compose
     }).take(72).collect())
 }
 
+/// Documents as `ComposerMedia`, skipping duplicates already listed.
+fn composer_media_documents(
+    documents: Vec<tl::enums::Document>,
+    seen: &mut std::collections::HashSet<i64>,
+) -> Vec<ComposerMedia> {
+    documents
+        .into_iter()
+        .filter_map(|document| {
+            let tl::enums::Document::Document(raw) = document else { return None };
+            if !seen.insert(raw.id) { return None; }
+            let label = raw.attributes.iter().find_map(|attribute| match attribute {
+                tl::enums::DocumentAttribute::Sticker(sticker) => Some(sticker.alt.clone()),
+                tl::enums::DocumentAttribute::Filename(file) => Some(file.file_name.clone()),
+                _ => None,
+            }).filter(|label| !label.trim().is_empty()).unwrap_or_default();
+            Some(ComposerMedia { id: raw.id, label, raw })
+        })
+        .collect()
+}
+
+/// An installed sticker set available to the composer panel. `title` is `None`
+/// for the server-side recent stickers, which the UI localizes.
+pub struct ComposerStickerSet {
+    pub title: Option<String>,
+    pub items: Vec<ComposerMedia>,
+}
+
+/// Installed sticker sets for the composer panel, recent stickers first,
+/// capped like `composer_media` at 72 documents.
+pub async fn composer_sticker_sets(tg: &Telegram) -> Result<Vec<ComposerStickerSet>, UiError> {
+    let handles = tg.handles().await?;
+    let client = &handles.client;
+    let mut sets = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut total = 0;
+    if let tl::enums::messages::RecentStickers::Stickers(recent) =
+        client.invoke(&tl::functions::messages::GetRecentStickers {
+            attached: false,
+            hash: 0,
+        }).await?
+    {
+        let items = composer_media_documents(recent.stickers, &mut seen);
+        if !items.is_empty() {
+            total += items.len();
+            sets.push(ComposerStickerSet { title: None, items });
+        }
+    }
+    let installed = match client.invoke(&tl::functions::messages::GetAllStickers { hash: 0 }).await? {
+        tl::enums::messages::AllStickers::Stickers(installed) => installed,
+        _ => return Ok(sets),
+    };
+    for tl::enums::StickerSet::Set(pack) in installed.sets {
+        if total >= 72 { break; }
+        let request = tl::functions::messages::GetStickerSet {
+            stickerset: tl::types::InputStickerSetId { id: pack.id, access_hash: pack.access_hash }.into(),
+            hash: 0,
+        };
+        if let Ok(tl::enums::messages::StickerSet::Set(result)) = client.invoke(&request).await {
+            let items = composer_media_documents(result.documents, &mut seen);
+            if !items.is_empty() {
+                total += items.len();
+                sets.push(ComposerStickerSet { title: Some(pack.title), items });
+            }
+        }
+    }
+    Ok(sets)
+}
+
 pub async fn composer_thumbnail(tg: &Telegram, media: &ComposerMedia) -> Result<String, UiError> {
     let handles = tg.handles().await?;
     let source = crate::media::custom_emoji(&media.raw)

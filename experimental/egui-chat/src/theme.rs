@@ -370,6 +370,13 @@ pub struct Palette {
     pub peer_userpic_bg: [Color32; 7],
     #[serde(deserialize_with = "color_array")]
     pub peer_userpic_bg2: [Color32; 7],
+    /// Unicode skin-tone swatches for the emoji picker tone row, levels 1-5
+    /// (#FADCBC, #EAC285, #D2A26E, #BB9167, #96674A); egui-only, no palette role.
+    #[serde(deserialize_with = "color_array")]
+    pub emoji_skin_tones: [Color32; 5],
+    /// #FFCC4D — emoji picker default (tone-free) swatch; egui-only.
+    #[serde(deserialize_with = "color")]
+    pub emoji_tone_default: Color32,
 }
 
 impl Default for Palette {
@@ -739,6 +746,14 @@ pub const DEFAULT_THEME: Theme = Theme {
             Color32::from_rgb(0x40, 0x8A, 0xCF),
             Color32::from_rgb(0xD9, 0x55, 0x74),
         ],
+        emoji_skin_tones: [
+            Color32::from_rgb(0xFA, 0xDC, 0xBC),
+            Color32::from_rgb(0xEA, 0xC2, 0x85),
+            Color32::from_rgb(0xD2, 0xA2, 0x6E),
+            Color32::from_rgb(0xBB, 0x91, 0x67),
+            Color32::from_rgb(0x96, 0x67, 0x4A),
+        ],
+        emoji_tone_default: Color32::from_rgb(0xFF, 0xCC, 0x4D),
     },
     metrics: Metrics {
         top_bar_height: 54.0,
@@ -830,9 +845,17 @@ fn color<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Color32, D::Error
         .map_err(|_| de::Error::custom(format!("cor hexadecimal inválida: {value}")))
 }
 
-fn color_array<'de, D: Deserializer<'de>>(deserializer: D) -> Result<[Color32; 7], D::Error> {
-    let values = <[String; 7]>::deserialize(deserializer)?;
-    let mut out = [Color32::TRANSPARENT; 7];
+fn color_array<'de, D: Deserializer<'de>, const N: usize>(
+    deserializer: D,
+) -> Result<[Color32; N], D::Error> {
+    let values = <Vec<String>>::deserialize(deserializer)?;
+    if values.len() != N {
+        return Err(de::Error::invalid_length(
+            values.len(),
+            &format!("um array de {N} cores").as_str(),
+        ));
+    }
+    let mut out = [Color32::TRANSPARENT; N];
     for (slot, value) in out.iter_mut().zip(values) {
         *slot = Color32::from_hex(&value)
             .map_err(|_| de::Error::custom(format!("cor hexadecimal inválida: {value}")))?;

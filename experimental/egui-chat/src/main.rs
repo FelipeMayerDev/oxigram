@@ -117,6 +117,8 @@ fn main() -> eframe::Result {
     let tray_menu_fixture = std::env::args().any(|arg| arg == "--fixture-tray-menu");
     let send_as_media_fixture = std::env::args()
         .any(|arg| arg == "--fixture-send-as-media");
+    let emoji_picker_fixture = std::env::args().any(|arg| arg == "--fixture-emoji-picker");
+    let sticker_picker_fixture = std::env::args().any(|arg| arg == "--fixture-sticker-picker");
     let send_as_fixture = send_as_media_fixture
         || std::env::args().any(|arg| arg == "--fixture-send-as");
     let about_fixture = std::env::args().any(|arg| arg == "--fixture-about");
@@ -197,6 +199,8 @@ fn main() -> eframe::Result {
         || send_as_fixture
         || about_fixture
         || scheduled_message_fixture
+        || emoji_picker_fixture
+        || sticker_picker_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
     let title = if poll_composer_fixture {
@@ -231,6 +235,10 @@ fn main() -> eframe::Result {
         "Oxigram · egui · status de conexão de demonstração"
     } else if chat_header_fixture {
         "Oxigram · egui · cabeçalho de demonstração"
+    } else if emoji_picker_fixture {
+        "Oxigram · egui · seletor de emoji de demonstração"
+    } else if sticker_picker_fixture {
+        "Oxigram · egui · seletor de stickers de demonstração"
     } else if login_qr_fixture {
         "Oxigram · egui · QR sign-in preview"
     } else if login_password_fixture {
@@ -512,6 +520,8 @@ fn main() -> eframe::Result {
                     passcode_settings_fixture,
                     scheduled_message_fixture,
                     chat_header_fixture,
+                    emoji_picker_fixture,
+                    sticker_picker_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

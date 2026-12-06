@@ -275,7 +275,9 @@ fn send_text(text: SharedString) {
                 _ => None,
             };
             run(
-                async move { chats::send_message(tg(), peer, &text, reply_to).await },
+                async move {
+                    chats::send_message(tg(), peer, &text, reply_to, None, None).await
+                },
                 move |sent| {
                     with_app(|app| match sent {
                         Ok(row) => app.add_message(row),

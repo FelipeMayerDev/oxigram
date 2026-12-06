@@ -7,6 +7,12 @@ use serde::{Deserialize, Deserializer, de};
 
 pub const INTERFACE_SCALES: [u32; 12] = [75, 85, 93, 100, 112, 125, 150, 175, 200, 225, 250, 300];
 
+/// Chat background tile size in points (360 px asset @2x).
+pub const WALLPAPER_TILE: f32 = 180.0;
+/// Scrim over pattern wallpapers (gamma factor on `history_bg`), keeping bubbles
+/// readable over the tiled shapes.
+pub const WALLPAPER_SCRIM: f32 = 0.30;
+
 fn user_interface_scale_id() -> Id {
     Id::unique("oxigram-user-interface-scale")
 }

@@ -185,6 +185,8 @@ pub struct Preferences {
     pub message_text_size: MessageTextSize,
     pub large_emoji: bool,
     pub wallpaper_pattern: bool,
+    /// Index into `appearance`'s built-in background list; 0 is the Telegram pattern.
+    pub wallpaper_index: u8,
     pub interface_scale: Option<u32>,
     pub proxies: Vec<oxigram_core::proxy::ProxyConfig>,
     pub desktop_notifications: bool,
@@ -207,6 +209,7 @@ impl Default for Preferences {
             message_text_size: MessageTextSize::Normal,
             large_emoji: false,
             wallpaper_pattern: false,
+            wallpaper_index: 0,
             interface_scale: None,
             proxies: Vec::new(),
             desktop_notifications: true,

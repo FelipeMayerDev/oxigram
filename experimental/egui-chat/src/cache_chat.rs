@@ -2987,6 +2987,22 @@ fn fixture_message(peer: i64, id: i32, text: &str, date: i64) -> MessageRow {
     }
 }
 
+/// Shift-click range select: extends `selection` with every loaded message
+/// between `anchor` and `target`, like tdesktop extending from the last
+/// selected message.
+fn extend_selection_range(
+    selection: &mut BTreeSet<i32>,
+    history: &[MessageRow],
+    anchor: i32,
+    target: i32,
+) {
+    let (low, high) = (anchor.min(target), anchor.max(target));
+    for row in history.iter().filter(|row| row.id >= low && row.id <= high) {
+        selection.insert(row.id);
+    }
+    selection.insert(target);
+}
+
 fn service_messages_fixture_data(channel: bool) -> (DialogRow, Vec<MessageRow>) {
     const FIXTURE_NOW: i64 = 1_796_400_000;
     let peer = if channel { -73 } else { -72 };
@@ -6474,6 +6490,8 @@ pub struct CacheChat {
     forward_target: Option<i64>,
     forward_hide_sender: bool,
     selection: BTreeSet<i32>,
+    /// Last plainly selected message; shift-click extends its range.
+    selection_anchor: Option<i32>,
     photo_reactions: HashMap<i64, Vec<String>>,
     pending_photo_reactions: HashSet<i64>,
     exporting_photo: bool,
@@ -6767,6 +6785,7 @@ impl CacheChat {
         sticker_picker_fixture: bool,
         settings_sections_fixture: bool,
         settings_language_fixture: bool,
+        selection_mode_fixture: bool,
     ) -> Self {
         let mut shortcut_bindings = if shortcut_editor_fixture {
             BTreeMap::new()
@@ -6867,7 +6886,8 @@ impl CacheChat {
             || sticker_picker_fixture
             || folder_editor_fixture
             || settings_sections_fixture
-            || settings_language_fixture;
+            || settings_language_fixture
+            || selection_mode_fixture;
         let sticker_fixture_without_isolated_home = sticker_history_fixture
             && std::env::var_os("OXIGRAM_HOME").is_none();
         let local_cache_root = if viewer_filmstrip_fixture {
@@ -6875,6 +6895,7 @@ impl CacheChat {
         } else if read_state_menu_fixture
             || chat_context_actions_fixture
             || message_context_menu_fixture
+            || selection_mode_fixture
             || chat_confirmation_fixture
             || passcode_lock_fixture
             || composer_counter_fixture
@@ -7225,6 +7246,7 @@ impl CacheChat {
             forward_target: None,
             forward_hide_sender: false,
             selection: BTreeSet::new(),
+            selection_anchor: None,
             photo_reactions: HashMap::new(),
             pending_photo_reactions: HashSet::new(),
             exporting_photo: false,
@@ -7472,6 +7494,35 @@ impl CacheChat {
             app.history = history;
             app.history_established = true;
             app.history_latest_id = app.history.last().map(|row| row.id);
+            app.filter();
+            app.more = false;
+        } else if selection_mode_fixture {
+            // Selection mode preview: the reply-preview group with a photo and
+            // the two latest messages already selected (range-select look).
+            let (dialog, mut history) = reply_preview_fixture_data();
+            for message in &mut history {
+                if message.id == 12 {
+                    message.text = "A apresentação começa às 15h — confirme se pode participar."
+                        .into();
+                }
+            }
+            let peer = dialog.id;
+            app.peer = Some(peer);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            // Select the incoming photo and the latest message so the preview
+            // shows both checkbox states and the top-bar count.
+            app.selection.extend([11, 13]);
+            app.selection_anchor = Some(13);
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            if let Ok(image) = image::load_from_memory(include_bytes!("../fixtures/preview.jpg")) {
+                app.pictures.finish(
+                    ctx,
+                    (peer, 11),
+                    Some(color_image(image.to_rgba8())),
+                );
+            }
             app.filter();
             app.more = false;
         } else if reply_preview_fixture {
@@ -8400,6 +8451,7 @@ impl CacheChat {
         self.composing = None;
         self.member_search.clear();
         self.selection.clear();
+        self.selection_anchor = None;
         self.search_open = false;
         self.search_sequence += 1;
         self.search_pending = false;
@@ -9109,6 +9161,7 @@ impl CacheChat {
         self.forward_query.clear();
         self.forward_target = None;
         self.selection.clear();
+        self.selection_anchor = None;
         self.photo_reactions.clear();
         self.pending_photo_reactions.clear();
         self.exporting_photo = false;
@@ -10216,6 +10269,9 @@ impl CacheChat {
             UiEvent::Deleted { peer_id, ids } if peer_id.is_none() || peer_id == self.peer => {
                 if peer_id.is_some() || self.peer.is_some_and(|peer| !channel_peer(peer)) {
                     self.selection.retain(|id| !ids.contains(id));
+                    if self.selection.is_empty() {
+                        self.selection_anchor = None;
+                    }
                 }
                 self.history.retain(|row| {
                     !ids.contains(&row.id)
@@ -10571,6 +10627,7 @@ impl CacheChat {
             }
             Action::Select => {
                 self.selection.insert(row.id);
+                self.selection_anchor = Some(row.id);
             }
             Action::CopyText => {
                 ctx.copy_text(chats::mask_spoilers(&row.text, &row.entities).into_owned())
@@ -12463,6 +12520,7 @@ impl CacheChat {
                         self.forward = None;
                         self.forward_hide_sender = false;
                         self.selection.clear();
+                        self.selection_anchor = None;
                     }
                 });
             if !open {
@@ -13598,37 +13656,97 @@ impl CacheChat {
         }
     }
 
+    /// Top-bar-styled selection strip that replaces the composer while
+    /// selecting: "N de M selecionadas", a peer-colored accent and the
+    /// tdesktop copy/forward/delete/close icon actions.
     fn selection_bar(&mut self, ui: &mut Ui) {
         let Some(peer) = self.peer.filter(|_| !self.selection.is_empty()) else {
             return;
         };
-        ui.horizontal_wrapped(|ui| {
-            let count = self.selection.len();
-            ui.label(if count == 1 {
-                "Selecionada: 1".to_owned()
+        let theme = crate::theme::current(ui.ctx());
+        let colors = theme.colors;
+        let height = theme.metrics.top_bar_height;
+        let (rect, _) =
+            ui.allocate_exact_size(vec2(ui.available_width(), height), egui::Sense::hover());
+        ui.painter().rect_filled(rect, 0, colors.selection_bar_bg);
+        // Accent line in the peer's name color, like the tdesktop top bar.
+        ui.painter().rect_filled(
+            Rect::from_min_max(
+                pos2(rect.left(), rect.top()),
+                pos2(rect.right(), rect.top() + 3.0),
+            ),
+            0,
+            appearance::peer_name_color(&colors, peer),
+        );
+
+        let total = self
+            .history
+            .iter()
+            .filter(|row| row.kind != "service")
+            .count();
+        let selected = self.selection.len();
+        let label = ui.painter().layout_no_wrap(
+            if selected == 1 {
+                format!("1 de {total} selecionada")
             } else {
-                format!("Selecionadas: {count}")
+                format!("{selected} de {total} selecionadas")
+            },
+            appearance::themed_font(ui.ctx(), appearance::STYLE_BODY_STRONG),
+            colors.selection_bar_fg,
+        );
+        ui.painter().galley(
+            pos2(rect.left() + 14.0, rect.center().y - label.size().y * 0.5),
+            label,
+            colors.selection_bar_fg,
+        );
+
+        let button_size = (height - 12.0).min(34.0);
+        let button = |ui: &mut Ui, right: f32, id: &'static str, icon: Icon| {
+            let rect = Rect::from_min_size(
+                pos2(right - button_size, rect.center().y - button_size * 0.5),
+                vec2(button_size, button_size),
+            );
+            icon_button(ui, rect, id, icon, colors.selection_bar_fg, true)
+        };
+        let mut right = rect.right() - 8.0;
+        if appearance::on_hover_text(
+            button(ui, right, "sel-close", Icon::Close),
+            "Cancelar seleção",
+        )
+        .clicked()
+        {
+            self.selection.clear();
+            self.selection_anchor = None;
+            return;
+        }
+        right -= button_size + 4.0;
+        if appearance::on_hover_text(button(ui, right, "sel-delete", Icon::Delete), "Excluir…")
+            .clicked()
+        {
+            self.confirm_delete = Some(ConfirmDelete {
+                peer,
+                ids: self.selection.iter().copied().collect(),
+                revoke: false,
             });
-            if ui.button("Copiar").clicked() {
-                let text = self.selected_message_text();
-                if !text.is_empty() {
-                    ui.ctx().copy_text(text);
-                }
+        }
+        right -= button_size + 4.0;
+        if appearance::on_hover_text(
+            button(ui, right, "sel-forward", Icon::Forward),
+            "Encaminhar…",
+        )
+        .clicked()
+        {
+            self.start_forward(peer, self.selection.iter().copied().collect());
+        }
+        right -= button_size + 4.0;
+        if appearance::on_hover_text(button(ui, right, "sel-copy", Icon::Copy), "Copiar selecionadas")
+            .clicked()
+        {
+            let text = self.selected_message_text();
+            if !text.is_empty() {
+                ui.ctx().copy_text(text);
             }
-            if ui.button("Encaminhar…").clicked() {
-                self.start_forward(peer, self.selection.iter().copied().collect());
-            }
-            if ui.button("Excluir…").clicked() {
-                self.confirm_delete = Some(ConfirmDelete {
-                    peer,
-                    ids: self.selection.iter().copied().collect(),
-                    revoke: false,
-                });
-            }
-            if ui.button("Cancelar seleção").clicked() {
-                self.selection.clear();
-            }
-        });
+        }
     }
 
     fn shortcut_settings_panel(&mut self, ui: &mut Ui) {
@@ -15528,6 +15646,12 @@ impl CacheChat {
             .filter(|text| !text.trim().is_empty())
             .collect::<Vec<_>>()
             .join("\n\n")
+    }
+
+    /// Shift-click range select: adds every loaded message between `anchor`
+    /// and `target`, like tdesktop extending from the last selected message.
+    fn select_range(&mut self, anchor: i32, target: i32) {
+        extend_selection_range(&mut self.selection, &self.history, anchor, target);
     }
 
     fn contacts_page(&mut self, ui: &mut Ui) {
@@ -18104,20 +18228,31 @@ impl CacheChat {
             } else {
                 0.0
             };
-            let panel_height = composer_height.max(line_height * draft_rows as f32 + 12.0)
-                + 40.0
-                + attachment_height
-                + voice_height
-                + preview_height
-                + if link_open { 32.0 } else { 0.0 };
+            let selecting = !self.selection.is_empty();
+            let panel_height = if selecting {
+                // The selection strip replaces the whole composer block at
+                // top-bar height.
+                crate::theme::current(ui.ctx()).metrics.top_bar_height
+            } else {
+                composer_height.max(line_height * draft_rows as f32 + 12.0)
+                    + 40.0
+                    + attachment_height
+                    + voice_height
+                    + preview_height
+                    + if link_open { 32.0 } else { 0.0 }
+            };
             egui::Panel::bottom("composer")
                 .exact_size(panel_height)
-                .frame(egui::Frame::new().fill(colors.window_bg).inner_margin(6))
+                .frame(egui::Frame::new().fill(colors.window_bg).inner_margin(if selecting {
+                    0
+                } else {
+                    6
+                }))
                 .show(ui, |ui| {
-                    if self.selection.is_empty() {
-                        self.composer(ui);
-                    } else {
+                    if selecting {
                         self.selection_bar(ui);
+                    } else {
+                        self.composer(ui);
                     }
                 });
         }
@@ -18439,6 +18574,8 @@ impl CacheChat {
                     reply_image.as_ref(),
                     (grouped_end > layout_index + 1)
                         .then_some((&self.history[layout_index..grouped_end], &album_images)),
+                    !self.selection.is_empty(),
+                    self.selection.contains(&row.id),
                 );
                 let mut targets = if grouped_end > layout_index + 1 {
                     let caption_index = bubble
@@ -18458,6 +18595,8 @@ impl CacheChat {
                                 target.reply_rect = None;
                                 target.reactions.clear();
                                 target.buttons.clear();
+                                // The checkbox marks the album's lead message.
+                                target.selection_checkbox = None;
                             }
                             if target_index != caption_index {
                                 target.body_rect = None;
@@ -18757,19 +18896,39 @@ impl CacheChat {
                         audio_actions.push((key, toggle, seek));
                     }
                 }
+                let checkbox_click = output
+                    .selection_checkbox
+                    .is_some_and(|checkbox| {
+                        ui.interact(
+                            checkbox,
+                            ui.scope_id().with((key, "select-box")),
+                            egui::Sense::click(),
+                        )
+                        .clicked()
+                    });
                 if !self.selection.is_empty() {
                     if self.selection.contains(&row.id) {
-                        ui.painter()
-                            .rect_filled(bounds, 10, colors.window_active_text_fg.gamma_multiply(0.2));
-                        ui.painter().rect_stroke(
-                            bounds,
-                            10,
-                            egui::Stroke::new(2.0, colors.window_active_text_fg),
-                            egui::StrokeKind::Inside,
-                        );
+                        ui.painter().rect_filled(bounds, 10, colors.msg_select_overlay);
                     }
-                    if response.clicked() && !self.selection.remove(&row.id) {
-                        self.selection.insert(row.id);
+                    if checkbox_click {
+                        // Checkbox clicks always toggle; they set the range
+                        // anchor like a plain click on the bubble.
+                        if !self.selection.remove(&row.id) {
+                            self.selection.insert(row.id);
+                        }
+                        self.selection_anchor = Some(row.id);
+                        continue;
+                    }
+                    if response.clicked() {
+                        let shift = ui.input(|input| input.modifiers.shift);
+                        if shift && let Some(anchor) = self.selection_anchor {
+                            self.select_range(anchor, row.id);
+                        } else {
+                            if !self.selection.remove(&row.id) {
+                                self.selection.insert(row.id);
+                            }
+                            self.selection_anchor = Some(row.id);
+                        }
                     }
                     continue;
                 }
@@ -18878,6 +19037,7 @@ impl CacheChat {
                 response.context_menu(|ui| {
                     if ui.button("Selecionar").clicked() {
                         self.selection.insert(row.id);
+                        self.selection_anchor = Some(row.id);
                         ui.close();
                     }
                     if !row.text.is_empty() && ui.button("Copiar texto").clicked() {
@@ -20548,5 +20708,22 @@ mod tests {
         assert_eq!(visible(&offsets, 36.0, 121.0), 1..2);
         assert_eq!(visible(&offsets, 20.0, 130.0), 0..3);
         assert!(visible(&offsets, 190.0, 200.0).is_empty());
+    }
+
+    #[test]
+    fn shift_click_extends_over_the_contiguous_loaded_span() {
+        let history: Vec<MessageRow> = [3, 7, 8, 9, 15]
+            .into_iter()
+            .map(|id| fixture_message(-86, id, "", 0))
+            .collect();
+        let mut selection = BTreeSet::from([7]);
+        extend_selection_range(&mut selection, &history, 7, 15);
+        assert_eq!(selection, BTreeSet::from([7, 8, 9, 15]));
+        // Extending upwards from the same anchor keeps the union.
+        extend_selection_range(&mut selection, &history, 7, 3);
+        assert_eq!(selection, BTreeSet::from([3, 7, 8, 9, 15]));
+        // The clicked message is selected even when it is not loaded.
+        extend_selection_range(&mut selection, &history, 15, 40);
+        assert!(selection.contains(&40));
     }
 }

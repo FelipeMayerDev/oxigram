@@ -383,6 +383,12 @@ pub struct Palette {
     /// #00000066 — translucent band behind the lightbox top/bottom controls; egui-only.
     #[serde(deserialize_with = "color")]
     pub media_viewer_bar_bg: Color32,
+    /// #17212B — `topBarBg`; the message-selection bar background.
+    #[serde(deserialize_with = "color")]
+    pub selection_bar_bg: Color32,
+    /// #F5F5F5 — `topBarFg`; the "N of M selected" count label.
+    #[serde(deserialize_with = "color")]
+    pub selection_bar_fg: Color32,
 }
 
 impl Default for Palette {
@@ -762,6 +768,8 @@ pub const DEFAULT_THEME: Theme = Theme {
         emoji_tone_default: Color32::from_rgb(0xFF, 0xCC, 0x4D),
         media_viewer_scrim: Color32::from_rgba_unmultiplied_const(0x00, 0x00, 0x00, 0xF0),
         media_viewer_bar_bg: Color32::from_rgba_unmultiplied_const(0x00, 0x00, 0x00, 0x66),
+        selection_bar_bg: Color32::from_rgb(0x17, 0x21, 0x2B),
+        selection_bar_fg: Color32::from_rgb(0xF5, 0xF5, 0xF5),
     },
     metrics: Metrics {
         top_bar_height: 54.0,

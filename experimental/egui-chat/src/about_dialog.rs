@@ -1,0 +1,132 @@
+use eframe::egui::{self, Align2, Color32, Context, FontId, Pos2, Stroke, StrokeKind, vec2};
+
+const LINKS: [(&str, &str, &str); 3] = [
+    (
+        "Oxigram on GitHub",
+        "Source code and project updates",
+        "https://github.com/Timon2306/oxigram",
+    ),
+    (
+        "Telegram FAQ",
+        "Answers about Telegram features and accounts",
+        "https://telegram.org/faq",
+    ),
+    (
+        "Report a problem",
+        "Send feedback to the Oxigram project",
+        "https://github.com/Timon2306/oxigram/issues",
+    ),
+];
+
+pub fn show(ctx: &Context, fixture: bool) -> bool {
+    let theme = crate::dev_style::current(ctx);
+    let frame = egui::Frame::popup(&ctx.global_style())
+        .fill(theme.colors.window_bg)
+        .inner_margin(egui::Margin::same(22))
+        .corner_radius(10)
+        .stroke(Stroke::new(1.0, theme.colors.border));
+    let mut close = false;
+    let modal = egui::Modal::new(egui::Id::unique("oxigram-about-dialog"))
+        .frame(frame)
+        .backdrop_color(Color32::from_black_alpha(176))
+        .show(ctx, |ui| {
+            ui.set_width(390.0);
+            ui.horizontal(|ui| {
+                ui.heading("About Oxigram");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add_sized(vec2(30.0, 28.0), egui::Button::new("×"))
+                        .clicked()
+                    {
+                        close = true;
+                    }
+                });
+            });
+            ui.add_space(12.0);
+
+            ui.vertical_centered(|ui| {
+                let (logo, _) = ui.allocate_exact_size(vec2(72.0, 72.0), egui::Sense::hover());
+                ui.painter()
+                    .circle_filled(logo.center(), 32.0, theme.colors.active_button);
+                ui.painter().text(
+                    logo.center(),
+                    Align2::CENTER_CENTER,
+                    "O",
+                    FontId::proportional(34.0),
+                    Color32::WHITE,
+                );
+                ui.add_space(7.0);
+                ui.label(egui::RichText::new("Oxigram").size(23.0).strong());
+                ui.label(
+                    egui::RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION")))
+                        .size(12.0)
+                        .color(theme.colors.muted),
+                );
+                ui.add_space(10.0);
+                ui.label(
+                    egui::RichText::new("A native, open-source Telegram desktop client.")
+                        .color(theme.colors.text),
+                );
+                ui.label(
+                    egui::RichText::new("Unofficial and not affiliated with Telegram.")
+                        .small()
+                        .color(theme.colors.muted),
+                );
+            });
+
+            ui.add_space(18.0);
+            ui.separator();
+            ui.add_space(10.0);
+            for (index, (title, description, url)) in LINKS.iter().enumerate() {
+                let (rect, response) =
+                    ui.allocate_exact_size(vec2(ui.available_width(), 52.0), egui::Sense::click());
+                let fill = if response.hovered() {
+                    theme.colors.hover_bg
+                } else {
+                    theme.colors.input_bg
+                };
+                ui.painter().rect_filled(rect, 8.0, fill);
+                ui.painter().rect_stroke(
+                    rect,
+                    8.0,
+                    Stroke::new(1.0, theme.colors.border),
+                    StrokeKind::Inside,
+                );
+                ui.painter().text(
+                    Pos2::new(rect.left() + 13.0, rect.center().y - 7.0),
+                    Align2::LEFT_CENTER,
+                    *title,
+                    FontId::proportional(14.0),
+                    theme.colors.accent,
+                );
+                ui.painter().text(
+                    Pos2::new(rect.left() + 13.0, rect.center().y + 10.0),
+                    Align2::LEFT_CENTER,
+                    *description,
+                    FontId::proportional(11.0),
+                    theme.colors.muted,
+                );
+                ui.painter().text(
+                    Pos2::new(rect.right() - 15.0, rect.center().y),
+                    Align2::CENTER_CENTER,
+                    "↗",
+                    FontId::proportional(15.0),
+                    theme.colors.muted,
+                );
+                if response.clicked() && !fixture {
+                    ctx.open_url(egui::OpenUrl::new_tab(*url));
+                }
+                ui.add_space(if index + 1 == LINKS.len() { 0.0 } else { 7.0 });
+            }
+
+            ui.add_space(12.0);
+            ui.vertical_centered(|ui| {
+                ui.label(
+                    egui::RichText::new("MIT License")
+                        .small()
+                        .color(theme.colors.muted),
+                );
+            });
+        });
+    close || modal.should_close()
+}

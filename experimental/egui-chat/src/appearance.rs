@@ -15,6 +15,7 @@ pub const STYLE_MENU: &str = "Oxigram Menu";
 pub const STYLE_HEADING: &str = "Oxigram Heading";
 pub const STYLE_TITLE: &str = "Oxigram Title";
 pub const STYLE_DIALOG_NAME: &str = "Oxigram Dialog Name";
+pub const STYLE_DIALOG_NAME_STRONG: &str = "Oxigram Dialog Name Semibold";
 pub const STYLE_DIALOG_PREVIEW: &str = "Oxigram Dialog Preview";
 pub const STYLE_DIALOG_DATE: &str = "Oxigram Dialog Date";
 pub const STYLE_MESSAGE: &str = "Oxigram Message";
@@ -103,6 +104,7 @@ pub fn apply_theme(ctx: &Context, theme: Theme) {
             (STYLE_HEADING, strong(typography.heading)),
             (STYLE_TITLE, strong(typography.title)),
             (STYLE_DIALOG_NAME, strong(typography.dialog_name)),
+            (STYLE_DIALOG_NAME_STRONG, strong(typography.dialog_name)),
             (STYLE_DIALOG_PREVIEW, FontId::proportional(typography.dialog_preview)),
             (STYLE_DIALOG_DATE, FontId::proportional(typography.dialog_date)),
             (STYLE_MESSAGE, FontId::proportional(typography.message)),
@@ -122,10 +124,10 @@ pub fn apply_theme(ctx: &Context, theme: Theme) {
                 .insert(TextStyle::Name(name.into()), font);
         }
 
-        // Telegram thin overlay scrollbar (`defaultScrollArea`: width 10, round 2, delta 3).
+        // Telegram overlay scrollbar: idle `historyScrollBarBg` rail, 10 wide when hovered.
         let mut scroll = egui::style::ScrollStyle::floating();
-        scroll.bar_width = 5.0;
-        scroll.floating_width = 5.0;
+        scroll.bar_width = theme.metrics.history_scrollbar_width;
+        scroll.floating_width = theme.metrics.history_scrollbar_idle_width;
         scroll.floating_allocated_width = 0.0;
         scroll.bar_inner_margin = 2.0;
         scroll.bar_outer_margin = 2.0;
@@ -212,6 +214,13 @@ pub fn peer_name_color(colors: &Palette, id: i64) -> Color32 {
 pub fn peer_avatar_gradient(colors: &Palette, id: i64) -> (Color32, Color32) {
     let index = peer_color_index(id);
     (colors.peer_userpic_bg[index], colors.peer_userpic_bg2[index])
+}
+
+/// `peer_name_color` for a sender known only by name: dialog rows carry no sender id.
+pub fn sender_name_color(colors: &Palette, name: &str) -> Color32 {
+    colors.peer_name_fg[peer_color_index(name.bytes().fold(0_i64, |hash, byte| {
+        (hash * 31 + i64::from(byte)) % 1_000_003
+    }))]
 }
 
 fn peer_color_index(id: i64) -> usize {

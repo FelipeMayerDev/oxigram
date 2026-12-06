@@ -530,11 +530,6 @@ const EMOJI_CATEGORIES: &[(&str, &str, &[(&str, &str)])] = &[
 ];
 const ONLINE_GREEN: Color32 = Color32::from_rgb(0x46, 0xba, 0x43);
 const DRAWER_WIDTH: f32 = 250.0;
-const DRAWER_PANEL: Color32 = Color32::from_rgb(0x17, 0x21, 0x2B);
-const DRAWER_SCRIM: Color32 = Color32::from_rgb(0x07, 0x0B, 0x11);
-const DRAWER_HOVER: Color32 = Color32::from_rgb(0x26, 0x36, 0x45);
-const DRAWER_MUTED: Color32 = Color32::from_rgb(0x9A, 0xA8, 0xB5);
-const DRAWER_DANGER: Color32 = Color32::from_rgb(0xEF, 0x53, 0x5B);
 type MediaKey = (i64, i32);
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -4656,14 +4651,31 @@ impl Pictures {
 }
 
 fn list_line(ui: &Ui, start: Pos2, width: f32, value: &str, font: FontId, color: Color32) {
+    list_line_parts(ui, start, width, &[(value, font, color)]);
+}
+
+/// One clipped line built from coloured runs, e.g. a peer-coloured sender before the preview.
+fn list_line_parts(ui: &Ui, start: Pos2, width: f32, parts: &[(&str, FontId, Color32)]) {
     if width <= 0.0 {
         return;
     }
-    let mut job = egui::text::LayoutJob::simple(value.to_owned(), font, color, width);
+    let (text, font, color) = &parts[0];
+    let mut job = egui::text::LayoutJob::simple((*text).to_owned(), font.clone(), *color, width);
+    for (text, font, color) in &parts[1..] {
+        job.append(
+            text,
+            0.0,
+            egui::TextFormat {
+                font_id: font.clone(),
+                color: *color,
+                ..Default::default()
+            },
+        );
+    }
     job.wrap.max_rows = 1;
     job.wrap.break_anywhere = true;
     let galley = ui.painter().layout_job(job);
-    ui.painter().galley(start, galley, color);
+    ui.painter().galley(start, galley, *color);
 }
 
 fn drawer_row(
@@ -4677,7 +4689,12 @@ fn drawer_row(
     opacity: f32,
     disabled_hint: Option<&str>,
 ) -> egui::Response {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 42.0), egui::Sense::hover());
+    let theme = crate::theme::current(ui.ctx());
+    let colors = theme.colors;
+    let (rect, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), theme.metrics.menu_row_height),
+        egui::Sense::hover(),
+    );
     let response = ui.interact(
         rect,
         ui.scope_id().with(id),
@@ -4686,14 +4703,14 @@ fn drawer_row(
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
     if enabled && response.hovered() {
         ui.painter()
-            .rect_filled(rect, 7, DRAWER_HOVER.gamma_multiply(opacity));
+            .rect_filled(rect, 7, colors.window_bg_over.gamma_multiply(opacity));
     }
     let icon_color = if danger && enabled {
-        DRAWER_DANGER.gamma_multiply(opacity)
+        colors.attention_button_fg.gamma_multiply(opacity)
     } else if enabled {
-        Color32::from_rgb(0xD4, 0xDD, 0xE5).gamma_multiply(opacity)
+        colors.menu_icon_fg_over.gamma_multiply(opacity)
     } else {
-        DRAWER_MUTED.gamma_multiply(opacity * 0.58)
+        colors.window_sub_text_fg.gamma_multiply(opacity * 0.58)
     };
     crate::icons::draw(
         ui.painter(),
@@ -4708,11 +4725,11 @@ fn drawer_row(
         label,
         appearance::themed_font(ui.ctx(), appearance::STYLE_MENU),
         if danger && enabled {
-            DRAWER_DANGER.gamma_multiply(opacity)
+            colors.attention_button_fg.gamma_multiply(opacity)
         } else if enabled {
-            Color32::from_rgb(0xE6, 0xEB, 0xF0).gamma_multiply(opacity)
+            colors.window_fg.gamma_multiply(opacity)
         } else {
-            DRAWER_MUTED.gamma_multiply(opacity * 0.66)
+            colors.window_sub_text_fg.gamma_multiply(opacity * 0.66)
         },
     );
     if let Some(trailing) = trailing {
@@ -4721,7 +4738,7 @@ fn drawer_row(
             Align2::RIGHT_CENTER,
             trailing,
             appearance::themed_font(ui.ctx(), appearance::STYLE_TINY),
-            DRAWER_MUTED.gamma_multiply(opacity * if enabled { 0.9 } else { 0.66 }),
+            colors.window_sub_text_fg.gamma_multiply(opacity * if enabled { 0.9 } else { 0.66 }),
         );
     }
     if !enabled && let Some(hint) = disabled_hint {
@@ -4736,7 +4753,7 @@ fn drawer_separator(ui: &mut Ui, opacity: f32) {
     ui.painter().hline(
         (rect.left() + 16.0)..=(rect.right() - 16.0),
         rect.center().y,
-        egui::Stroke::new(1.0, Color32::from_rgb(0x34, 0x43, 0x50).gamma_multiply(opacity)),
+        egui::Stroke::new(1.0, crate::theme::current(ui.ctx()).colors.divider.gamma_multiply(opacity)),
     );
 }
 
@@ -4749,7 +4766,8 @@ fn dialog_title(row: &DialogRow) -> &str {
     }
 }
 
-fn dialog_preview(row: &DialogRow) -> String {
+/// The preview line as `(sender prefix, body)`; the sender is the first word of a group's last sender.
+fn dialog_preview_parts(row: &DialogRow) -> (Option<String>, String) {
     let is_group = matches!(row.kind.as_str(), "group" | "supergroup" | "channel");
     let line = row.last_text.lines().next().unwrap_or_default();
     let marker_kind = line
@@ -4803,21 +4821,21 @@ fn dialog_preview(row: &DialogRow) -> String {
     } else {
         media.unwrap_or_default().to_owned()
     };
-    if is_group && !preview.is_empty() && kind != "service" {
-        let sender = if row.last_outgoing {
-            "Você"
-        } else {
-            row.details
-                .last_sender
-                .split_whitespace()
-                .next()
-                .unwrap_or_default()
-        };
-        if !sender.is_empty() {
-            return format!("{sender}: {preview}");
-        }
-    }
-    preview
+    let sender = (is_group && !preview.is_empty() && kind != "service")
+        .then(|| {
+            if row.last_outgoing {
+                "Você".to_owned()
+            } else {
+                row.details
+                    .last_sender
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or_default()
+                    .to_owned()
+            }
+        })
+        .filter(|sender| !sender.is_empty());
+    (sender, preview)
 }
 
 fn dialog_date(unix: i64) -> String {
@@ -5655,6 +5673,8 @@ pub struct CacheChat {
     search_sequence: u64,
     search_pending: bool,
     message_query: String,
+    /// Focus the header search field once, when it opens.
+    message_search_focus: bool,
     search_results: Vec<MessageRow>,
     global_search_fixture: bool,
     mute_durations_fixture: bool,
@@ -6320,6 +6340,7 @@ impl CacheChat {
             search_sequence: 0,
             search_pending: false,
             message_query: String::new(),
+            message_search_focus: false,
             search_results: Vec::new(),
             global_search_fixture,
             mute_durations_fixture,
@@ -7464,7 +7485,26 @@ impl CacheChat {
         }
         if let Some(row) = self.dialogs.iter_mut().find(|row| row.id == peer) {
             row.unread = 0;
+            row.details.unread_mentions = 0;
         }
+    }
+
+    fn open_message_search(&mut self) {
+        self.search_open = true;
+        self.message_search_focus = true;
+    }
+
+    fn submit_message_search(&mut self, peer: i64) {
+        self.search_sequence += 1;
+        let query = self.message_query.trim().to_owned();
+        self.search_pending = self
+            .request
+            .send(Request::Search {
+                peer,
+                query,
+                sequence: self.search_sequence,
+            })
+            .is_ok();
     }
 
     fn navigate_chat(&mut self, direction: isize) {
@@ -9083,6 +9123,52 @@ impl CacheChat {
             self.media_cache_size
                 .map(format_cache_size)
                 .unwrap_or_else(|| "Not loaded".to_owned())
+        }
+    }
+
+    /// Round "@" above the composer while the open chat has unread mentions; marks them read.
+    fn mention_button(&mut self, ctx: &egui::Context, history_rect: Rect) {
+        let mentioned = self.peer.is_some_and(|peer| {
+            self.dialogs
+                .iter()
+                .any(|row| row.id == peer && row.details.unread_mentions > 0)
+        });
+        if !mentioned {
+            return;
+        }
+        let theme = crate::theme::current(ctx);
+        let position = pos2(
+            history_rect.left() + 16.0,
+            (history_rect.bottom() - 54.0).max(history_rect.top() + 8.0),
+        );
+        let clicked = egui::Area::new(egui::Id::unique(("history-mentions", self.peer)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(position)
+            .show(ctx, |ui| {
+                let (rect, response) = ui.allocate_exact_size(vec2(42.0, 42.0), egui::Sense::click());
+                ui.painter().circle_filled(
+                    rect.center(),
+                    21.0,
+                    if response.hovered() {
+                        theme.colors.active_button_bg_over
+                    } else {
+                        theme.colors.window_bg_active
+                    },
+                );
+                crate::icons::draw(
+                    ui.painter(),
+                    rect.center(),
+                    Icon::MentionAt,
+                    22.0,
+                    theme.colors.dialogs_unread_fg,
+                );
+                response
+                    .on_hover_text("Marcar menção como lida")
+                    .clicked()
+            })
+            .inner;
+        if clicked && let Some(peer) = self.peer {
+            self.mark_read(peer);
         }
     }
 
@@ -10820,28 +10906,10 @@ impl CacheChat {
                 .default_width(400.0)
                 .open(&mut open)
                 .show(ctx, |ui| {
-                    ui.horizontal(|ui| {
-                        let edit = ui.add(
-                            egui::TextEdit::singleline(&mut self.message_query)
-                                .hint_text("Palavra ou frase"),
-                        );
-                        let ready = !self.search_pending && !self.message_query.trim().is_empty();
-                        let click = ui.add_enabled(ready, egui::Button::new("Buscar")).clicked();
-                        let enter = edit.lost_focus()
-                            && ui.input(|input| input.key_pressed(egui::Key::Enter));
-                        if ready && (click || enter) {
-                            self.search_sequence += 1;
-                            let query = self.message_query.trim().to_owned();
-                            self.search_pending = self
-                                .request
-                                .send(Request::Search {
-                                    peer,
-                                    query,
-                                    sequence: self.search_sequence,
-                                })
-                                .is_ok();
-                        }
-                    });
+                    let ready = !self.search_pending && !self.message_query.trim().is_empty();
+                    if ui.add_enabled(ready, egui::Button::new("Buscar")).clicked() {
+                        self.submit_message_search(peer);
+                    }
                     if self.search_pending {
                         ui.spinner();
                     }
@@ -12615,6 +12683,15 @@ impl CacheChat {
         if progress < 1.0 {
             ctx.request_repaint();
         }
+        if self.drawer_open
+            && self.connected
+            && !self.my_account_fixture
+            && !self.my_account_requested
+            && self.my_account.is_none()
+        {
+            self.my_account_requested = self.request.send(Request::MyAccount).is_ok();
+        }
+        let colors = crate::theme::current(ctx).colors;
 
         let viewport = ctx.content_rect();
         egui::Area::new(egui::Id::unique("main-navigation-scrim"))
@@ -12628,12 +12705,7 @@ impl CacheChat {
                 ui.painter().rect_filled(
                     rect,
                     0,
-                    Color32::from_rgba_unmultiplied(
-                        DRAWER_SCRIM.r(),
-                        DRAWER_SCRIM.g(),
-                        DRAWER_SCRIM.b(),
-                        alpha,
-                    ),
+                    colors.window_shadow_fg.gamma_multiply(alpha as f32 / 255.0),
                 );
                 if self.drawer_open && response.clicked() {
                     self.drawer_open = false;
@@ -12648,7 +12720,7 @@ impl CacheChat {
             .constrain(false)
             .show(ctx, |area| {
                 egui::Frame::new()
-                    .fill(DRAWER_PANEL)
+                    .fill(colors.window_bg)
                     .inner_margin(egui::Margin::same(0))
                     .show(area, |ui| {
                         ui.set_min_size(vec2(DRAWER_WIDTH, viewport.height()));
@@ -12660,39 +12732,51 @@ impl CacheChat {
                         );
                         let painter = ui.painter();
                         let avatar = pos2(header.left() + 38.0, header.top() + 39.0);
-                        painter.circle_filled(
-                            avatar,
-                            25.0,
-                            Color32::from_rgb(0x2A, 0xAB, 0xEE).gamma_multiply(opacity),
-                        );
-                        painter.circle_stroke(
-                            avatar,
-                            25.0,
-                            egui::Stroke::new(
-                                1.0,
-                                Color32::from_white_alpha(56).gamma_multiply(opacity),
+                        let account = self.my_account.clone();
+                        let (name, handle) = match account.as_ref() {
+                            Some(account) => (
+                                account.name.clone(),
+                                account
+                                    .username
+                                    .as_deref()
+                                    .map(|username| format!("@{username}"))
+                                    .or_else(|| account.phone.clone())
+                                    .unwrap_or_default(),
                             ),
-                        );
-                        painter.text(
-                            avatar,
-                            Align2::CENTER_CENTER,
-                            "MS",
-                            FontId::proportional(17.0),
-                            Color32::WHITE.gamma_multiply(opacity),
-                        );
+                            None => ("Oxigram".to_owned(), "Entre para ver sua conta".to_owned()),
+                        };
+                        let photo = account
+                            .as_ref()
+                            .filter(|_| self.connected)
+                            .and_then(|account| account.photo_id.as_deref())
+                            .and_then(|id| id.parse::<i64>().ok())
+                            .and_then(|photo| self.request_avatar_photo(account.as_ref()?.id, photo));
+                        if let Some(photo) = photo {
+                            egui::Image::new((photo.id(), vec2(50.0, 50.0)))
+                                .corner_radius(25)
+                                .paint_at(ui, Rect::from_center_size(avatar, vec2(50.0, 50.0)));
+                        } else {
+                            appearance::draw_initials_avatar(
+                                &painter,
+                                avatar,
+                                25.0,
+                                account.as_ref().map_or(0, |account| account.id),
+                                &name,
+                            );
+                        }
                         painter.text(
                             pos2(header.left() + 18.0, header.top() + 87.0),
                             Align2::LEFT_CENTER,
-                            "Maya Silva",
+                            name,
                             appearance::themed_font(ui.ctx(), appearance::STYLE_HEADING),
-                            Color32::WHITE.gamma_multiply(opacity),
+                            colors.window_fg.gamma_multiply(opacity),
                         );
                         painter.text(
                             pos2(header.left() + 18.0, header.top() + 111.0),
                             Align2::LEFT_CENTER,
-                            "@maya.silva · Demonstração",
+                            handle,
                             appearance::themed_font(ui.ctx(), appearance::STYLE_SMALL),
-                            DRAWER_MUTED.gamma_multiply(opacity),
+                            colors.window_sub_text_fg.gamma_multiply(opacity),
                         );
 
                         let can_interact = self.drawer_open && progress > 0.95;
@@ -12902,7 +12986,7 @@ impl CacheChat {
                                         env!("CARGO_PKG_VERSION")
                                     ))
                                     .size(11.0)
-                                    .color(DRAWER_MUTED.gamma_multiply(opacity * 0.8)),
+                                    .color(colors.window_sub_text_fg.gamma_multiply(opacity * 0.8)),
                                 );
                                 ui.add_space(4.0);
                                 let logout_enabled = can_interact
@@ -12955,11 +13039,12 @@ impl CacheChat {
         if !self.confirm_logout {
             return;
         }
+        let colors = crate::theme::current(ctx).colors;
         let frame = egui::Frame::popup(&ctx.global_style())
-            .fill(DRAWER_PANEL)
+            .fill(colors.window_bg)
             .inner_margin(egui::Margin::same(18))
             .corner_radius(8)
-            .stroke(egui::Stroke::new(1.0, Color32::from_rgb(0x34, 0x43, 0x50)));
+            .stroke(egui::Stroke::new(1.0, colors.divider));
         let modal = egui::Modal::new(egui::Id::unique("confirm-cache-window-close"))
             .frame(frame)
             .show(ctx, |ui| {
@@ -12992,7 +13077,7 @@ impl CacheChat {
                             } else {
                                 "Fechar janela"
                             }).color(Color32::WHITE))
-                            .fill(DRAWER_DANGER),
+                            .fill(colors.attention_button_fg),
                         )
                         .clicked()
                     {
@@ -13552,41 +13637,36 @@ impl CacheChat {
             self.close_global_search();
             return;
         }
-        ui.painter().text(
-            header.left_center() + vec2(theme.metrics.dialog_name_left - 13.0, 0.0),
-            Align2::LEFT_CENTER,
-            "Search",
-            appearance::themed_font(ui.ctx(), appearance::STYLE_HEADING),
-            colors.window_fg,
-        );
-        ui.painter().hline(
-            header.x_range(),
-            header.bottom() - 0.5,
-            egui::Stroke::new(1.0, colors.border),
-        );
-
-        ui.add_space(10.0);
+        // Grows out of the search icon's slot; `ui` steps this animation every frame.
         let mut changed = false;
-        let mut clear = false;
-        ui.horizontal(|ui| {
-            let search = Rect::from_min_size(
-                ui.cursor().min,
-                vec2(ui.available_width(), theme.metrics.search_height),
-            );
-            ui.painter()
-                .rect_filled(search, theme.metrics.search_radius, colors.filter_input_inactive_bg);
-            crate::icons::draw(
-                ui.painter(),
-                pos2(search.left() + 18.0, search.center().y),
-                Icon::Search,
-                16.0,
-                colors.dialogs_text_fg,
-            );
-            let clear_width = if self.global_query.is_empty() { 0.0 } else { 32.0 };
-            let edit_rect = Rect::from_min_max(
-                search.left_top() + vec2(36.0, 0.0),
-                search.right_bottom() - vec2(clear_width + 6.0, 0.0),
-            );
+        let expand = ui.ctx().animate_bool(egui::Id::unique("global-search-expand"), true);
+        if expand < 1.0 {
+            ui.ctx().request_repaint();
+        }
+        let search = Rect::from_min_max(
+            pos2(
+                header.left() + 60.0,
+                header.center().y - theme.metrics.search_height * 0.5,
+            ),
+            pos2(
+                header.left() + egui::emath::lerp(36.0..=header.width() - 70.0, expand),
+                header.center().y + theme.metrics.search_height * 0.5,
+            ),
+        );
+        ui.painter()
+            .rect_filled(search, theme.metrics.search_radius, colors.filter_input_inactive_bg);
+        crate::icons::draw(
+            ui.painter(),
+            pos2(search.left() + 18.0, search.center().y),
+            Icon::Search,
+            16.0,
+            colors.dialogs_text_fg,
+        );
+        let edit_rect = Rect::from_min_max(
+            search.left_top() + vec2(36.0, 0.0),
+            search.right_bottom() - vec2(36.0, 0.0),
+        );
+        if edit_rect.width() > 1.0 {
             let edit = ui.place(
                 edit_rect,
                 egui::TextEdit::singleline(&mut self.global_query)
@@ -13603,31 +13683,34 @@ impl CacheChat {
                 self.global_focus_requested = false;
             }
             changed = edit.changed();
-            if clear_width > 0.0 {
-                let clear_rect = Rect::from_center_size(
-                    pos2(search.right() - 20.0, search.center().y),
-                    vec2(28.0, 28.0),
-                );
-                clear = icon_button(
-                    ui,
-                    clear_rect,
-                    "global-search-clear",
-                    Icon::Close,
-                    colors.menu_icon_fg,
-                    true,
-                )
-                .clicked();
+        }
+        // Like tdesktop's cancel: clears the query, or closes the search when it is already empty.
+        if icon_button(
+            ui,
+            Rect::from_center_size(pos2(search.right() - 18.0, search.center().y), vec2(28.0, 28.0)),
+            "global-search-cancel",
+            Icon::Close,
+            colors.menu_icon_fg,
+            true,
+        )
+        .on_hover_text("Cancelar")
+        .clicked()
+        {
+            if self.global_query.is_empty() {
+                self.close_global_search();
+                return;
             }
-            ui.allocate_space(vec2(0.0, search.height()));
-        });
-        if clear {
             self.global_query.clear();
             changed = true;
         }
+        ui.painter().hline(
+            header.x_range(),
+            header.bottom() - 0.5,
+            egui::Stroke::new(1.0, colors.border),
+        );
         if changed {
             self.schedule_global_search(ui.ctx());
         }
-
         ui.add_space(8.0);
         let mut selected_tab = None;
         ui.horizontal(|ui| {
@@ -13903,65 +13986,41 @@ impl CacheChat {
             if menu.clicked() {
                 self.drawer_open = !self.drawer_open;
             }
-            let search = Rect::from_min_max(
-                pos2(
-                    header.left() + 54.0,
-                    header.center().y - metrics.search_height * 0.5,
+            // tdesktop's header search: an icon button; the field grows from it in the search surface.
+            let shortcut = self
+                .shortcut_binding(crate::shortcuts::ShortcutAction::GlobalSearch)
+                .display_label();
+            if appearance::on_hover_text(
+                icon_button(
+                    ui,
+                    Rect::from_center_size(header.right_center() - vec2(28.0, 0.0), vec2(36.0, 36.0)),
+                    "global-search",
+                    Icon::Search,
+                    colors.menu_icon_fg,
+                    true,
                 ),
-                pos2(
-                    header.right() - 10.0,
-                    header.center().y + metrics.search_height * 0.5,
-                ),
-            );
-            ui.painter()
-                .rect_filled(search, metrics.search_radius, colors.filter_input_inactive_bg);
-            let search_response = ui.interact(
-                search,
-                ui.scope_id().with("global-search-pill"),
-                egui::Sense::click(),
-            );
-            if search_response.hovered() {
-                ui.painter().rect_filled(search, metrics.search_radius, colors.dialogs_bg_over);
-            }
-            crate::icons::draw(
-                ui.painter(),
-                pos2(search.left() + 19.0, search.center().y),
-                Icon::Search,
-                17.0,
-                colors.dialogs_text_fg,
-            );
-            list_line(
-                ui,
-                pos2(search.left() + 34.0, search.center().y - 8.0),
-                search.width() - 46.0,
-                "Search",
-                appearance::themed_font(ui.ctx(), appearance::STYLE_SMALL),
-                colors.dialogs_text_fg,
-            );
-            if search_response.on_hover_cursor(egui::CursorIcon::Text).clicked() {
+                format!("Buscar ({shortcut})"),
+            )
+            .clicked()
+            {
                 self.enter_global_search();
             }
         }
         let mut edit_folder = None;
         if !self.archived {
             ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.spacing_mut().item_spacing.x = 0.0;
                 if self.folders.is_empty() {
                     for filter in ChatListFilter::OPTIONS {
                         let selected = self.chat_filter == filter;
-                        let label = egui::RichText::new(filter.label()).size(theme.typography.small);
-                        if ui.selectable_label(selected, label).clicked() {
+                        if crate::widgets::tab(ui, filter.label(), selected, 0, theme).clicked() {
                             self.active_folder = None;
                             self.chat_filter = filter;
                             self.filter();
                         }
                     }
                 } else {
-                    if ui
-                        .selectable_label(
-                            self.active_folder.is_none(),
-                            egui::RichText::new("Todos").size(theme.typography.small),
-                        )
+                    if crate::widgets::tab(ui, "Todos", self.active_folder.is_none(), 0, theme)
                         .clicked()
                     {
                         self.active_folder = None;
@@ -13980,37 +14039,15 @@ impl CacheChat {
                         })
                         .collect();
                     for (id, title, unread) in folders {
-                        let selected = self.active_folder == Some(id);
-                        let response = ui.selectable_label(
-                            selected,
-                            egui::RichText::new(title).size(theme.typography.small),
-                        );
+                        let response =
+                            crate::widgets::tab(ui, &title, self.active_folder == Some(id), unread, theme);
                         response.context_menu(|ui| {
                             if ui.button("Editar pasta").clicked() {
                                 edit_folder = Some(Some(id));
                                 ui.close();
                             }
                         });
-                        let badge_clicked = if unread > 0 {
-                            let width = crate::widgets::badge_width(ui.painter(), unread)
-                                .unwrap_or(19.0);
-                            let (badge_rect, badge_response) = ui.allocate_exact_size(
-                                vec2(width, 19.0),
-                                egui::Sense::click(),
-                            );
-                            crate::widgets::badge(
-                                ui.painter(),
-                                badge_rect.right(),
-                                badge_rect.center().y,
-                                unread,
-                                false,
-                                theme,
-                            );
-                            badge_response.clicked()
-                        } else {
-                            false
-                        };
-                        if response.clicked() || badge_clicked {
+                        if response.clicked() {
                             self.active_folder = Some(id);
                             self.chat_filter = ChatListFilter::All;
                             self.filter();
@@ -14086,6 +14123,19 @@ impl CacheChat {
         let open_fixture_context_menu =
             self.chat_context_actions_fixture && self.chat_context_menu_preview_pending;
         self.chat_context_menu_preview_pending = false;
+        // tdesktop's list scrollbar: a `historyScrollBarBg` handle, thin while idle.
+        let widgets = &mut ui.visuals_mut().widgets;
+        for widget in [
+            &mut widgets.noninteractive,
+            &mut widgets.hovered,
+            &mut widgets.active,
+        ] {
+            widget.fg_stroke.color = colors.history_scroll_bar_bg;
+        }
+        ui.spacing_mut().scroll.foreground_color = true;
+        ui.spacing_mut().scroll.dormant_handle_opacity = 0.4;
+        ui.spacing_mut().scroll.active_handle_opacity = 1.0;
+        ui.spacing_mut().scroll.interact_handle_opacity = 1.0;
         egui::ScrollArea::vertical()
             .id_salt(("dialogs", self.archived))
             .show_rows(
@@ -14202,7 +14252,7 @@ impl CacheChat {
                         let mut status_right =
                             rect.right() - metrics.dialog_right_padding - date_width - 4.0;
                     let status_icons = usize::from(row.pinned) + usize::from(row.muted);
-                    for (shown, icon) in [(row.muted, Icon::Mute), (row.pinned, Icon::Pin)] {
+                    for (shown, icon) in [(row.pinned, Icon::Pin), (row.muted, Icon::Mute)] {
                         if shown {
                             crate::icons::draw(
                                 &p,
@@ -14222,21 +14272,19 @@ impl CacheChat {
                         let name_width =
                             rect.right() - left.x - date_width - 18.0 - status_icons as f32 * 15.0;
                     let title = dialog_title(row);
-                        list_line(
-                            ui,
-                            left,
-                            name_width,
-                            title,
-                            appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_NAME),
-                            colors.window_fg,
-                        );
+                    // tdesktop sets the name in semibold on chats with an unread, unmuted counter.
+                    let name_font = appearance::themed_font(
+                        ui.ctx(),
+                        if row.unread > 0 && !row.muted {
+                            appearance::STYLE_DIALOG_NAME_STRONG
+                        } else {
+                            appearance::STYLE_DIALOG_NAME
+                        },
+                    );
+                    list_line(ui, left, name_width, title, name_font.clone(), colors.window_fg);
                     if row.details.verified {
                         let measured = p
-                                .layout_no_wrap(
-                                    title.to_owned(),
-                                    appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_NAME),
-                                    colors.window_fg,
-                                )
+                            .layout_no_wrap(title.to_owned(), name_font, colors.window_fg)
                             .size()
                             .x;
                         let badge_x = left.x + measured.min(name_width) + 9.0;
@@ -14254,53 +14302,92 @@ impl CacheChat {
                         }
                     }
                     let typing_preview = self.dialog_typing_preview(row);
-                    let preview = typing_preview
-                        .clone()
-                        .unwrap_or_else(|| dialog_preview(row));
+                    // A draft stashed for another chat replaces its last message, as in tdesktop.
+                    let draft = (!active && typing_preview.is_none())
+                        .then(|| self.drafts.get(&row.id))
+                        .flatten()
+                        .map(|draft| draft.text.lines().next().unwrap_or_default().to_owned())
+                        .filter(|text| !text.trim().is_empty());
+                    let (sender, body) = dialog_preview_parts(row);
                     let mentions = row.details.unread_mentions > 0;
                     let unread_badge_width = if mentions && row.unread > 0 {
-                        let label = if row.unread > 99 {
-                            "99+".to_owned()
-                        } else {
-                            row.unread.to_string()
-                        };
-                        (p.layout_no_wrap(
-                            label,
-                            appearance::themed_font(ui.ctx(), appearance::STYLE_BADGE),
-                            Color32::WHITE,
-                        )
-                        .size()
-                        .x
-                            + 13.0)
-                            .max(19.0)
+                        crate::widgets::badge_width(&p, row.unread).unwrap_or(19.0)
                     } else {
                         0.0
                     };
-                    let unread_width = if mentions {
-                        10.0
-                            + unread_badge_width
-                            + if row.unread > 0 { 5.0 } else { 0.0 }
-                            + 18.0
+                    let badges = if mentions {
+                        18.0 + if row.unread > 0 { 5.0 + unread_badge_width } else { 0.0 }
                     } else if row.unread > 0 {
-                        35.0
+                        unread_badge_width
                     } else {
-                        10.0
+                        0.0
                     };
-                    list_line(
+                    // Own last messages carry the sent/read ticks before any counter.
+                    let ticks = if row.last_outgoing { 18.0 } else { 0.0 };
+                    let preview_font = appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_PREVIEW);
+                    let preview_color = if typing_preview.is_some() {
+                        colors.window_active_text_fg
+                    } else if active {
+                        colors.history_text_out_fg
+                    } else {
+                        colors.dialogs_text_fg
+                    };
+                    let line: Vec<(String, FontId, Color32)> =
+                        if let Some(typing) = &typing_preview {
+                            [(typing.clone(), preview_font, preview_color)].into()
+                        } else if let Some(draft) = &draft {
+                            [
+                                (
+                                    "Rascunho: ".to_owned(),
+                                    preview_font.clone(),
+                                    if active {
+                                        colors.dialogs_draft_fg_active
+                                    } else {
+                                        colors.dialogs_draft_fg
+                                    },
+                                ),
+                                (draft.clone(), preview_font.clone(), preview_color),
+                            ]
+                            .into()
+                        } else {
+                            let mut line = Vec::new();
+                            if let Some(sender) = sender.as_ref().filter(|_| !row.last_outgoing) {
+                                line.push((
+                                    format!("{sender}: "),
+                                    preview_font.clone(),
+                                    appearance::sender_name_color(&colors, sender),
+                                ));
+                            }
+                            line.push((body, preview_font, preview_color));
+                            line
+                        };
+                    let line: Vec<(&str, FontId, Color32)> = line
+                        .iter()
+                        .map(|(text, font, color)| (text.as_str(), font.clone(), *color))
+                        .collect();
+                    list_line_parts(
                         ui,
-                            rect.left_top()
-                                + vec2(metrics.dialog_name_left, metrics.dialog_preview_top),
-                        rect.right() - left.x - unread_width,
-                        &preview,
-                        appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_PREVIEW),
-                            if typing_preview.is_some() {
-                                colors.window_active_text_fg
-                            } else if active {
-                                colors.history_text_out_fg
-                            } else {
-                                colors.dialogs_text_fg
-                            },
+                        rect.left_top()
+                            + vec2(metrics.dialog_name_left, metrics.dialog_preview_top),
+                        rect.right() - left.x - badges - ticks - metrics.dialog_right_padding,
+                        &line,
                     );
+                    if row.last_outgoing {
+                        let read = row.last_id <= row.read_outbox;
+                        appearance::draw_checkmarks(
+                            &p,
+                            pos2(
+                                rect.right() - metrics.dialog_right_padding - badges - 9.0,
+                                rect.top() + metrics.dialog_badge_top,
+                            ),
+                            read,
+                            if read {
+                                colors.window_active_text_fg
+                            } else {
+                                colors.msg_out_date_fg
+                            },
+                        );
+                    }
                     if mentions {
                         let badge_right = rect.right() - metrics.dialog_right_padding;
                         let mention_right = badge_right
@@ -14314,13 +14401,7 @@ impl CacheChat {
                             vec2(18.0, 19.0),
                         );
                         p.rect_filled(mention, 9, colors.dialogs_unread_bg);
-                        p.text(
-                            mention.center(),
-                            Align2::CENTER_CENTER,
-                            "@",
-                            appearance::themed_font(ui.ctx(), appearance::STYLE_BADGE),
-                            Color32::WHITE,
-                        );
+                        crate::icons::draw(&p, mention.center(), Icon::MentionAt, 20.0, Color32::WHITE);
                     }
                     if row.unread > 0 {
                         crate::widgets::badge(
@@ -15394,10 +15475,11 @@ impl CacheChat {
                 }
             }
         }
+        let search_open = self.search_open && self.connected && self.peer.is_some();
         if self.connected
             && self.peer.is_some()
             && appearance::on_hover_text(
-                icon_button(
+                appearance::icon_button_active(
                     ui,
                     Rect::from_center_size(
                         header.right_center() - vec2(63.0, 0.0),
@@ -15405,14 +15487,78 @@ impl CacheChat {
                     ),
                     "chat-search",
                     Icon::Search,
-                    colors.menu_icon_fg,
-                    true,
+                    search_open,
                 ),
                 "Buscar na conversa",
             )
             .clicked()
         {
-            self.search_open = true;
+            self.search_open = !self.search_open;
+            self.message_search_focus = self.search_open;
+        }
+        // Open, the search expands into a field over the title, with a cancel button.
+        let expand = ui
+            .ctx()
+            .animate_bool(egui::Id::unique("chat-search-expand"), search_open);
+        if expand > 0.0 {
+            if expand < 1.0 {
+                ui.ctx().request_repaint();
+            }
+            let left = header.left() + if show_back { 56.0 } else { 16.0 };
+            let right = egui::emath::lerp(left..=header.right() - 130.0, expand);
+            let field = Rect::from_min_max(pos2(left, header.top()), pos2(right, header.bottom()));
+            ui.interact(
+                field,
+                ui.scope_id().with("chat-search-field"),
+                egui::Sense::click(),
+            );
+            let painter = ui.painter().with_clip_rect(field);
+            painter.rect_filled(field, 0, colors.window_bg);
+            let pill = Rect::from_center_size(
+                pos2(field.center().x, header.center().y),
+                vec2(field.width(), metrics.search_height),
+            );
+            painter.rect_filled(pill, metrics.search_radius, colors.filter_input_inactive_bg);
+            let edit_rect = Rect::from_min_max(
+                pill.left_top() + vec2(12.0, 0.0),
+                pill.right_bottom() - vec2(36.0, 0.0),
+            );
+            if edit_rect.width() > 1.0 {
+                let edit = ui.place(
+                    edit_rect,
+                    egui::TextEdit::singleline(&mut self.message_query)
+                        .id(ui.make_persistent_id("chat-search-query"))
+                        .hint_text("Buscar na conversa")
+                        .background_color(Color32::TRANSPARENT)
+                        .frame(egui::Frame::NONE)
+                        .align(Align2::LEFT_CENTER)
+                        .desired_width(edit_rect.width())
+                        .min_size(vec2(0.0, pill.height())),
+                );
+                if self.message_search_focus {
+                    edit.request_focus();
+                    self.message_search_focus = false;
+                }
+                if edit.lost_focus()
+                    && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                    && let Some(peer) = self.peer
+                {
+                    self.submit_message_search(peer);
+                }
+                if icon_button(
+                    ui,
+                    Rect::from_center_size(pos2(pill.right() - 18.0, pill.center().y), vec2(28.0, 28.0)),
+                    "chat-search-cancel",
+                    Icon::Close,
+                    colors.menu_icon_fg,
+                    true,
+                )
+                .on_hover_text("Cancelar")
+                .clicked()
+                {
+                    self.search_open = false;
+                }
+            }
         }
         if self.live && !self.connected && ui.button("Conectar").clicked() {
             self.refresh();
@@ -16154,6 +16300,7 @@ impl CacheChat {
         let max_scroll = (scroll_output.content_size.y - scroll_output.inner_rect.height()).max(0.0);
         self.at_bottom = scroll_output.state.clamped_offset().y >= max_scroll - 1.0;
         self.jump_to_latest_control(ui.ctx(), scroll_output.inner_rect);
+        self.mention_button(ui.ctx(), scroll_output.inner_rect);
         self.start_fixture_arrivals(ui.ctx());
         if let Some((peer, id)) = jump_to_reply {
             self.navigate_to_message(peer, id, ui.ctx());
@@ -17338,6 +17485,8 @@ impl eframe::App for CacheChat {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx();
         self.receive(ctx);
+        // Steps the global search field's grow animation while its surface is not shown.
+        ctx.animate_bool(egui::Id::unique("global-search-expand"), self.global_search_open);
         if self.tray_menu_fixture {
             crate::tray::preview(ui);
             return;
@@ -17492,7 +17641,7 @@ impl eframe::App for CacheChat {
             && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::GlobalSearch);
         if open_search {
             if !self.contacts_open && self.connected && self.peer.is_some() {
-                self.search_open = true;
+                self.open_message_search();
             } else {
                 self.enter_global_search();
             }
@@ -17578,8 +17727,10 @@ impl eframe::App for CacheChat {
                 crate::layout::ColumnMode::Medium | crate::layout::ColumnMode::Big => {
                     let show_info = columns.info && self.peer.is_some();
                     let sidebar_cap = columns.dialog_width_limit(width, show_info, info_width);
+                    let mut list_rect = None;
+                    let mut info_rect = None;
                     if columns.dialogs {
-                        egui::Panel::left("chat-list")
+                        let list = egui::Panel::left("chat-list")
                             .default_size(theme.metrics.sidebar_default_width.min(sidebar_cap))
                             .size_range(crate::layout::MIN_DIALOG_WIDTH..=sidebar_cap)
                             .resizable(true)
@@ -17592,19 +17743,30 @@ impl eframe::App for CacheChat {
                                     self.chats(ui);
                                 }
                             });
+                            list_rect = Some(list.response.rect);
                     }
                     if show_info {
-                        egui::Panel::right("chat-info")
+                        let info = egui::Panel::right("chat-info")
                             .default_size(info_width)
                             .size_range(crate::layout::MIN_INFO_WIDTH..=392.0)
                             .resizable(true)
                             .frame(egui::Frame::new().fill(theme.colors.window_bg))
                             .show(ui, |ui| self.info_panel(ui));
+                        info_rect = Some(info.response.rect);
                     }
                     if columns.history {
                         egui::CentralPanel::default()
                             .frame(egui::Frame::new().fill(theme.colors.history_bg))
                             .show(ui, |ui| self.show_conversation(ui, false, can_open_info));
+                    }
+                    // tdesktop's `windowShadowFg` 1px separators between the columns.
+                    let shadow =
+                        egui::Stroke::new(1.0, theme.colors.window_shadow_fg.gamma_multiply(0.45));
+                    if let Some(rect) = list_rect {
+                        ui.painter().vline(rect.right() - 0.5, rect.y_range(), shadow);
+                    }
+                    if let Some(rect) = info_rect {
+                        ui.painter().vline(rect.left() + 0.5, rect.y_range(), shadow);
                     }
                 }
             }

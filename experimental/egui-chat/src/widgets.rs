@@ -1,7 +1,7 @@
 //! Telegram-style widgets shared by the list, the history and the composer.
 
 use eframe::egui::{
-    self, Align2, Color32, Pos2, Sense, Stroke, Ui, vec2,
+    self, Align2, Color32, Pos2, Sense, Stroke, Ui, pos2, vec2,
 };
 
 use crate::appearance;
@@ -162,6 +162,63 @@ pub fn badge_width(p: &egui::Painter, count: i32) -> Option<f32> {
     let font = appearance::themed_font(p.ctx(), appearance::STYLE_BADGE);
     let text_w = p.layout_no_wrap(label, font, Color32::WHITE).size().x;
     Some((text_w + 13.0).max(19.0))
+}
+
+/// A tdesktop folder tab: label, 2px `activeLineFg` underline when selected,
+/// and the unread pill after the label.
+pub fn tab(
+    ui: &mut Ui,
+    label: &str,
+    selected: bool,
+    unread: i32,
+    theme: Theme,
+) -> egui::Response {
+    let colors = theme.colors;
+    let font = appearance::themed_font(ui.ctx(), appearance::STYLE_SMALL);
+    let text_width = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), colors.window_fg)
+        .size()
+        .x;
+    let pill = if unread > 0 {
+        badge_width(ui.painter(), unread).unwrap_or(19.0) + 5.0
+    } else {
+        0.0
+    };
+    let width = text_width + pill + 16.0;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 32.0), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Tab, selected, label));
+    let text_color = if selected {
+        colors.window_fg
+    } else {
+        colors.window_sub_text_fg
+    };
+    let text_left = rect.left() + 8.0;
+    ui.painter().text(
+        pos2(text_left, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        font,
+        text_color,
+    );
+    if unread > 0 {
+        badge(
+            ui.painter(),
+            text_left + text_width + pill - 2.0,
+            rect.center().y,
+            unread,
+            false,
+            theme,
+        );
+    }
+    if selected {
+        ui.painter().hline(
+            text_left..=(text_left + text_width),
+            rect.bottom() - 1.0,
+            Stroke::new(2.0, colors.active_line_fg),
+        );
+    }
+    response
 }
 
 fn badge_label(count: i32) -> Option<String> {

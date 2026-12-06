@@ -57,6 +57,9 @@ pub struct Palette {
     /// #0A121B — egui-only: pixel-measured.
     #[serde(deserialize_with = "color")]
     pub border: Color32,
+    /// #000000 — windowShadowFg; the 1px column separator, drawn translucent.
+    #[serde(deserialize_with = "color")]
+    pub window_shadow_fg: Color32,
     /// #111A24 — egui-only: pixel-measured.
     #[serde(deserialize_with = "color")]
     pub divider: Color32,
@@ -597,6 +600,7 @@ pub const DEFAULT_THEME: Theme = Theme {
         dialogs_bg_over: Color32::from_rgb(0x20, 0x2B, 0x36),
         dialogs_bg_active: Color32::from_rgb(0x2B, 0x52, 0x78),
         border: Color32::from_rgb(0x0A, 0x12, 0x1B),
+        window_shadow_fg: Color32::BLACK,
         divider: Color32::from_rgb(0x11, 0x1A, 0x24),
         window_fg: Color32::from_rgb(0xF5, 0xF5, 0xF5),
         history_text_out_fg: Color32::from_rgb(0xE4, 0xEC, 0xF2),

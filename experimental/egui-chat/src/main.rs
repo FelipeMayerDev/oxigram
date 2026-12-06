@@ -99,6 +99,7 @@ fn main() -> eframe::Result {
     let unread_divider_fixture = std::env::args().any(|arg| arg == "--fixture-unread-divider");
     let connection_status_fixture =
         std::env::args().any(|arg| arg == "--fixture-connection-status");
+    let chat_header_fixture = std::env::args().any(|arg| arg == "--fixture-chat-header");
     let italic_entities_fixture = std::env::args()
         .any(|arg| arg == "--fixture-italic-entities");
     let login_phone_fixture = std::env::args().any(|arg| arg == "--fixture-login");
@@ -184,6 +185,7 @@ fn main() -> eframe::Result {
         || shortcut_editor_fixture
         || unread_divider_fixture
         || connection_status_fixture
+        || chat_header_fixture
         || italic_entities_fixture
         || login_fixture
         || attachment_queue_fixture
@@ -227,6 +229,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · fila de anexos de demonstração"
     } else if connection_status_fixture {
         "Oxigram · egui · status de conexão de demonstração"
+    } else if chat_header_fixture {
+        "Oxigram · egui · cabeçalho de demonstração"
     } else if login_qr_fixture {
         "Oxigram · egui · QR sign-in preview"
     } else if login_password_fixture {
@@ -323,6 +327,8 @@ fn main() -> eframe::Result {
         "app.oxigram.egui.attachment-queue-preview"
     } else if connection_status_fixture {
         "app.oxigram.egui.connection-status-preview"
+    } else if chat_header_fixture {
+        "app.oxigram.egui.chat-header-preview"
     } else if login_qr_fixture {
         "app.oxigram.egui.login-qr-preview"
     } else if login_password_fixture {
@@ -505,6 +511,7 @@ fn main() -> eframe::Result {
                     about_fixture,
                     passcode_settings_fixture,
                     scheduled_message_fixture,
+                    chat_header_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

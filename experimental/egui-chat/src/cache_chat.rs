@@ -571,6 +571,55 @@ const ONLINE_GREEN: Color32 = Color32::from_rgb(0x46, 0xba, 0x43);
 const DRAWER_WIDTH: f32 = 250.0;
 type MediaKey = (i64, i32);
 
+/// Small vector glyphs for lightbox menu actions without upstream icon
+/// assets (icons.rs is outside the viewer region), drawn in the same grid as
+/// `icons::draw`.
+#[derive(Clone, Copy)]
+enum MenuGlyph {
+    Rotate,
+    Flip,
+}
+
+fn draw_menu_glyph(painter: &egui::Painter, center: Pos2, glyph: MenuGlyph, color: Color32) {
+    let stroke = egui::Stroke::new(1.6, color);
+    match glyph {
+        MenuGlyph::Rotate => {
+            // A circle with an arrowhead on top, sweeping clockwise.
+            painter.circle_stroke(center, 6.0, stroke);
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    pos2(center.x - 3.5, center.y - 9.0),
+                    pos2(center.x + 3.5, center.y - 6.0),
+                    pos2(center.x - 3.5, center.y - 3.0),
+                ],
+                color,
+                egui::Stroke::NONE,
+            ));
+        }
+        MenuGlyph::Flip => {
+            // Two triangles mirrored on the vertical axis.
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    pos2(center.x - 7.0, center.y - 4.0),
+                    pos2(center.x - 1.0, center.y - 7.0),
+                    pos2(center.x - 1.0, center.y + 7.0),
+                ],
+                color,
+                egui::Stroke::NONE,
+            ));
+            painter.add(egui::Shape::convex_polygon(
+                vec![
+                    pos2(center.x + 7.0, center.y + 4.0),
+                    pos2(center.x + 1.0, center.y + 7.0),
+                    pos2(center.x + 1.0, center.y - 7.0),
+                ],
+                color,
+                egui::Stroke::NONE,
+            ));
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 enum GlobalSearchTab {
     #[default]
@@ -6509,6 +6558,11 @@ struct MediaViewerTransform {
     key: Option<MediaKey>,
     zoom: f32,
     offset: egui::Vec2,
+    /// Local-only quarter turns (0-3) applied to the image, like tdesktop's
+    /// lightbox rotate. Not persisted; navigation resets it.
+    rotation: u8,
+    /// Local-only horizontal mirror of the image.
+    flipped: bool,
 }
 
 impl Default for MediaViewerTransform {
@@ -6517,6 +6571,8 @@ impl Default for MediaViewerTransform {
             key: None,
             zoom: 1.0,
             offset: egui::Vec2::ZERO,
+            rotation: 0,
+            flipped: false,
         }
     }
 }
@@ -6526,6 +6582,8 @@ impl MediaViewerTransform {
         self.key = key;
         self.zoom = 1.0;
         self.offset = egui::Vec2::ZERO;
+        self.rotation = 0;
+        self.flipped = false;
     }
 }
 
@@ -7860,7 +7918,9 @@ impl CacheChat {
             app.history_latest_id = app.history.last().map(|row| row.id);
             app.filter();
             app.more = false;
-            app.media_viewer = Some((peer, 103));
+            // A photo opens the viewer so the ⋮ menu shows the save/copy
+            // actions; the gif stays in the filmstrip.
+            app.media_viewer = Some((peer, 101));
         }
         if shared_media_fixture {
             let (dialog, history) = shared_media_fixture_data();
@@ -12488,6 +12548,10 @@ impl CacheChat {
         }
     }
 
+    /// tdesktop-style lightbox: a full-window dark overlay (not a content-sized
+    /// modal) with zoom/pan, local rotate/flip, a ⋮ menu reusing the bubble
+    /// action paths, the whole loaded history in a virtualised bottom filmstrip
+    /// and the caption rendered through the message entities pipeline.
     fn media_viewer(&mut self, ctx: &egui::Context) {
         let Some(key) = self.media_viewer else {
             return;
@@ -12510,41 +12574,30 @@ impl CacheChat {
             return;
         };
         let image = self.pictures.get(&self.request, &row).cloned();
-        let strip_start = position.saturating_sub(2);
-        let strip_end = (position + 2).min(media.len() - 1);
-        let strip: Vec<_> = media[strip_start..=strip_end]
-            .iter()
-            .filter_map(|media_key| {
-                self.history
-                    .iter()
-                    .find(|candidate| (candidate.peer_id, candidate.id) == *media_key)
-                    .map(|candidate| {
-                        (
-                            *media_key,
-                            self.pictures.get(&self.request, candidate).cloned(),
-                        )
-                    })
-            })
-            .collect();
-        let screen = ctx.content_rect();
-        let max_width = (screen.width() - 64.0).clamp(320.0, 1100.0);
-        let max_height = (screen.height() - 180.0).max(220.0);
         let previous = position.checked_sub(1).and_then(|index| media.get(index)).copied();
         let next = media.get(position + 1).copied();
         let theme = crate::theme::current(ctx);
         let colors = theme.colors;
+        let channel = channel_peer(key.0);
+        let can_post = self
+            .dialogs
+            .iter()
+            .find(|dialog| dialog.id == key.0)
+            .is_some_and(|dialog| dialog.can_post);
+        // Screenshot fixture (`--fixture-viewer-menu`): preview the full ⋮
+        // menu, including the actions that need a live connection.
+        let viewer_menu_fixture = std::env::args().any(|arg| arg == "--fixture-viewer-menu");
+        let connected = self.connected || viewer_menu_fixture;
+        let exporting = self.exporting_photo;
 
         if self.media_viewer_transform.key != Some(key) {
             self.media_viewer_transform.reset(Some(key));
         }
         let mut zoom = self.media_viewer_transform.zoom;
         let mut offset = self.media_viewer_transform.offset;
+        let mut rotation = self.media_viewer_transform.rotation;
+        let mut flipped = self.media_viewer_transform.flipped;
 
-        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            self.media_viewer = None;
-            self.media_viewer_transform.reset(None);
-            return;
-        }
         if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft))
             && let Some(previous) = previous
         {
@@ -12558,34 +12611,269 @@ impl CacheChat {
             return;
         }
 
+        // ⋮ menu picks accumulate here: applying the photo actions needs
+        // `&mut self`, which the modal content borrows, so they run once the
+        // modal returns.
+        enum ViewerAction {
+            Photo(photo_menu::Action),
+            Rotate,
+            Flip,
+        }
+
+        // The ⋮ menu picks accumulate here: applying the photo actions needs
+        // `&mut self`, which the overlay closure borrows, so they run once it
+        // returns.
         let mut close = false;
         let mut destination = None;
-        let modal = egui::Modal::new(egui::Id::unique("history_media_viewer")).show(ctx, |ui| {
-            ui.set_min_width(max_width.min(480.0));
-            ui.set_max_width(max_width);
-            ui.horizontal(|ui| {
-                ui.label(format!("{} de {}", position + 1, media.len()));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.button("×").clicked() {
+        let mut menu_action = None;
+        let screen = ctx.content_rect();
+        let filmstrip_offset_id = egui::Id::unique(("history-media-filmstrip", key.0));
+        let mut filmstrip_offset = ctx
+            .data_mut(|data| {
+                data.get_temp::<f32>(filmstrip_offset_id.with("offset"))
+                    .unwrap_or(f32::NAN)
+            });
+
+        let menu_open_id = egui::Id::unique("history-media-viewer-menu-open");
+        let mut menu_open = ctx
+            .data(|data| data.get_temp::<bool>(menu_open_id))
+            .unwrap_or(false);
+        // Escape closes the menu first, the lightbox second.
+        if menu_open
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            menu_open = false;
+        } else if ctx
+            .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.media_viewer = None;
+            self.media_viewer_transform.reset(None);
+            ctx.data_mut(|data| data.remove::<bool>(menu_open_id));
+            return;
+        }
+
+        let exportable = image_message(&row) && (row.playable || viewer_menu_fixture);
+        let deletable = !channel;
+        let deletable_everyone = if channel {
+            row.outgoing || can_post
+        } else {
+            row.outgoing
+        };
+        let mut menu_items: Vec<(&'static str, Option<Icon>, Option<MenuGlyph>, bool, ViewerAction)> =
+            Vec::new();
+        if connected && exportable && !exporting {
+            menu_items.push((
+                "Salvar como…",
+                Some(Icon::Save),
+                None,
+                false,
+                ViewerAction::Photo(photo_menu::Action::Save),
+            ));
+        }
+        if connected && exportable {
+            menu_items.push((
+                "Copiar imagem",
+                Some(Icon::Copy),
+                None,
+                false,
+                ViewerAction::Photo(photo_menu::Action::CopyImage),
+            ));
+        }
+        if !row.text.is_empty() {
+            menu_items.push((
+                "Copiar legenda",
+                Some(Icon::Copy),
+                None,
+                false,
+                ViewerAction::Photo(photo_menu::Action::CopyText),
+            ));
+        }
+        if connected && channel {
+            menu_items.push((
+                "Copiar link da mensagem",
+                Some(Icon::Link),
+                None,
+                false,
+                ViewerAction::Photo(photo_menu::Action::CopyLink),
+            ));
+        }
+        if connected {
+            menu_items.push((
+                "Encaminhar…",
+                Some(Icon::Forward),
+                None,
+                false,
+                ViewerAction::Photo(photo_menu::Action::Forward),
+            ));
+        }
+        if image.is_some() {
+            menu_items.push(("Girar", None, Some(MenuGlyph::Rotate), false, ViewerAction::Rotate));
+            menu_items.push(("Espelhar", None, Some(MenuGlyph::Flip), false, ViewerAction::Flip));
+        }
+        if connected && deletable {
+            menu_items.push((
+                "Excluir para mim",
+                Some(Icon::Delete),
+                None,
+                true,
+                ViewerAction::Photo(photo_menu::Action::Delete),
+            ));
+        }
+        if connected && deletable_everyone {
+            menu_items.push((
+                "Excluir para todos",
+                Some(Icon::Delete),
+                None,
+                true,
+                ViewerAction::Photo(photo_menu::Action::DeleteEveryone),
+            ));
+        }
+
+        // Top bar geometry, shared by the overlay and the ⋮ menu anchoring.
+        let top_h = 52.0;
+        let top_bar = Rect::from_min_max(screen.min, pos2(screen.right(), screen.top() + top_h));
+        let bar_cy = top_bar.center().y;
+        let mut bar_x = top_bar.right() - 12.0;
+        let (close_rect, more_rect, separator_rect, fit_rect, percent_rect, zoom_out_rect, zoom_in_rect) = {
+            let mut slot = |width: f32| {
+                bar_x -= width + 8.0;
+                Rect::from_center_size(pos2(bar_x + width * 0.5, bar_cy), vec2(width, 28.0))
+            };
+            (
+                slot(28.0),
+                slot(28.0),
+                slot(1.0),
+                slot(96.0),
+                slot(44.0),
+                slot(28.0),
+                slot(28.0),
+            )
+        };
+
+        // Tooltip order: above every app layer, including the Foreground
+        // date-pill painter that punches over Foreground modals.
+        egui::Area::new(egui::Id::unique("history_media_viewer"))
+            .order(egui::Order::Tooltip)
+            .anchor(Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .sense(egui::Sense::hover())
+            .show(ctx, |ui| {
+                ui.set_min_size(screen.size());
+
+                // The caption shares the message pipeline, entities and link
+                // spans included; spoilers render revealed.
+                let caption_width = (screen.width() - 88.0).clamp(220.0, 640.0);
+                let (caption, caption_links) = if !row.text.trim().is_empty() {
+                    let (job, links, _) = crate::rich_text::build_message_job_with_theme(
+                        ctx,
+                        &row.text,
+                        &row.entities,
+                        row.outgoing,
+                        true,
+                        caption_width,
+                        colors,
+                        1.0,
+                    );
+                    (Some(ui.fonts_mut(|fonts| fonts.layout_job(job))), links)
+                } else {
+                    (None, Vec::new())
+                };
+
+                let info_h = 26.0;
+                let filmstrip_h = if media.len() > 1 { 74.0 } else { 0.0 };
+                let caption_h = caption
+                    .as_ref()
+                    .map_or(0.0, |galley| galley.size().y.min(132.0) + 8.0);
+                let bottom_h = filmstrip_h + info_h + caption_h;
+                let image_area = Rect::from_min_max(
+                    pos2(screen.left(), screen.top() + top_h),
+                    pos2(screen.right(), screen.bottom() - bottom_h),
+                );
+
+                // The overlay surface spans the whole window, so clicks on
+                // empty lightbox space close the viewer like the backdrop of
+                // the old content-sized modal did; with the ⋮ menu open the
+                // first click only dismisses the menu.
+                let mut surface = ui.new_child(
+                    egui::UiBuilder::new().max_rect(screen).sense(egui::Sense::click()),
+                );
+                surface.set_min_size(screen.size());
+                // The scrim lives here rather than on a Modal backdrop, so it
+                // keeps covering every app layer (the date pill included).
+                surface
+                    .painter()
+                    .rect_filled(screen, 0.0, colors.media_viewer_scrim);
+                if surface.response().clicked() {
+                    if menu_open {
+                        menu_open = false;
+                    } else {
                         close = true;
                     }
-                    if let Some(next) = next
-                        && ui.button("›").clicked()
-                    {
-                        destination = Some(next);
-                    }
-                    if let Some(previous) = previous
-                        && ui.button("‹").clicked()
-                    {
-                        destination = Some(previous);
-                    }
-                });
-            });
-            ui.separator();
+                }
 
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(zoom > 1.0, egui::Button::new("−"))
+                let mut bar = ui.new_child(
+                    egui::UiBuilder::new().max_rect(top_bar).sense(egui::Sense::click()),
+                );
+                bar.painter()
+                    .rect_filled(top_bar, 0.0, colors.media_viewer_bar_bg);
+                bar.painter().text(
+                    pos2(top_bar.left() + 18.0, bar_cy),
+                    Align2::LEFT_CENTER,
+                    format!("{} de {}", position + 1, media.len()),
+                    appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION_STRONG),
+                    colors.window_fg,
+                );
+
+                if bar
+                    .put(
+                        close_rect,
+                        egui::Button::new(egui::RichText::new("×").size(18.0)),
+                    )
+                    .on_hover_text("Fechar")
+                    .clicked()
+                {
+                    close = true;
+                }
+
+                // The ⋮ menu button, tdesktop's lightbox actions entry point.
+                let more_id = egui::Id::unique("history-media-viewer-more");
+                let more_response = bar.interact(more_rect, more_id, egui::Sense::click());
+                if more_response.hovered() {
+                    bar.painter()
+                        .rect_filled(more_rect, 8.0, Color32::from_white_alpha(26));
+                }
+                crate::icons::draw(
+                    bar.painter(),
+                    more_rect.center(),
+                    Icon::More,
+                    17.0,
+                    colors.window_fg,
+                );
+
+                bar.painter().line_segment(
+                    [
+                        pos2(separator_rect.center().x, bar_cy - 11.0),
+                        pos2(separator_rect.center().x, bar_cy + 11.0),
+                    ],
+                    egui::Stroke::new(1.0, Color32::from_white_alpha(46)),
+                );
+
+                if bar
+                    .put(fit_rect, egui::Button::new("Ajustar"))
+                    .on_hover_text("Ajustar à tela")
+                    .clicked()
+                {
+                    zoom = 1.0;
+                    offset = egui::Vec2::ZERO;
+                }
+                bar.painter().text(
+                    percent_rect.center(),
+                    Align2::CENTER_CENTER,
+                    format!("{:.0}%", zoom * 100.0),
+                    appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
+                    colors.dialogs_date_fg,
+                );
+                if bar
+                    .put(zoom_out_rect, egui::Button::new("−"))
                     .on_hover_text("Reduzir zoom")
                     .clicked()
                 {
@@ -12593,8 +12881,8 @@ impl CacheChat {
                     offset *= new_zoom / zoom;
                     zoom = new_zoom;
                 }
-                if ui
-                    .add_enabled(zoom < 6.0, egui::Button::new("+"))
+                if bar
+                    .put(zoom_in_rect, egui::Button::new("+"))
                     .on_hover_text("Ampliar imagem")
                     .clicked()
                 {
@@ -12602,22 +12890,29 @@ impl CacheChat {
                     offset *= new_zoom / zoom;
                     zoom = new_zoom;
                 }
-                if ui.button("Ajustar à tela").clicked() {
-                    zoom = 1.0;
-                    offset = egui::Vec2::ZERO;
-                }
-                ui.weak(format!("{:.0}%", zoom * 100.0));
-            });
 
-            if let Some(image) = &image {
-                let natural = image.size_vec2().max(vec2(1.0, 1.0));
-                let available = vec2(max_width - 28.0, max_height - 204.0)
-                    .max(vec2(120.0, 120.0));
-                let fit_scale = (available.x / natural.x)
-                    .min(available.y / natural.y);
-                let fit_size = natural * fit_scale;
-                let (area, response) =
-                    ui.allocate_exact_size(available, egui::Sense::click_and_drag());
+                if more_response.clicked() {
+                    menu_open = !menu_open;
+                }
+                // Screenshot fixture: open the menu straight away once.
+                if viewer_menu_fixture {
+                    let seeded_id = menu_open_id.with("fixture-seeded");
+                    if bar.data(|data| data.get_temp::<bool>(seeded_id).is_none()) {
+                        bar.data_mut(|data| {
+                            data.insert_temp(seeded_id, true);
+                            data.insert_temp(menu_open_id, true);
+                        });
+                        menu_open = true;
+                    }
+                }
+
+                let mut image_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(image_area)
+                        .sense(egui::Sense::click_and_drag()),
+                );
+                let (area, response) = image_ui
+                    .allocate_exact_size(image_area.size(), egui::Sense::click_and_drag());
 
                 if response.dragged() {
                     offset += response.drag_delta();
@@ -12635,114 +12930,476 @@ impl CacheChat {
                     }
                 }
 
-                let scaled_size = fit_size * zoom;
-                let overflow = ((scaled_size - area.size()) * 0.5).max(egui::Vec2::ZERO);
-                offset.x = offset.x.clamp(-overflow.x, overflow.x);
-                offset.y = offset.y.clamp(-overflow.y, overflow.y);
-
-                let painter = ui.painter().with_clip_rect(area);
-                painter.rect_filled(area, 8.0, Color32::BLACK);
-                let image_rect = Rect::from_center_size(area.center() + offset, scaled_size);
-                painter.image(
-                    image.id(),
-                    image_rect,
-                    Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
-                    Color32::WHITE,
-                );
-                if response.dragged() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                } else if response.hovered() {
-                    ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
-                }
-            } else if row.kind == "sticker" {
-                let animated = Path::new(&row.file_name)
-                    .extension()
-                    .and_then(|extension| extension.to_str())
-                    .is_some_and(|extension| {
-                        matches!(extension.to_ascii_lowercase().as_str(), "tgs" | "webm")
-                    });
-                ui.add_space(96.0);
-                ui.vertical_centered(|ui| {
-                    ui.label(if animated {
-                        "Prévia animada indisponível"
+                let painter = image_ui.painter().with_clip_rect(area);
+                if let Some(image) = &image {
+                    let natural = image.size_vec2().max(vec2(1.0, 1.0));
+                    let quarter_turns = rotation % 4;
+                    let effective_natural = if quarter_turns % 2 == 1 {
+                        vec2(natural.y, natural.x)
                     } else {
-                        "Prévia do sticker indisponível"
-                    })
-                });
-                ui.add_space(96.0);
-            } else {
-                ui.add_space(48.0);
-                ui.vertical_centered(|ui| ui.label("Carregando mídia do histórico local…"));
-                ui.add_space(48.0);
-            }
+                        natural
+                    };
+                    let fit_scale = (area.width() / effective_natural.x)
+                        .min(area.height() / effective_natural.y);
+                    // The bounding box after the rotation, which the pan
+                    // offsets are clamped against.
+                    let effective_size = effective_natural * fit_scale * zoom;
+                    let overflow = ((effective_size - area.size()) * 0.5).max(egui::Vec2::ZERO);
+                    offset.x = offset.x.clamp(-overflow.x, overflow.x);
+                    offset.y = offset.y.clamp(-overflow.y, overflow.y);
 
-            if !strip.is_empty() {
-                ui.add_space(2.0);
-                egui::ScrollArea::horizontal()
-                    .id_salt("history-media-filmstrip")
-                    .max_height(64.0)
-                    .auto_shrink([false, true])
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            for (thumbnail_key, texture) in &strip {
-                                let (tile, response) =
-                                    ui.allocate_exact_size(vec2(58.0, 58.0), egui::Sense::click());
-                                let selected = *thumbnail_key == key;
-                                ui.painter().rect_filled(tile, 7.0, colors.dialogs_bg_active);
-                                if let Some(texture) = texture {
-                                    let inner = tile.shrink(4.0);
-                                    let size = texture.size_vec2().max(vec2(1.0, 1.0));
-                                    let scale = (inner.width() / size.x).min(inner.height() / size.y);
-                                    let image_rect = Rect::from_center_size(inner.center(), size * scale);
-                                    ui.painter().image(
-                                        texture.id(),
-                                        image_rect,
-                                        Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
-                                        Color32::WHITE,
-                                    );
-                                }
-                                ui.painter().rect_stroke(
-                                    tile,
-                                    7.0,
-                                    egui::Stroke::new(
-                                        if selected { 2.5 } else { 1.0 },
-                                        if selected { colors.window_active_text_fg } else { colors.border },
-                                    ),
-                                    egui::StrokeKind::Inside,
-                                );
-                                let response = response.on_hover_text(format!(
-                                    "{} de {}",
-                                    media.iter().position(|item| item == thumbnail_key).unwrap_or(0) + 1,
-                                    media.len()
-                                ));
-                                if response.clicked() {
-                                    destination = Some(*thumbnail_key);
+                    let (sin, cos) = match quarter_turns {
+                        1 => (1.0, 0.0),
+                        2 => (0.0, -1.0),
+                        3 => (-1.0, 0.0),
+                        _ => (0.0, 1.0),
+                    };
+                    let center = area.center() + offset;
+                    let (half_w, half_h) = if quarter_turns % 2 == 1 {
+                        (effective_size.y * 0.5, effective_size.x * 0.5)
+                    } else {
+                        (effective_size.x * 0.5, effective_size.y * 0.5)
+                    };
+                    let mut mesh = egui::Mesh::default();
+                    mesh.texture_id = image.id();
+                    for &(dx, dy, u, v) in &[
+                        (-half_w, -half_h, 0.0, 0.0),
+                        (half_w, -half_h, 1.0, 0.0),
+                        (half_w, half_h, 1.0, 1.0),
+                        (-half_w, half_h, 0.0, 1.0),
+                    ] {
+                        mesh.vertices.push(egui::epaint::Vertex {
+                            pos: center + vec2(dx * cos - dy * sin, dx * sin + dy * cos),
+                            uv: pos2(if flipped { 1.0 - u } else { u }, v),
+                            color: Color32::WHITE,
+                        });
+                    }
+                    mesh.indices.extend_from_slice(&[0, 1, 2, 0, 2, 3]);
+                    painter.add(mesh);
+                    if response.dragged() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+                    } else if response.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
+                    }
+                } else if row.kind == "sticker" {
+                    let animated = Path::new(&row.file_name)
+                        .extension()
+                        .and_then(|extension| extension.to_str())
+                        .is_some_and(|extension| {
+                            matches!(extension.to_ascii_lowercase().as_str(), "tgs" | "webm")
+                        });
+                    painter.text(
+                        area.center(),
+                        Align2::CENTER_CENTER,
+                        if animated {
+                            "Prévia animada indisponível"
+                        } else {
+                            "Prévia do sticker indisponível"
+                        },
+                        appearance::themed_font(ui.ctx(), appearance::STYLE_BODY),
+                        colors.window_fg,
+                    );
+                } else {
+                    painter.text(
+                        area.center(),
+                        Align2::CENTER_CENTER,
+                        "Carregando mídia do histórico local…",
+                        appearance::themed_font(ui.ctx(), appearance::STYLE_BODY),
+                        colors.window_fg,
+                    );
+                }
+
+                // Side chevrons, like tdesktop's neighbour navigation. Added
+                // after the image interact so the buttons win the hit test.
+                if let Some(previous) = previous {
+                    let rect = Rect::from_center_size(
+                        pos2(screen.left() + 26.0, image_area.center().y),
+                        vec2(36.0, 60.0),
+                    );
+                    if ui
+                        .put(rect, egui::Button::new(egui::RichText::new("‹").size(22.0)))
+                        .clicked()
+                    {
+                        destination = Some(previous);
+                    }
+                }
+                if let Some(next) = next {
+                    let rect = Rect::from_center_size(
+                        pos2(screen.right() - 26.0, image_area.center().y),
+                        vec2(36.0, 60.0),
+                    );
+                    if ui
+                        .put(rect, egui::Button::new(egui::RichText::new("›").size(22.0)))
+                        .clicked()
+                    {
+                        destination = Some(next);
+                    }
+                }
+
+                // Bottom band: caption over the info row over the filmstrip.
+                let bottom_top = screen.bottom() - bottom_h;
+                let bottom_bar =
+                    Rect::from_min_max(pos2(screen.left(), bottom_top), screen.max);
+                let band = ui.new_child(
+                    egui::UiBuilder::new().max_rect(bottom_bar).sense(egui::Sense::click()),
+                );
+                band.painter()
+                    .rect_filled(bottom_bar, 0.0, colors.media_viewer_bar_bg);
+
+                if let Some(galley) = &caption {
+                    let caption_rect = Rect::from_min_size(
+                        pos2(screen.left() + 24.0, bottom_top + 6.0),
+                        vec2(galley.size().x, galley.size().y.min(132.0)),
+                    );
+                    band.painter()
+                        .with_clip_rect(caption_rect)
+                        .galley(caption_rect.min, galley.clone(), colors.window_fg);
+                    // Link rects from the same galley, clickable like bubble text.
+                    let text = &galley.job.text;
+                    let chars =
+                        |bytes: usize| text.get(..bytes).map(|head| head.chars().count());
+                    let rows = galley.rows.iter().map(|row| row.rect()).collect::<Vec<_>>();
+                    for (index, link) in caption_links.iter().enumerate() {
+                        let (Some(start), Some(end)) = (chars(link.start), chars(link.end))
+                        else {
+                            continue;
+                        };
+                        let first = galley.pos_from_cursor(egui::text::CCursor::new(start));
+                        let last = galley.pos_from_cursor(egui::text::CCursor::new(end));
+                        // Lines the link wraps through span the whole row.
+                        let rect = rows
+                            .iter()
+                            .filter(|row| {
+                                row.top() >= first.min.y - 1.0
+                                    && row.bottom() <= last.max.y + 1.0
+                            })
+                            .fold(
+                                Rect::from_two_pos(
+                                    caption_rect.min + first.min.to_vec2(),
+                                    caption_rect.min + last.max.to_vec2(),
+                                ),
+                                |acc, row| acc.union(*row),
+                            );
+                        if !rect.is_positive() {
+                            continue;
+                        }
+                        let response = band.interact(
+                            rect,
+                            egui::Id::unique("history-viewer-caption-link").with(index),
+                            egui::Sense::click(),
+                        );
+                        if response.clicked() {
+                            ctx.open_url(egui::OpenUrl::new_tab(link.url.clone()));
+                        }
+                        if response.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                    }
+                }
+
+                let info_rect = Rect::from_min_max(
+                    pos2(screen.left() + 24.0, bottom_top + caption_h),
+                    pos2(screen.right() - 24.0, bottom_top + caption_h + info_h),
+                );
+                let mut info_parts = Vec::new();
+                if !row.sender_name.is_empty() {
+                    info_parts.push(row.sender_name.clone());
+                }
+                info_parts.push(local_time(row.date));
+                let dimensions = image
+                    .as_ref()
+                    .map(|image| image.size_vec2())
+                    .or_else(|| {
+                        (row.image_w > 0 && row.image_h > 0)
+                            .then(|| vec2(row.image_w as f32, row.image_h as f32))
+                    });
+                if let Some(size) = dimensions {
+                    info_parts.push(format!("{} × {}", size.x as i32, size.y as i32));
+                }
+                if row.file_size > 0 {
+                    info_parts.push(download_size(row.file_size as u64));
+                }
+                let info_font = appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION);
+                band.painter().text(
+                    pos2(info_rect.left(), info_rect.center().y),
+                    Align2::LEFT_CENTER,
+                    info_parts.join(" · "),
+                    info_font.clone(),
+                    colors.dialogs_date_fg,
+                );
+                if info_rect.width() > 560.0 {
+                    band.painter().text(
+                        pos2(info_rect.right(), info_rect.center().y),
+                        Align2::RIGHT_CENTER,
+                        "Role para ampliar · arraste para mover · Esc fecha · ← → navegam",
+                        info_font.clone(),
+                        colors.dialogs_date_fg,
+                    );
+                }
+
+                if filmstrip_h > 0.0 {
+                    let strip_top = bottom_top + caption_h + info_h;
+                    let strip_rect = Rect::from_min_max(
+                        pos2(screen.left(), strip_top),
+                        pos2(screen.right(), screen.bottom()),
+                    );
+                    let strip_pad = 12.0;
+                    let step = 66.0; // 58 tile + 8 gap
+                    let total_w = strip_pad * 2.0 + media.len() as f32 * step - 8.0;
+                    let view_w = strip_rect.width();
+                    let clamp_offset =
+                        |value: f32| value.clamp(0.0, (total_w - view_w).max(0.0));
+                    let centered = clamp_offset(
+                        strip_pad + position as f32 * step + 29.0 - view_w * 0.5,
+                    );
+                    if !filmstrip_offset.is_finite() {
+                        filmstrip_offset = centered;
+                    }
+                    // Recenter when the selection moved by any other path
+                    // (keys, chevrons, thumbnails).
+                    let centered_for = band
+                        .data(|data| {
+                            data.get_temp::<Option<MediaKey>>(filmstrip_offset_id.with("centered"))
+                        })
+                        .flatten();
+                    if centered_for != Some(key) {
+                        filmstrip_offset = centered;
+                        band.data_mut(|data| {
+                            data.insert_temp(filmstrip_offset_id.with("centered"), Some(key))
+                        });
+                    }
+                    let response = band.interact(
+                        strip_rect,
+                        filmstrip_offset_id.with("band"),
+                        egui::Sense::click_and_drag(),
+                    );
+                    if response.dragged() {
+                        filmstrip_offset = clamp_offset(
+                            filmstrip_offset - response.drag_delta().x,
+                        );
+                    }
+                    if response.hovered() {
+                        let scroll = ctx.input(|input| input.smooth_scroll_delta.y);
+                        if scroll.abs() > f32::EPSILON {
+                            filmstrip_offset = clamp_offset(filmstrip_offset + scroll);
+                        }
+                    }
+                    let painter = band.painter().with_clip_rect(strip_rect);
+                    let visible = ((view_w / step).ceil() as usize).saturating_add(2);
+                    let first = ((filmstrip_offset / step).floor().max(0.0) as usize)
+                        .saturating_sub(2);
+                    let last = (first + visible + 4).min(media.len());
+                    for index in first..last {
+                        let tile = Rect::from_min_size(
+                            pos2(
+                                strip_rect.left()
+                                    + strip_pad
+                                    + index as f32 * step
+                                    - filmstrip_offset,
+                                strip_rect.top() + 8.0,
+                            ),
+                            vec2(58.0, 58.0),
+                        );
+                        if !tile.intersects(strip_rect) {
+                            continue;
+                        }
+                        // The viewport window prefetches thumbnails; tiles
+                        // further out are placeholders until scrolled to.
+                        let media_key = media[index];
+                        if let Some(candidate) = self
+                            .history
+                            .iter()
+                            .find(|row| (row.peer_id, row.id) == media_key)
+                            && let Some(texture) =
+                                self.pictures.get(&self.request, candidate)
+                        {
+                            painter.rect_filled(tile, 7.0, colors.dialogs_bg_active);
+                            let inner = tile.shrink(4.0);
+                            let size = texture.size_vec2().max(vec2(1.0, 1.0));
+                            let scale =
+                                (inner.width() / size.x).min(inner.height() / size.y);
+                            painter.image(
+                                texture.id(),
+                                Rect::from_center_size(inner.center(), size * scale),
+                                Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+                                Color32::WHITE,
+                            );
+                        }
+                        painter.rect_stroke(
+                            tile,
+                            7.0,
+                            egui::Stroke::new(
+                                if index == position { 2.5 } else { 1.0 },
+                                if index == position {
+                                    colors.window_active_text_fg
+                                } else {
+                                    colors.border
+                                },
+                            ),
+                            egui::StrokeKind::Inside,
+                        );
+                        let tile_response = band.interact(
+                            tile,
+                            filmstrip_offset_id.with(("tile", index)),
+                            egui::Sense::click(),
+                        )
+                        .on_hover_text(format!("{} de {}", index + 1, media.len()));
+                        if tile_response.clicked() {
+                            destination = Some(media_key);
+                        }
+                    }
+                }
+            });
+        ctx.data_mut(|data| {
+            data.insert_temp(filmstrip_offset_id.with("offset"), filmstrip_offset)
+        });
+
+        // The ⋮ menu, a sibling Tooltip area so it stacks with the overlay
+        // above every app layer (egui menu popups are Foreground areas and
+        // would fall under Foreground painters like the history date pill).
+        if menu_open && !menu_items.is_empty() {
+            let style = theme.photo_menu;
+            let menu_width = style.width;
+            let menu_height = 2.0 * f32::from(style.padding)
+                + menu_items.len() as f32 * style.row_height
+                + (menu_items.len() as f32 - 1.0).max(0.0) * 2.0;
+            let menu_pos = pos2(
+                (more_rect.right() - menu_width).max(screen.left() + 8.0),
+                (more_rect.bottom() + 4.0)
+                    .min(screen.bottom() - menu_height - 8.0),
+            );
+            let picked = egui::Area::new(egui::Id::unique("history-media-viewer-menu"))
+                .order(egui::Order::Tooltip)
+                .fixed_pos(menu_pos)
+                .constrain(true)
+                .show(ctx, |ui| {
+                    ui.set_width(menu_width);
+                    photo_menu::popup_frame(ctx)
+                        .show(ui, |ui| {
+                            ui.set_min_width(menu_width - 2.0 * f32::from(style.padding));
+                            ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+                            let mut picked = None;
+                            for (index, (label, icon, glyph, danger, _)) in
+                                menu_items.iter().enumerate()
+                            {
+                                if picked.is_none()
+                                    && Self::viewer_menu_row(
+                                        ui,
+                                        label,
+                                        *icon,
+                                        *glyph,
+                                        *danger,
+                                        style,
+                                    )
+                                {
+                                    picked = Some(index);
                                 }
                             }
-                        });
-                    });
+                            picked
+                        })
+                        .inner
+                })
+                .inner;
+            if let Some(index) = picked {
+                match menu_items.swap_remove(index).4 {
+                    ViewerAction::Rotate => rotation = (rotation + 1) % 4,
+                    ViewerAction::Flip => flipped = !flipped,
+                    ViewerAction::Photo(action) => menu_action = Some(action),
+                }
+                menu_open = false;
             }
-
-            if !row.text.trim().is_empty() {
-                ui.separator();
-                ui.add(egui::Label::new(egui::RichText::new(&row.text).color(colors.window_fg)).wrap());
+        }
+        ctx.data_mut(|data| {
+            if menu_open {
+                data.insert_temp(menu_open_id, true);
+            } else {
+                data.remove::<bool>(menu_open_id);
             }
-            ui.horizontal(|ui| {
-                ui.label(local_time(row.date));
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.weak("Role para ampliar · arraste para mover · Esc fecha · ← → navegam")
-                });
-            });
         });
-        if close || modal.should_close() {
+        if close {
             self.media_viewer = None;
             self.media_viewer_transform.reset(None);
+            ctx.data_mut(|data| {
+                data.remove::<bool>(menu_open_id);
+            });
         } else if let Some(destination) = destination {
             self.media_viewer = Some(destination);
         } else {
-            self.media_viewer_transform.key = Some(key);
-            self.media_viewer_transform.zoom = zoom;
-            self.media_viewer_transform.offset = offset;
+            if let Some(action) = menu_action {
+                // Forward and delete hand over to their own windows, so the
+                // lightbox closes first, like tdesktop's.
+                if matches!(
+                    action,
+                    photo_menu::Action::Forward
+                        | photo_menu::Action::Delete
+                        | photo_menu::Action::DeleteEveryone
+                ) {
+                    self.media_viewer = None;
+                    self.media_viewer_transform.reset(None);
+                }
+                if connected
+                    && let Some(index) = self
+                        .history
+                        .iter()
+                        .position(|row| (row.peer_id, row.id) == key)
+                {
+                    self.photo_action(index, action, ctx);
+                }
+            }
+            if self.media_viewer.is_some() {
+                self.media_viewer_transform.key = Some(key);
+                self.media_viewer_transform.zoom = zoom;
+                self.media_viewer_transform.offset = offset;
+                self.media_viewer_transform.rotation = rotation;
+                self.media_viewer_transform.flipped = flipped;
+            }
+        }
+    }
+
+    /// One ⋮ row in the lightbox menu, painted with the photo-menu metrics so
+    /// the two menus read as one (`photo_menu` is reused read-only here).
+    fn viewer_menu_row(
+        ui: &mut Ui,
+        label: &str,
+        icon: Option<Icon>,
+        glyph: Option<MenuGlyph>,
+        danger: bool,
+        style: crate::theme::PhotoMenuStyle,
+    ) -> bool {
+        let (row, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), style.row_height), egui::Sense::click());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+        let active = response.hovered() || response.has_focus();
+        let color = if danger { style.danger } else { style.text };
+        let icon_color = if danger {
+            style.danger
+        } else if active {
+            style.accent
+        } else {
+            style.muted
+        };
+        let painter = ui.painter();
+        if active {
+            painter.rect_filled(row, style.row_radius, style.hover);
+        }
+        let icon_center = pos2(row.left() + 18.0, row.center().y);
+        if let Some(icon) = icon {
+            crate::icons::draw(painter, icon_center, icon, 16.5, icon_color);
+        } else if let Some(glyph) = glyph {
+            draw_menu_glyph(painter, icon_center, glyph, icon_color);
+        }
+        painter.text(
+            pos2(row.left() + 38.0, row.center().y),
+            Align2::LEFT_CENTER,
+            label,
+            appearance::themed_font(ui.ctx(), appearance::STYLE_MENU),
+            color,
+        );
+        if response.clicked() {
+            ui.close();
+            true
+        } else {
+            false
         }
     }
 

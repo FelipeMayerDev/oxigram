@@ -5298,6 +5298,8 @@ pub struct CacheChat {
     passcode_settings_fixture: bool,
     last_user_activity: Instant,
     drawer_open: bool,
+    about_open: bool,
+    about_fixture: bool,
     settings_open: bool,
     settings_search: String,
     settings_general: bool,
@@ -5604,6 +5606,7 @@ impl CacheChat {
         tray_menu_fixture: bool,
         responsive_columns_fixture: bool,
         send_as_fixture: bool,
+        about_fixture: bool,
         passcode_settings_fixture: bool,
         scheduled_message_fixture: bool,
     ) -> Self {
@@ -5695,6 +5698,7 @@ impl CacheChat {
             || tray_menu_fixture
             || history_scrollbar_fixture
             || send_as_fixture
+            || about_fixture
             || scheduled_message_fixture
             || folder_editor_fixture;
         let sticker_fixture_without_isolated_home = sticker_history_fixture
@@ -5730,6 +5734,7 @@ impl CacheChat {
             || tray_menu_fixture
             || responsive_columns_fixture
             || send_as_fixture
+            || about_fixture
             || scheduled_message_fixture
             || folder_editor_fixture
         {
@@ -5910,6 +5915,8 @@ impl CacheChat {
             passcode_settings_fixture,
             last_user_activity: Instant::now(),
             drawer_open: false,
+            about_open: about_fixture,
+            about_fixture,
             settings_open: settings_fixture
                 || blocked_users_fixture
                 || autostart_settings_fixture
@@ -6444,6 +6451,9 @@ impl CacheChat {
             app.pinned = Pinned::default();
             app.history_established = true;
             app.history_latest_id = app.history.last().map(|row| row.id);
+            app.filter();
+            app.more = false;
+        } else if about_fixture {
             app.filter();
             app.more = false;
         } else if synthetic_fixture && !passcode_lock_fixture && !notifications_fixture {
@@ -12123,6 +12133,22 @@ impl CacheChat {
                                     self.settings_search.clear();
                                     self.settings_open = true;
                                 }
+                                if drawer_row(
+                                    ui,
+                                    "drawer-about",
+                                    Icon::InfoSidebar,
+                                    "Sobre o Oxigram",
+                                    can_interact,
+                                    None,
+                                    false,
+                                    opacity,
+                                    None,
+                                )
+                                .clicked()
+                                {
+                                    self.drawer_open = false;
+                                    self.about_open = true;
+                                }
                                 #[cfg(target_os = "linux")]
                                 {
                                     let enabled = can_interact && self.connected;
@@ -12231,6 +12257,12 @@ impl CacheChat {
                         );
                     });
             });
+    }
+
+    fn about_dialog(&mut self, ctx: &egui::Context) {
+        if self.about_open && crate::about_dialog::show(ctx, self.about_fixture) {
+            self.about_open = false;
+        }
     }
 
     fn logout_confirmation(&mut self, ctx: &egui::Context) {
@@ -16662,6 +16694,7 @@ impl eframe::App for CacheChat {
         let can_use_chat_shortcut = !self.search_open
             && !self.global_search_open
             && !self.shortcuts_open
+            && !self.about_open
             && !self.settings_open
             && !self.drawer_open
             && !self.chat_menu_open
@@ -16897,6 +16930,7 @@ impl eframe::App for CacheChat {
         self.unblock_confirmation_window(ui.ctx());
         self.chat_context_confirmation_window(ui.ctx());
         self.folder_editor_window(ui.ctx());
+        self.about_dialog(ui.ctx());
         if let Some((message, expires)) = self.notice.as_ref() {
             if let Some(remaining) = expires.checked_duration_since(Instant::now()) {
                 ui.ctx().request_repaint_after(remaining);
@@ -16921,7 +16955,11 @@ impl eframe::App for CacheChat {
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
-        if self.proxy_settings_fixture || self.notifications_fixture || self.tray_menu_fixture {
+        if self.about_fixture
+            || self.proxy_settings_fixture
+            || self.notifications_fixture
+            || self.tray_menu_fixture
+        {
             return;
         }
         eframe::set_value(

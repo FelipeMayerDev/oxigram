@@ -9,17 +9,39 @@ the existing `Icon` API.
 
 Imported source files:
 
+- `chat/large_user_tag.svg` (`Icon::Contact`)
 - `chat/menu_sidebar1.svg` (`Icon::InfoSidebar`)
-- `profile/edit_info.svg` (`Icon::Edit`)
-- `menu/rich/link.svg` (`Icon::Link`)
+- `chat/mini_roll.svg` (`Icon::Dice`)
+- `chat/refresh.svg` (`Icon::Refresh`)
+- `dialogs/dialogs_chatlist_mention.svg` (`Icon::MentionAt`)
+- `folders/svg/folders_all.svg` (`Icon::AllChats`)
+- `folders/svg/folders_custom.svg` (`Icon::Folder`)
+- `folders/svg/folders_private.svg` (`Icon::Lock`)
+- `folders/svg/section_settings.svg` (`Icon::Settings`)
+- `local_storage/documents.svg` (`Icon::File`)
+- `local_storage/photos.svg` (`Icon::Photo`)
+- `local_storage/stickers.svg` (`Icon::Sticker`)
+- `local_storage/videos.svg` (`Icon::Video`)
+- `menu/rich/audio.svg` (`Icon::Audio`)
+- `menu/rich/cancel.svg` (`Icon::Close`)
 - `menu/rich/emoji.svg` (`Icon::Emoji`)
+- `menu/rich/link.svg` (`Icon::Link`)
+- `menu/rich/location.svg` (`Icon::Location`)
 - `menu/rich/media_add.svg` (`Icon::Attach`)
+- `menu/rich/save.svg` (`Icon::SaveCheck`)
 - `menu/rich/send.svg` (`Icon::Send`)
+- `poll/general/outline_poll_add.svg` (`Icon::Poll`)
+- `profile/edit_info.svg` (`Icon::Edit`)
+- `profile/leave.svg` (`Icon::Leave`)
+- `profile/mute.svg` and `profile/unmute.svg` (`Icon::Mute`, `Icon::Unmute`)
+- `profile/report.svg` (`Icon::Report`)
 - `wallet/menu_bars.svg` (`Icon::Menu`)
 
-The selected upstream revision has no matching SVGs for message reply, forward,
-copy, delete, pin, or read/unread actions. Those icons keep their existing
-drawings; no raster or third-party replacements are included.
+At the selected upstream revision, the remaining action icons (search, back,
+more, pin, unpin, archive, read state, mic, bot commands, schedule, reply,
+forward, copy, save image, select, delete, clear, GIF, and the chat-type
+glyphs) exist only as PNG. Those icons keep their existing drawings; no raster
+or third-party replacements are included.
 
 The Telegram Desktop authors' copyright and licensing notice is preserved in
 [`LEGAL`](LEGAL), and the upstream GPL license text and OpenSSL exception are

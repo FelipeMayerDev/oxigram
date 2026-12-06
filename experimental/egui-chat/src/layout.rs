@@ -187,6 +187,11 @@ pub struct Preferences {
     pub wallpaper_pattern: bool,
     /// Index into `appearance`'s built-in background list; 0 is the Telegram pattern.
     pub wallpaper_index: u8,
+    /// Most recently used emoji from the composer picker, newest first.
+    /// tdesktop keeps the recents list at roughly 18 entries.
+    pub emoji_recents: Vec<String>,
+    /// Selected emoji skin tone: 0 is the default yellow, 1-5 the Unicode tone levels.
+    pub emoji_skin_tone: u8,
     pub interface_scale: Option<u32>,
     pub proxies: Vec<oxigram_core::proxy::ProxyConfig>,
     pub desktop_notifications: bool,
@@ -210,6 +215,8 @@ impl Default for Preferences {
             large_emoji: false,
             wallpaper_pattern: false,
             wallpaper_index: 0,
+            emoji_recents: Vec::new(),
+            emoji_skin_tone: 0,
             interface_scale: None,
             proxies: Vec::new(),
             desktop_notifications: true,

@@ -5222,6 +5222,61 @@ fn drawer_separator(ui: &mut Ui, opacity: f32) {
     );
 }
 
+/// Crescent-moon glyph for the Night mode row; `icons.rs` is outside the drawer
+/// region and has no moon. The cut circle uses the panel background, which is
+/// exact because a disabled row never paints the hover highlight.
+fn drawer_moon_glyph(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32, bg: Color32) {
+    painter.circle_filled(center, radius, color);
+    painter.circle_filled(center + vec2(radius * 0.45, -radius * 0.3), radius * 0.85, bg);
+}
+
+/// tdesktop's main-menu Night mode row with its toggle at the right edge. The
+/// app is dark-only, so the switch renders on and disabled; the hover note
+/// explains why instead of faking a working light theme.
+fn drawer_night_mode_row(ui: &mut Ui, opacity: f32, hint: &'static str) -> egui::Response {
+    let theme = crate::theme::current(ui.ctx());
+    let colors = theme.colors;
+    let (rect, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), theme.metrics.menu_row_height),
+        egui::Sense::hover(),
+    );
+    let response =
+        ui.interact(rect, ui.scope_id().with("drawer-night-mode"), egui::Sense::hover());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, false, "Modo noturno")
+    });
+    let dim = colors.window_sub_text_fg.gamma_multiply(opacity);
+    drawer_moon_glyph(
+        ui.painter(),
+        pos2(rect.left() + 25.0, rect.center().y),
+        9.0,
+        dim.gamma_multiply(0.58),
+        colors.window_bg,
+    );
+    ui.painter().text(
+        pos2(rect.left() + 48.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        "Modo noturno",
+        appearance::themed_font(ui.ctx(), appearance::STYLE_MENU),
+        dim.gamma_multiply(0.66),
+    );
+    let toggle = Rect::from_center_size(
+        pos2(rect.right() - 30.0, rect.center().y),
+        vec2(34.0, 18.0),
+    );
+    ui.painter().rect_filled(
+        toggle,
+        9,
+        colors.window_active_text_fg.gamma_multiply(opacity * 0.6),
+    );
+    ui.painter().circle_filled(
+        pos2(toggle.right() - 9.0, toggle.center().y),
+        7.0,
+        colors.active_button_fg.gamma_multiply(opacity * 0.8),
+    );
+    response.on_hover_text(hint)
+}
+
 
 /// The Settings section list in tdesktop's order. Stickers has no Oxigram
 /// counterpart yet; Proxy lives under Advanced like upstream.
@@ -14965,13 +15020,32 @@ impl CacheChat {
                         ui.set_min_size(vec2(DRAWER_WIDTH, viewport.height()));
                         ui.set_max_size(vec2(DRAWER_WIDTH, viewport.height()));
                         let opacity = progress;
-                        let (header, _) = ui.allocate_exact_size(
+                        let can_interact = self.drawer_open && progress > 0.95;
+                        let account = self.my_account.clone();
+                        // The header is tdesktop's account entry: clicking it opens My Account.
+                        let header_enabled = account.is_some() && can_interact;
+                        let (header, header_response) = ui.allocate_exact_size(
                             vec2(DRAWER_WIDTH, 138.0),
-                            egui::Sense::hover(),
+                            if header_enabled {
+                                egui::Sense::click()
+                            } else {
+                                egui::Sense::hover()
+                            },
                         );
+                        header_response.widget_info(|| {
+                            egui::WidgetInfo::labeled(egui::Role::Button, header_enabled, "My Account")
+                        });
+                        if header_enabled && header_response.hovered() {
+                            ui.painter().rect_filled(
+                                header,
+                                0,
+                                colors.window_bg_over.gamma_multiply(opacity),
+                            );
+                            ui.ctx()
+                                .set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
                         let painter = ui.painter();
                         let avatar = pos2(header.left() + 38.0, header.top() + 39.0);
-                        let account = self.my_account.clone();
                         let (name, handle) = match account.as_ref() {
                             Some(account) => (
                                 account.name.clone(),
@@ -15017,8 +15091,15 @@ impl CacheChat {
                             appearance::themed_font(ui.ctx(), appearance::STYLE_SMALL),
                             colors.window_sub_text_fg.gamma_multiply(opacity),
                         );
+                        if header_enabled && header_response.clicked() {
+                            self.drawer_open = false;
+                            self.clear_settings_sections();
+                            self.settings_open = true;
+                            self.settings_account = true;
+                            self.settings_home = false;
+                            self.settings_search.clear();
+                        }
 
-                        let can_interact = self.drawer_open && progress > 0.95;
                         egui::ScrollArea::vertical()
                             .id_salt("main-navigation-items")
                             .max_height((viewport.height() - 220.0).max(120.0))
@@ -15054,6 +15135,21 @@ impl CacheChat {
                                     .display_label();
                                 if drawer_row(
                                     ui,
+                                    "drawer-new-contact",
+                                    Icon::Contact,
+                                    "Novo contato",
+                                    can_interact,
+                                    None,
+                                    false,
+                                    opacity,
+                                    None,
+                                )
+                                .clicked()
+                                {
+                                    self.open_contacts();
+                                }
+                                if drawer_row(
+                                    ui,
                                     "drawer-contacts",
                                     Icon::Contacts,
                                     "Contatos",
@@ -15066,6 +15162,22 @@ impl CacheChat {
                                 .clicked()
                                 {
                                     self.open_contacts();
+                                }
+                                if drawer_row(
+                                    ui,
+                                    "drawer-saved-messages",
+                                    Icon::Saved,
+                                    "Mensagens salvas",
+                                    can_interact,
+                                    None,
+                                    false,
+                                    opacity,
+                                    None,
+                                )
+                                .clicked()
+                                {
+                                    self.drawer_open = false;
+                                    self.open_shortcut_chat(0);
                                 }
 
                                 drawer_separator(ui, opacity);
@@ -15092,19 +15204,38 @@ impl CacheChat {
                                     self.drawer_open = false;
                                     self.refresh();
                                 }
-                                if drawer_row(
+                                // Same convention as the archive bar in the list: the
+                                // number of archived chats with unread messages, as a
+                                // badge in place of the shortcut label while it is set.
+                                let archived_unread = self
+                                    .dialogs
+                                    .iter()
+                                    .filter(|row| row.archived && row.unread > 0)
+                                    .count() as i32;
+                                let archived_trailing: Option<&str> =
+                                    if archived_unread > 0 { None } else { Some(&archived_shortcut) };
+                                let archived_response = drawer_row(
                                     ui,
                                     "drawer-archived",
                                     Icon::Archive,
                                     "Arquivados",
                                     can_interact,
-                                    Some(&archived_shortcut),
+                                    archived_trailing,
                                     false,
                                     opacity,
                                     None,
-                                )
-                                .clicked()
-                                {
+                                );
+                                if archived_unread > 0 {
+                                    crate::widgets::badge(
+                                        ui.painter(),
+                                        archived_response.rect.right() - 13.0,
+                                        archived_response.rect.center().y,
+                                        archived_unread,
+                                        false,
+                                        crate::theme::current(ui.ctx()),
+                                    );
+                                }
+                                if archived_response.clicked() {
                                     self.drawer_open = false;
                                     self.open_archived_chats();
                                 }
@@ -15143,6 +15274,14 @@ impl CacheChat {
                                     self.settings_open = true;
                                     self.settings_home = true;
                                 }
+                                // tdesktop's Night mode row: the switch reflects the
+                                // dark-only app honestly (on, but cannot be changed).
+                                let response = drawer_night_mode_row(
+                                    ui,
+                                    opacity,
+                                    "O tema claro não está disponível nesta visualização.",
+                                );
+                                drop(response);
                                 if drawer_row(
                                     ui,
                                     "drawer-about",

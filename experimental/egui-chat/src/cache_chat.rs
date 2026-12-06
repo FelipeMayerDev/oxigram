@@ -3544,6 +3544,7 @@ fn online_worker(
                     )
                     .await;
                     sink.publish(Update::SentAttachments { peer, result });
+                });
             }
             Request::PickAttachment { peer, media_only } => {
                 let title = if media_only {
@@ -9740,81 +9741,9 @@ impl CacheChat {
             }
         }
         let queued_attachments = self.attachments.get(&peer).cloned().unwrap_or_default();
-<<<<<<< HEAD
-        let mut remove_attachment = None;
-        if can_attach && !queued_attachments.is_empty() {
-            if queued_attachments.len() == 1 {
-                let name = queued_attachments[0]
-                    .file_name()
-                    .map(|name| name.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "arquivo".to_owned());
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(format!("Anexo · {name}"));
-                    if ui.button("Remover").clicked() {
-                        remove_attachment = Some(0);
-                    }
-                });
-            } else {
-                egui::Frame::new()
-                    .fill(theme.colors.input_bg)
-                    .stroke(egui::Stroke::new(1.0, theme.colors.border))
-                    .corner_radius(8.0)
-                    .inner_margin(egui::Margin::same(8))
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "Prévia · {} arquivos",
-                                    queued_attachments.len()
-                                ))
-                                .strong(),
-                            );
-                            ui.label(
-                                egui::RichText::new("Legenda compartilhada abaixo")
-                                    .small()
-                                    .color(theme.colors.muted),
-                            );
-                        });
-                        ui.horizontal_wrapped(|ui| {
-                            for (index, path) in queued_attachments.iter().enumerate() {
-                                egui::Frame::new()
-                                    .fill(theme.colors.active_bg)
-                                    .corner_radius(6.0)
-                                    .inner_margin(egui::Margin::symmetric(7, 3))
-                                    .show(ui, |ui| {
-                                        ui.horizontal(|ui| {
-                                            let name = path
-                                                .file_name()
-                                                .map(|name| name.to_string_lossy())
-                                                .unwrap_or_else(|| "arquivo".into());
-                                            ui.add(egui::Label::new(name).truncate());
-                                            if ui
-                                                .small_button("×")
-                                                .on_hover_text("Remover este arquivo")
-                                                .clicked()
-                                            {
-                                                remove_attachment = Some(index);
-                                            }
-                                        });
-                                    });
-                            }
-                        });
-                    });
-            }
+        if send_as_id.is_some() && !queued_attachments.is_empty() {
+            ui.weak("A seleção de remetente vale para texto; remova os anexos para enviar.");
         }
-        if let Some(index) = remove_attachment {
-            let remove_queue = if let Some(queue) = self.attachments.get_mut(&peer) {
-                if index < queue.len() {
-                    queue.remove(index);
-                }
-                queue.is_empty()
-            } else {
-                false
-            };
-            if remove_queue {
-                self.attachments.remove(&peer);
-            }
-=======
         if send_as_id.is_some() && !queued_attachments.is_empty() {
             ui.weak("A seleção de remetente vale para texto; remova os anexos para enviar.");
         }
@@ -9843,7 +9772,6 @@ impl CacheChat {
                 peer,
                 index,
             );
->>>>>>> origin/main
         }
         let mut begin_voice = false;
         ui.horizontal_centered(|ui| {

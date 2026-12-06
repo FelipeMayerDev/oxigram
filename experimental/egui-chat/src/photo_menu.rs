@@ -1,4 +1,4 @@
-use eframe::egui::{self, Align2, Frame, Response, Sense, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, Align2, Frame, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
 
 use crate::appearance;
 use crate::theme::{self, PhotoMenuStyle};
@@ -16,14 +16,29 @@ pub enum Action {
     Report,
     Select,
     CopyText,
+    /// Copy the text with its typing-shortcut markers rebuilt, so pasting it
+    /// back into the composer keeps the formatting.
+    CopyFormatted,
+    /// Delete only for this account.
     Delete,
+    /// Delete for everyone (own messages outside channels).
+    DeleteEveryone,
     React(String),
+}
+
+/// A group item (like tdesktop's "Copy") that opens a small secondary menu.
+#[derive(Clone, Copy, PartialEq)]
+enum Group {
+    Copy,
+    Delete,
 }
 
 pub struct Options<'a> {
     pub reply: bool,
     pub edit: bool,
     pub pin: bool,
+    /// The message is pinned: the pin item becomes "Desafixar".
+    pub pinned: bool,
     pub export: bool,
     pub copy_image: bool,
     pub link: bool,
@@ -33,7 +48,13 @@ pub struct Options<'a> {
     pub select: bool,
     pub copy_text: bool,
     pub copy_label: &'a str,
+    /// A formatting-aware copy makes sense (the text carries markers the
+    /// composer's shortcuts round-trip).
+    pub copy_formatted: bool,
+    /// Delete for this account is allowed.
     pub delete: bool,
+    /// Delete for everyone is allowed (own messages outside channels).
+    pub delete_everyone: bool,
     pub reactions: &'a [String],
     pub mine: &'a [oxigram_core::store::chats::Reaction],
 }
@@ -51,13 +72,25 @@ pub fn show(response: &Response, options: Options<'_>, force_open: bool) -> Opti
     let theme = theme::current(&response.ctx);
     let style = theme.photo_menu;
     let expanded_id = response.id.with("expanded_reactions");
+    let open_group_id = response.id.with("open_group");
     if response.secondary_clicked() {
-        response
-            .ctx
-            .data_mut(|data| data.remove::<bool>(expanded_id));
+        response.ctx.data_mut(|data| {
+            data.remove::<bool>(expanded_id);
+            data.remove::<Group>(open_group_id);
+        });
     }
     let popup = egui::Popup::context_menu(response);
     let popup = if force_open {
+        // Previews (`--fixture-message-context-menu`) open with the copy
+        // submenu expanded, so screenshots show the grouping. A one-shot
+        // marker keeps later frames from reopening it once closed.
+        let seeded_id = response.id.with("preview_seeded");
+        response.ctx.data_mut(|data| {
+            if data.get_temp::<bool>(seeded_id).is_none() {
+                data.insert_temp(seeded_id, true);
+                data.insert_temp(open_group_id, Group::Copy);
+            }
+        });
         popup.open(true).anchor(response)
     } else {
         popup
@@ -69,74 +102,245 @@ pub fn show(response: &Response, options: Options<'_>, force_open: bool) -> Opti
         .show(|ui| {
             ui.set_min_width(style.width - 2.0 * f32::from(style.padding));
             ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+            let mut action = None;
             if let Some(reaction) =
                 reactions(ui, expanded_id, options.reactions, options.mine, style)
             {
                 return Some(Action::React(reaction));
             }
-            for (available, action, label, icon, danger) in [
-                (options.reply, Action::Reply, "Responder", Icon::Reply, false),
-                (options.edit, Action::Edit, "Editar", Icon::Edit, false),
-                (options.pin, Action::Pin, "Fixar", Icon::Pin, false),
-                (options.export, Action::Save, "Salvar como…", Icon::Save, false),
-                (
-                    options.copy_image,
-                    Action::CopyImage,
-                    "Copiar imagem",
-                    Icon::Copy,
-                    false,
-                ),
-                (
-                    options.copy_text,
-                    Action::CopyText,
-                    options.copy_label,
-                    Icon::Copy,
-                    false,
-                ),
-                (
-                    options.open_url,
-                    Action::OpenUrl,
-                    "Abrir link",
-                    Icon::Link,
-                    false,
-                ),
-                (
-                    options.link,
-                    Action::CopyLink,
-                    "Copiar link da mensagem",
-                    Icon::Link,
-                    false,
-                ),
-                (
-                    options.forward,
-                    Action::Forward,
-                    "Encaminhar…",
-                    Icon::Forward,
-                    false,
-                ),
-                (
-                    options.select,
-                    Action::Select,
-                    "Selecionar",
-                    Icon::Select,
-                    false,
-                ),
-                (
-                    options.report,
-                    Action::Report,
-                    "Denunciar…",
-                    Icon::Report,
-                    false,
-                ),
-                (options.delete, Action::Delete, "Excluir…", Icon::Delete, true),
-            ] {
-                if available && item(ui, label, icon, danger, style) {
-                    return Some(action);
-                }
+            if options.reply && action.is_none() {
+                action = item(ui, "Responder", Icon::Reply, false, style)
+                    .then_some(Action::Reply);
             }
-            None
+            if options.edit && action.is_none() {
+                action = item(ui, "Editar", Icon::Edit, false, style).then_some(Action::Edit);
+            }
+            if options.pin && action.is_none() {
+                // Like tdesktop, the item reflects the pinned state and the
+                // action toggles it.
+                let (label, icon) = if options.pinned {
+                    ("Desafixar", Icon::Unpin)
+                } else {
+                    ("Fixar", Icon::Pin)
+                };
+                action = item(ui, label, icon, false, style).then_some(Action::Pin);
+            }
+            if options.export && action.is_none() {
+                action = item(ui, "Salvar como…", Icon::Save, false, style)
+                    .then_some(Action::Save);
+            }
+            if action.is_none() {
+                action = copy_items(ui, response.id, &options, style);
+            }
+            if options.open_url && action.is_none() {
+                action = item(ui, "Abrir link", Icon::Link, false, style)
+                    .then_some(Action::OpenUrl);
+            }
+            if options.forward && action.is_none() {
+                action = item(ui, "Encaminhar…", Icon::Forward, false, style)
+                    .then_some(Action::Forward);
+            }
+            if options.select && action.is_none() {
+                action = item(ui, "Selecionar", Icon::Select, false, style)
+                    .then_some(Action::Select);
+            }
+            if options.report && action.is_none() {
+                action = item(ui, "Denunciar…", Icon::Report, false, style)
+                    .then_some(Action::Report);
+            }
+            if action.is_none() {
+                action = delete_items(ui, response.id, &options, style);
+            }
+            action
         })
         .and_then(|popup| popup.inner)
+}
+
+/// The copy actions as a flat item (one target) or a "Copiar" group opening
+/// a small secondary menu (tdesktop's copy submenu).
+fn copy_items(
+    ui: &mut Ui,
+    response_id: egui::Id,
+    options: &Options<'_>,
+    style: PhotoMenuStyle,
+) -> Option<Action> {
+    let mut targets = Vec::new();
+    if options.copy_text {
+        targets.push((options.copy_label, Icon::Copy, false, Action::CopyText));
+    }
+    if options.copy_formatted {
+        targets.push((
+            "Copiar com formatação",
+            Icon::Copy,
+            false,
+            Action::CopyFormatted,
+        ));
+    }
+    if options.copy_image {
+        targets.push(("Copiar imagem", Icon::Copy, false, Action::CopyImage));
+    }
+    if options.link {
+        targets.push((
+            "Copiar link da mensagem",
+            Icon::Link,
+            false,
+            Action::CopyLink,
+        ));
+    }
+    if targets.len() > 1 {
+        return match open_group(ui, response_id, Group::Copy, style) {
+            Some(rect) => submenu(ui, response_id, Group::Copy, rect, style, targets),
+            None => None,
+        };
+    }
+    match targets.pop() {
+        Some((label, icon, danger, action)) => {
+            item(ui, label, icon, danger, style).then_some(action)
+        }
+        None => None,
+    }
+}
+
+/// The delete actions: both variants under an "Excluir…" group when the
+/// message ownership allows deleting for everyone, a single item otherwise.
+fn delete_items(
+    ui: &mut Ui,
+    response_id: egui::Id,
+    options: &Options<'_>,
+    style: PhotoMenuStyle,
+) -> Option<Action> {
+    let mut targets = Vec::new();
+    if options.delete {
+        targets.push(("Excluir para mim", Icon::Delete, true, Action::Delete));
+    }
+    if options.delete_everyone {
+        targets.push((
+            "Excluir para todos",
+            Icon::Delete,
+            true,
+            Action::DeleteEveryone,
+        ));
+    }
+    if targets.len() > 1 {
+        return match open_group(ui, response_id, Group::Delete, style) {
+            Some(rect) => submenu(ui, response_id, Group::Delete, rect, style, targets),
+            None => None,
+        };
+    }
+    match targets.pop() {
+        Some((label, icon, danger, action)) => {
+            item(ui, label, icon, danger, style).then_some(action)
+        }
+        None => None,
+    }
+}
+
+/// Draws the group row and keeps the open secondary menu in egui's temp data.
+/// Hovering opens it when nothing else is open, and pointer clicks (touch
+/// included) keep it open, like egui's `SubMenu`; only the keyboard toggles,
+/// so a click cannot undo a hover-open. Returns the row rect while the group
+/// is open, to anchor the secondary menu.
+fn open_group(
+    ui: &mut Ui,
+    response_id: egui::Id,
+    group: Group,
+    style: PhotoMenuStyle,
+) -> Option<Rect> {
+    let state_id = response_id.with("open_group");
+    let mut open = ui.data(|data| data.get_temp::<Group>(state_id)) == Some(group);
+    let (response, rect) = group_item(ui, group_label(group), group_icon(group), open, style);
+    let nothing_open = ui.data(|data| data.get_temp::<Group>(state_id)).is_none();
+    let set_open = if response.clicked_by(egui::PointerButton::Primary) {
+        Some(true)
+    } else if response.clicked() {
+        // Keyboard or accessibility click: toggle.
+        Some(!open)
+    } else if response.hovered()
+        && nothing_open
+        && !response.is_pointer_button_down_on()
+    {
+        Some(true)
+    } else {
+        None
+    };
+    if let Some(set_open) = set_open {
+        ui.data_mut(|data| {
+            if set_open {
+                data.insert_temp(state_id, group);
+            } else {
+                data.remove::<Group>(state_id);
+            }
+        });
+        open = set_open;
+    }
+    open.then_some(rect)
+}
+
+fn group_label(group: Group) -> &'static str {
+    match group {
+        Group::Copy => "Copiar",
+        Group::Delete => "Excluir…",
+    }
+}
+
+fn group_icon(group: Group) -> Icon {
+    match group {
+        Group::Copy => Icon::Copy,
+        Group::Delete => Icon::Delete,
+    }
+}
+
+/// A small secondary menu beside the group row (tdesktop's submenu, without
+/// the stock `menu_button` widget). Clicks inside bubble the chosen action up;
+/// clicks outside close the parent menu, and with it this one.
+fn submenu(
+    ui: &mut Ui,
+    response_id: egui::Id,
+    group: Group,
+    rect: Rect,
+    style: PhotoMenuStyle,
+    targets: Vec<(&str, Icon, bool, Action)>,
+) -> Option<Action> {
+    let state_id = response_id.with("open_group");
+    let popup = egui::Popup::new(
+        response_id.with((group_label(group), "submenu")),
+        ui.ctx().clone(),
+        rect,
+        ui.layer_id(),
+    )
+    .open(true)
+    .kind(egui::PopupKind::Menu)
+    .align(egui::RectAlign::RIGHT_START)
+    .align_alternatives(&[
+        egui::RectAlign::LEFT_START,
+        egui::RectAlign::RIGHT_END,
+        egui::RectAlign::BOTTOM_START,
+    ])
+    .gap(4.0)
+    .width(style.width)
+    .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
+    .frame(popup_frame(ui.ctx()))
+    .show(|ui| {
+        ui.set_min_width(style.width - 2.0 * f32::from(style.padding));
+        ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+        // Escape closes only the secondary menu; consuming the key keeps the
+        // parent menu open, like tdesktop.
+        if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            ui.data_mut(|data| data.remove::<Group>(state_id));
+            return None;
+        }
+        for (label, icon, danger, target) in targets {
+            if item(ui, label, icon, danger, style) {
+                return Some(target);
+            }
+        }
+        None
+    });
+    let action = popup.and_then(|popup| popup.inner);
+    if action.is_some() {
+        ui.data_mut(|data| data.remove::<Group>(state_id));
+    }
+    action
 }
 
 fn reactions(
@@ -277,6 +481,57 @@ fn item(
     }
 }
 
+/// A group row that opens a secondary menu instead of firing an action:
+/// same metrics as `item`, plus a right-pointing arrow and it stays
+/// highlighted while its submenu is open.
+fn group_item(
+    ui: &mut Ui,
+    label: &str,
+    icon: Icon,
+    open: bool,
+    style: PhotoMenuStyle,
+) -> (Response, Rect) {
+    let (row, response) =
+        ui.allocate_exact_size(vec2(ui.available_width(), style.row_height), Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let active = open || response.hovered() || response.has_focus();
+    let icon_color = if active { style.accent } else { style.muted };
+    let painter = ui.painter();
+    if active {
+        painter.rect_filled(row, style.row_radius, style.hover);
+    }
+    icons::draw(
+        painter,
+        pos2(row.left() + 18.0, row.center().y),
+        icon,
+        16.5,
+        icon_color,
+    );
+    painter.text(
+        pos2(row.left() + 38.0, row.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        appearance::themed_font(ui.ctx(), appearance::STYLE_MENU),
+        style.text,
+    );
+    // The submenu arrow, like `SubMenuButton::arrow_shape`.
+    let arrow = Rect::from_center_size(
+        pos2(row.right() - 14.0, row.center().y),
+        vec2(5.0, 8.0),
+    );
+    let arrow_color = if active { style.accent } else { style.muted };
+    painter.add(egui::Shape::convex_polygon(
+        vec![
+            pos2(arrow.left(), arrow.top()),
+            pos2(arrow.left(), arrow.bottom()),
+            pos2(arrow.right(), row.center().y),
+        ],
+        arrow_color,
+        Stroke::NONE,
+    ));
+    (response, row)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -293,9 +548,21 @@ mod tests {
         }
     }
 
+    /// The app registers its themed fonts at startup (`appearance::apply`);
+    /// bare contexts need the menu style to paint the rows.
+    fn themed_menu_font(ctx: &egui::Context) {
+        ctx.all_styles_mut(|style| {
+            style.text_styles.insert(
+                egui::TextStyle::Name(crate::appearance::STYLE_MENU.into()),
+                egui::FontId::proportional(13.0),
+            );
+        });
+    }
+
     #[test]
     fn right_click_opens_the_photo_menu_and_selects_a_message() {
         let ctx = egui::Context::default();
+        themed_menu_font(&ctx);
         let photo = Rect::from_min_size(pos2(80.0, 60.0), vec2(200.0, 120.0));
         let mut selected = false;
         let mut frame = |events| {
@@ -314,6 +581,7 @@ mod tests {
                                 reply: true,
                                 edit: false,
                                 pin: true,
+                                pinned: false,
                                 export: true,
                                 copy_image: true,
                                 link: true,
@@ -323,7 +591,9 @@ mod tests {
                                 select: true,
                                 copy_text: false,
                                 copy_label: "Copiar legenda",
-                                delete: false,
+                                copy_formatted: false,
+                                delete: true,
+                                delete_everyone: true,
                                 reactions: &[],
                                 mine: &[],
                             },
@@ -356,8 +626,10 @@ mod tests {
                 .iter()
                 .find_map(|shape| find_label(&shape.shape, name))
         };
-        assert!(label("Copiar imagem").is_some());
-        assert!(label("Denunciar…").is_none());
+        assert!(label("Copiar").is_some(), "copy group row is visible");
+        assert!(label("Copiar imagem").is_none(), "copies live in the submenu");
+        assert!(label("Excluir…").is_some());
+        assert!(label("Excluir para mim").is_none());
         let target = label("Selecionar").expect("selection action is visible");
         frame(vec![
             egui::Event::PointerMoved(target),
@@ -365,5 +637,99 @@ mod tests {
         ]);
         frame(vec![click(target, egui::PointerButton::Primary, false)]);
         assert!(selected);
+    }
+
+    #[test]
+    fn copy_group_opens_a_submenu_whose_items_fire() {
+        let ctx = egui::Context::default();
+        themed_menu_font(&ctx);
+        let photo = Rect::from_min_size(pos2(80.0, 60.0), vec2(200.0, 120.0));
+        let mut action = None;
+        let mut frame = |events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 700.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    let response = ui.allocate_rect(photo, Sense::click());
+                    if let Some(chosen) = show(
+                        &response,
+                        Options {
+                            reply: false,
+                            edit: false,
+                            pin: false,
+                            pinned: false,
+                            export: false,
+                            copy_image: true,
+                            link: true,
+                            open_url: false,
+                            forward: false,
+                            report: false,
+                            select: false,
+                            copy_text: true,
+                            copy_label: "Copiar texto",
+                            copy_formatted: false,
+                            delete: false,
+                            delete_everyone: false,
+                            reactions: &[],
+                            mine: &[],
+                        },
+                        false,
+                    ) {
+                        action = Some(chosen);
+                    }
+                },
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let click = |pos, button, pressed| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let cursor = photo.center();
+        frame(vec![]);
+        frame(vec![
+            egui::Event::PointerMoved(cursor),
+            click(cursor, egui::PointerButton::Secondary, true),
+        ]);
+        frame(vec![click(cursor, egui::PointerButton::Secondary, false)]);
+        let popup = frame(vec![]);
+        let label = |name| {
+            popup
+                .shapes
+                .iter()
+                .find_map(|shape| find_label(&shape.shape, name))
+        };
+        let group = label("Copiar").expect("copy group row is visible");
+        frame(vec![
+            egui::Event::PointerMoved(group),
+            click(group, egui::PointerButton::Primary, true),
+        ]);
+        frame(vec![click(group, egui::PointerButton::Primary, false)]);
+        let popup = frame(vec![]);
+        let label = |name| {
+            popup
+                .shapes
+                .iter()
+                .find_map(|shape| find_label(&shape.shape, name))
+        };
+        assert!(
+            label("Copiar imagem").is_some(),
+            "submenu items render after opening the group",
+        );
+        let target = label("Copiar link da mensagem")
+            .expect("copy link item is in the submenu");
+        frame(vec![
+            egui::Event::PointerMoved(target),
+            click(target, egui::PointerButton::Primary, true),
+        ]);
+        frame(vec![click(target, egui::PointerButton::Primary, false)]);
+        frame(vec![]);
+        assert!(matches!(action, Some(Action::CopyLink)));
     }
 }

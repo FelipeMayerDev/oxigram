@@ -327,8 +327,9 @@ mod tests {
                                 reactions: &[],
                                 mine: &[],
                             },
+                            false,
                         ),
-                        Some(Action::Select)
+                        Some(Action::Select),
                     );
                 },
             );

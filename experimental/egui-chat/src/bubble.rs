@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use chrono::{Local, NaiveDate};
 use eframe::egui::{
-    self, Align2, Color32, CornerRadius, Galley, Rect, Shape, Stroke, TextureHandle,
-    Ui, pos2, vec2,
+    self, Align2, Color32, CornerRadius, Galley, Pos2, Rect, Shape, Stroke, TextFormat,
+    TextureHandle, Ui, pos2, text::CCursor, text::LayoutJob, vec2,
 };
 use oxigram_core::store::chats::{self, InlineButton, MessageRow, SpecialMediaDetails};
 
@@ -18,6 +18,7 @@ pub const UNREAD_DIVIDER_HEIGHT: f32 = 30.0;
 pub struct Bubble {
     pub width: f32,
     pub height: f32,
+    service_icon: Option<Icon>,
     pub buttons_height: f32,
     service: Option<Arc<Galley>>,
     sender: Option<Arc<Galley>>,
@@ -28,10 +29,14 @@ pub struct Bubble {
     body: Option<Arc<Galley>>,
     document_card: Option<DocumentCard>,
     special_media_card: Option<SpecialMediaCard>,
+    reply_thumb: bool,
     poll_card: Option<PollCard>,
     pub links: Vec<LinkSpan>,
+    marks: Vec<(usize, usize, &'static str)>,
+    spoiler_hidden: bool,
     pub has_spoiler: bool,
     preview: Vec<Arc<Galley>>,
+    comments: Option<Arc<Galley>>,
     voice_message: Option<VoiceMessage>,
     reactions: Vec<(String, String, f32, bool)>, // (emoji, display, pill_width, mine)
     meta: Arc<Galley>,
@@ -78,6 +83,8 @@ pub struct PaintOutput {
     pub audio_play_rect: Option<Rect>,
     pub audio_seek_rect: Option<Rect>,
     pub audio_speed_rect: Option<Rect>,
+    /// Copy button of each code block, with the code it copies.
+    pub copy_code: Vec<(Rect, String)>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -674,14 +681,34 @@ impl Bubble {
         };
         let unread_divider = unread_index == Some(index);
         if row.kind == "service" {
-            let text_width = (limit - 28.0).max(48.0);
-            let label = ui.painter().layout(
-                row.text.clone(),
-                appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
-                colors.window_fg,
-                text_width,
-            );
-            let width = (label.size().x + 24.0).clamp(72.0, limit).ceil();
+            let service_icon = service_icon(&row.text);
+            let icon_pad = if service_icon.is_some() { 18.0 } else { 0.0 };
+            let text_width = (limit - 28.0 - icon_pad).max(48.0);
+            let plain = TextFormat {
+                font_id: appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
+                color: colors.window_fg,
+                ..Default::default()
+            };
+            // The actor's name leads the line and takes their peer color.
+            let name_color = if row.outgoing {
+                colors.msg_in_service_fg
+            } else {
+                appearance::peer_name_color(&colors, row.sender_id.unwrap_or_default())
+            };
+            let mut job = LayoutJob::default();
+            job.wrap.max_width = text_width;
+            if let Some(rest) = row
+                .text
+                .strip_prefix(row.sender_name.as_str())
+                .filter(|_| !row.sender_name.is_empty())
+            {
+                job.append(&row.sender_name, 0.0, TextFormat { color: name_color, ..plain.clone() });
+                job.append(rest, 0.0, plain);
+            } else {
+                job.append(&row.text, 0.0, plain);
+            }
+            let label = ui.painter().layout_job(job);
+            let width = (label.size().x + 24.0 + icon_pad).clamp(72.0, limit).ceil();
             let height = (label.size().y + 12.0).max(28.0);
             let empty_meta = ui.painter().layout_no_wrap(
                 String::new(),
@@ -693,21 +720,26 @@ impl Bubble {
                 height,
                 buttons_height: 0.0,
                 service: Some(label),
+                service_icon,
                 sender: None,
                 rank: None,
                 reply_name: None,
                 reply_text: None,
                 reply_color: colors.msg_in_reply_bar_color,
+                reply_thumb: false,
                 body: None,
                 document_card: None,
                 special_media_card: None,
                 poll_card: None,
                 links: Vec::new(),
                 has_spoiler: false,
+                marks: Vec::new(),
+                spoiler_hidden: false,
                 preview: Vec::new(),
                 voice_message: None,
                 reactions: Vec::new(),
                 meta: empty_meta,
+                comments: None,
                 media: 0.0,
                 standalone_media: false,
                 day,
@@ -761,7 +793,7 @@ impl Bubble {
             )
         });
 
-        let (reply_name, reply_text, reply_color) = if let Some(reply_id) = row.reply_to_id {
+        let (reply_name, reply_text, reply_color, reply_thumb) = if let Some(reply_id) = row.reply_to_id {
             let target = rows
                 .binary_search_by_key(&reply_id, |r| r.id)
                 .ok()
@@ -773,6 +805,8 @@ impl Bubble {
             } else {
                 colors.msg_in_reply_bar_color
             };
+            let reply_thumb =
+                target.is_some_and(|t| t.image_w > 0 && t.image_h > 0 && t.kind != "sticker");
             let name = target
                 .map(|t| {
                     if t.sender_name.is_empty() {
@@ -797,7 +831,7 @@ impl Bubble {
                     }
                 })
                 .unwrap_or_else(|| "Mensagem original".into());
-            let r_w = (inner - 14.0).max(40.0);
+            let r_w = (inner - 14.0 - if reply_thumb { 48.0 } else { 0.0 }).max(40.0);
             (
                 Some(layout_plain(
                     name,
@@ -812,9 +846,10 @@ impl Bubble {
                     r_w,
                 )),
                 bar_color,
+                reply_thumb,
             )
         } else {
-            (None, None, colors.msg_in_reply_bar_color)
+            (None, None, colors.msg_in_reply_bar_color, false)
         };
 
         let is_sticker = row.kind == "sticker";
@@ -825,6 +860,7 @@ impl Bubble {
 
         let mut links = Vec::new();
         let mut has_spoiler = false;
+        let mut marks = Vec::new();
         let body = if !row.text.is_empty() {
             let message_scale = message_scale
                 * if large_emoji && rich_text::is_emoji_only(&row.text) {
@@ -844,6 +880,7 @@ impl Bubble {
             );
             links = found_links;
             has_spoiler = spoiler;
+            marks = rich_text::marked_spans(&row.text, &row.entities, row.outgoing, inner, colors);
             Some(ui.painter().layout_job(job))
         } else if row.kind != "document"
             && row.poll.is_none()
@@ -946,9 +983,13 @@ impl Bubble {
 
         // Metadata text: [↩ N  ][editada  ]HH:MM
         let mut meta_parts = Vec::new();
-        if row.comments > 0 {
-            meta_parts.push(format!("↩ {}", rich_text::format_compact_count(row.comments)));
-        }
+        let comments = (row.comments > 0).then(|| {
+            ui.painter().layout_no_wrap(
+                format!("↩ {}", rich_text::format_compact_count(row.comments)),
+                appearance::themed_font(ui.ctx(), appearance::STYLE_METADATA),
+                colors.window_active_text_fg,
+            )
+        });
         if row.edited {
             meta_parts.push("editada".to_owned());
         }
@@ -967,7 +1008,8 @@ impl Bubble {
                 meta_color,
             );
         let ticks_w = if row.outgoing { 16.0 } else { 0.0 };
-        let meta_total_w = meta.size().x + ticks_w;
+        let comments_w = comments.as_ref().map_or(0.0, |comments| comments.size().x + 14.0);
+        let meta_total_w = meta.size().x + ticks_w + comments_w;
 
         let standalone_media = has_media
             && body.is_none()
@@ -1111,9 +1153,7 @@ impl Bubble {
             if let Some(s) = &sender {
                 h += s.size().y + 3.0;
             }
-            if let (Some(rn), Some(rt)) = (&reply_name, &reply_text) {
-                h += rn.size().y + rt.size().y + 12.0;
-            }
+            h += reply_height(reply_name.as_ref(), reply_text.as_ref(), reply_thumb);
             if media > 0.0 && preview.is_empty() {
                 h += media + if body.is_some() { 6.0 } else { 4.0 };
             }
@@ -1164,21 +1204,26 @@ impl Bubble {
             height,
             buttons_height,
             service: None,
+            service_icon: None,
             sender,
             rank,
             reply_name,
             reply_text,
             reply_color,
+            reply_thumb,
             body,
             document_card,
             special_media_card,
             poll_card,
             links,
             has_spoiler,
+            marks,
+            spoiler_hidden: has_spoiler && !revealed_spoiler,
             preview,
             voice_message,
             reactions,
             meta,
+            comments,
             media,
             standalone_media,
             day,
@@ -1319,7 +1364,7 @@ impl Bubble {
             height += sender.size().y + 3.0;
         }
         if let (Some(reply_name), Some(reply_text)) = (&bubble.reply_name, &bubble.reply_text) {
-            height += reply_name.size().y + reply_text.size().y + 12.0;
+            height += reply_height(Some(reply_name), Some(reply_text), bubble.reply_thumb);
         }
         height += grid_height + if bubble.body.is_some() { 6.0 } else { 4.0 };
         if let Some(body) = &bubble.body {
@@ -1389,6 +1434,7 @@ impl Bubble {
         highlight_alpha: f32,
         theme: Theme,
         audio: AudioDisplay,
+        reply_image: Option<&TextureHandle>,
         album_media: Option<(&[MessageRow], &[Option<TextureHandle>])>,
     ) -> PaintOutput {
         let p = ui.painter();
@@ -1397,7 +1443,13 @@ impl Bubble {
         let mut top = top;
 
         if let Some(day) = &self.day {
-            paint_date_pill(p, history.center().x, top + 16.0, day, theme);
+            // The day pill fades out as it scrolls up under the sticky one.
+            let alpha = ((top + 16.0 - history.top()) / 20.0).clamp(0.0, 1.0);
+            if alpha > 0.0 {
+                let mut faded = p.clone();
+                faded.set_opacity(alpha);
+                paint_date_pill(&faded, history.center().x, top + 16.0, day, theme);
+            }
             top += 38.0;
         }
         if self.unread_divider {
@@ -1411,11 +1463,16 @@ impl Bubble {
                 vec2(self.width, self.height),
             );
             p.rect_filled(rect, 12, colors.msg_service_bg);
+            let icon_pad = self.service_icon.map_or(0.0, |_| 18.0);
+            let text_x = rect.center().x - (label.size().x + icon_pad) * 0.5;
             p.galley(
-                rect.center() - label.size() * 0.5,
+                pos2(text_x + icon_pad, rect.center().y - label.size().y * 0.5),
                 label.clone(),
                 colors.window_fg,
             );
+            if let Some(icon) = self.service_icon {
+                icons::draw(p, pos2(text_x + 7.0, rect.center().y), icon, 14.0, colors.window_bg_active);
+            }
             return PaintOutput {
                 bounds: rect,
                 media_rect: None,
@@ -1429,6 +1486,7 @@ impl Bubble {
                 audio_play_rect: None,
                 audio_seek_rect: None,
                 audio_speed_rect: None,
+                copy_code: Vec::new(),
             };
         }
 
@@ -1506,6 +1564,7 @@ impl Bubble {
         let mut audio_play_rect = None;
         let mut audio_seek_rect = None;
         let mut audio_speed_rect = None;
+        let mut copy_code = Vec::new();
 
         if self.standalone_media {
             media_rect = Some(rect);
@@ -1526,7 +1585,8 @@ impl Bubble {
             }
             // Floating dark translucent timestamp pill at bottom-right.
             let ticks_w = if row.outgoing { 15.0 } else { 0.0 };
-            let pill_w = self.meta.size().x + ticks_w + 14.0;
+            let pill_w = self.meta.size().x + ticks_w + 14.0
+                + self.comments.as_ref().map_or(0.0, |comments| comments.size().x + 14.0);
             let pill_h = self.meta.size().y + 5.0;
             let pill = Rect::from_min_size(
                 pos2(rect.right() - pill_w - 6.0, rect.bottom() - pill_h - 6.0),
@@ -1542,6 +1602,12 @@ impl Bubble {
                 self.meta.clone(),
                 Color32::WHITE,
             );
+            if let Some(comments) = &self.comments {
+                let w = comments.size().x + 14.0;
+                let chip = Rect::from_min_size(pos2(pill.left() + 4.0, pill.top() + 2.5), vec2(w, pill_h - 5.0));
+                p.rect_filled(chip, 8, colors.msg_date_img_bg);
+                p.galley(pos2(chip.left() + 7.0, chip.top() + 2.5), comments.clone(), colors.window_active_text_fg);
+            }
             if row.outgoing {
                 appearance::draw_checkmarks(
                     p,
@@ -1571,7 +1637,7 @@ impl Bubble {
             }
 
             if let (Some(rn), Some(rt)) = (&self.reply_name, &self.reply_text) {
-                let rh = rn.size().y + rt.size().y + 7.0;
+                let rh = reply_height(self.reply_name.as_ref(), self.reply_text.as_ref(), self.reply_thumb);
                 let area = Rect::from_min_size(pos2(inner_x, y), vec2(inner_w, rh));
                 let r_bg = if row.outgoing {
                     colors.reply_out_bg
@@ -1584,7 +1650,7 @@ impl Bubble {
                     2,
                     self.reply_color,
                 );
-                let clip = p.with_clip_rect(area.shrink2(vec2(5.0, 0.0)));
+                let clip = p.with_clip_rect(area.shrink2(vec2(5.0, if self.reply_thumb { 48.0 } else { 0.0 })));
                 clip.galley(pos2(inner_x + 8.0, y + 3.0), rn.clone(), self.reply_color);
                 clip.galley(
                     pos2(inner_x + 8.0, y + 3.0 + rn.size().y + 1.0),
@@ -1592,6 +1658,21 @@ impl Bubble {
                     colors.window_fg,
                 );
                 reply_rect = Some(area);
+                if self.reply_thumb {
+                    let thumb = Rect::from_min_size(
+                        pos2(area.right() - 43.0, area.top() + (rh - 40.0) * 0.5),
+                        vec2(40.0, 40.0),
+                    );
+                    p.rect_filled(thumb, 4, colors.history_bg);
+                    if let Some(tex) = reply_image {
+                        let size = tex.size_vec2();
+                        let scale = (thumb.width() / size.x).max(thumb.height() / size.y);
+                        egui::Image::new((tex.id(), thumb.size()))
+                            .uv(Rect::from_center_size(pos2(0.5, 0.5), thumb.size() / (size * scale)))
+                            .corner_radius(4)
+                            .paint_at(ui, thumb);
+                    }
+                }
                 y += rh + 5.0;
             }
 
@@ -1687,9 +1768,57 @@ impl Bubble {
             }
 
             if let Some(body) = &self.body {
-                let b_rect = Rect::from_min_size(pos2(inner_x, y), body.size());
-                p.galley(pos2(inner_x, y), body.clone(), colors.window_fg);
+                let origin = pos2(inner_x, y);
+                let marks = mark_rects(body, &self.marks, origin);
+                let (code_bg, spoiler_bg, bar_color, block_bg, mono_fg) = if row.outgoing {
+                    (colors.code_out_bg, colors.spoiler_out_bg, colors.msg_out_reply_bar_color, colors.reply_out_bg, colors.msg_out_mono_fg)
+                } else {
+                    (colors.code_in_bg, colors.spoiler_in_bg, colors.msg_in_reply_bar_color, colors.reply_in_bg, colors.msg_in_mono_fg)
+                };
+                for (_, _, rect, kind) in marks.iter().filter(|mark| matches!(mark.3, "pre" | "quote")) {
+                    let bg = if *kind == "pre" { code_bg } else { block_bg };
+                    p.rect_filled(rect.expand2(vec2(4.0, 1.0)), 6, bg);
+                }
+                let b_rect = Rect::from_min_size(origin, body.size());
+                p.galley(origin, body.clone(), colors.window_fg);
                 body_rect = Some(b_rect);
+                for &(start, end, rect, kind) in &marks {
+                    match kind {
+                        "pre" => {
+                            let button = Rect::from_min_size(rect.right_top() + vec2(-14.0, -4.0), vec2(20.0, 20.0));
+                            p.rect_filled(button, 5, block_bg);
+                            icons::draw(p, button.center(), Icon::Copy, 12.0, mono_fg);
+                            copy_code.push((button, body.job.text[start..end].to_owned()));
+                        }
+                        "quote" => {
+                            p.rect_filled(
+                                Rect::from_min_size(pos2(rect.left() - 5.0, rect.top()), vec2(2.5, rect.height())),
+                                2,
+                                bar_color,
+                            );
+                        }
+                        // A hidden spoiler is a rounded cover with a passing shimmer, as in tdesktop.
+                        _ if self.spoiler_hidden => {
+                            let area = rect.shrink2(vec2(-1.0, 1.5));
+                            p.rect_filled(area, 3, spoiler_bg);
+                            let band = 22.0;
+                            let travel = area.width() + band * 2.0;
+                            let x = area.left() - band + (p.ctx().input(|input| input.time) as f32 * 55.0) % travel;
+                            p.with_clip_rect(area).add(Shape::convex_polygon(
+                                vec![
+                                    pos2(x, area.top()),
+                                    pos2(x + band, area.top()),
+                                    pos2(x + band - 8.0, area.bottom()),
+                                    pos2(x - 8.0, area.bottom()),
+                                ],
+                                colors.window_fg.gamma_multiply(0.10),
+                                Stroke::NONE,
+                            ));
+                            p.ctx().request_repaint();
+                        }
+                        _ => {}
+                    }
+                }
                 y += body.size().y + 2.0;
             }
 
@@ -1814,13 +1943,13 @@ impl Bubble {
                     }
                     let pill = Rect::from_min_size(pos2(rx, ry), vec2(*pw, 22.0));
                     let fill = if *mine {
-                        colors.dialogs_unread_bg
+                        if row.outgoing { colors.msg_out_bg_selected } else { colors.msg_in_bg_selected }
                     } else if row.outgoing {
-                        Color32::from_rgb(0x36, 0x62, 0x8D)
+                        colors.reply_out_bg
                     } else {
-                        Color32::from_rgb(0x21, 0x33, 0x47)
+                        colors.reply_in_bg
                     };
-                    let fg = if *mine { Color32::WHITE } else { colors.window_active_text_fg };
+                    let fg = colors.window_fg;
                     p.rect_filled(pill, 11, fill);
                     p.text(
                         pill.center(),
@@ -1838,6 +1967,16 @@ impl Bubble {
             let ticks_w = if row.outgoing { 15.0 } else { 0.0 };
             let time_x = rect.right() - self.pad_x - self.meta.size().x - ticks_w;
             let time_y = rect.bottom() - self.pad_y + 1.0 - self.meta.size().y;
+            if let Some(comments) = &self.comments {
+                let w = comments.size().x + 14.0;
+                let chip = Rect::from_min_max(
+                    pos2(time_x - w, time_y - 2.0),
+                    pos2(time_x - 3.0, time_y + self.meta.size().y + 2.0),
+                );
+                p.rect_filled(chip, 9, if row.outgoing { colors.reply_out_bg } else { colors.reply_in_bg });
+                p.galley(pos2(chip.left() + 7.0, time_y), comments.clone(), colors.window_active_text_fg);
+                // TODO(#5): no thread/discussion navigation hook yet; the chip is not clickable.
+            }
             p.galley(
                 pos2(time_x, time_y),
                 self.meta.clone(),
@@ -1934,6 +2073,7 @@ impl Bubble {
             audio_play_rect,
             audio_seek_rect,
             audio_speed_rect,
+            copy_code,
         }
     }
 }
@@ -2091,4 +2231,64 @@ fn paint_media_box(
             Stroke::NONE,
         ));
     }
+}
+
+fn reply_height(name: Option<&Arc<Galley>>, text: Option<&Arc<Galley>>, thumb: bool) -> f32 {
+    match (name, text) {
+        (Some(name), Some(text)) => {
+            (name.size().y + text.size().y + 7.0).max(if thumb { 40.0 } else { 0.0 })
+        }
+        _ => 0.0,
+    }
+}
+
+/// Icon for a service line, matched on the wording `oxigram_core::service::text` produces
+/// in its source language; a translated line falls back to no icon.
+fn service_icon(text: &str) -> Option<Icon> {
+    let words = text.to_ascii_lowercase();
+    [
+        ("pinned", Icon::Pin),
+        ("created the group", Icon::Group),
+        ("group name", Icon::Group),
+        ("supergroup", Icon::Group),
+        ("channel", Icon::Channel),
+        ("photo", Icon::Photo),
+        ("screenshot", Icon::Photo),
+        ("joined", Icon::Contacts),
+        ("added", Icon::Contacts),
+        ("removed", Icon::Contacts),
+        ("left the", Icon::Contacts),
+        ("accepted", Icon::Contacts),
+        ("call", Icon::Voice),
+        ("history cleared", Icon::Clear),
+        ("on telegram", Icon::MentionAt),
+    ]
+    .into_iter()
+    .find(|(word, _)| words.contains(word))
+    .map(|(_, icon)| icon)
+}
+
+/// Screen rects of `marks` (job byte ranges) in a laid-out body: (start, end, rect, kind).
+fn mark_rects(
+    body: &Galley,
+    marks: &[(usize, usize, &'static str)],
+    origin: Pos2,
+) -> Vec<(usize, usize, Rect, &'static str)> {
+    let text = &body.job.text;
+    let chars = |bytes: usize| text.get(..bytes).map(|head| head.chars().count());
+    let rows = body.rows.iter().map(|row| row.rect()).collect::<Vec<_>>();
+    marks
+        .iter()
+        .filter_map(|&(start, end, kind)| {
+            let first = body.pos_from_cursor(CCursor::new(chars(start)?));
+            let last = body.pos_from_cursor(CCursor::new(chars(end)?));
+            // Lines the run wraps through span the whole row.
+            let rect = rows
+                .iter()
+                .filter(|row| row.top() >= first.min.y - 1.0 && row.bottom() <= last.max.y + 1.0)
+                .fold(Rect::from_two_pos(first.min, last.max), |acc, row| acc.union(*row));
+            let rect = rect.translate(origin.to_vec2());
+            rect.is_positive().then_some((start, end, rect, kind))
+        })
+        .collect()
 }

@@ -15908,6 +15908,10 @@ impl CacheChat {
                             .or_else(|| image.take());
                     }
                 }
+                let reply_image = row
+                    .reply_to_id
+                    .and_then(|id| self.history.binary_search_by_key(&id, |item| item.id).ok())
+                    .and_then(|index| self.pictures.get(&self.request, &self.history[index]).cloned());
                 let image = if grouped_end > layout_index + 1 {
                     album_images.first().and_then(Option::as_ref)
                 } else {
@@ -15934,6 +15938,7 @@ impl CacheChat {
                     0.0,
                     theme,
                     audio,
+                    reply_image.as_ref(),
                     (grouped_end > layout_index + 1)
                         .then_some((&self.history[layout_index..grouped_end], &album_images)),
                 );
@@ -16060,12 +16065,23 @@ impl CacheChat {
                             ui.scope_id().with((key, "spoiler")),
                             egui::Sense::click(),
                         )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
                             .clicked()
                     })
                 {
                     self.revealed_spoilers.insert(key);
                     self.layout.clear();
                     break 'targets;
+                }
+                for (button, code) in &output.copy_code {
+                    if appearance::on_hover_text(
+                        ui.interact(*button, ui.scope_id().with((key, "copy_code")), egui::Sense::click()),
+                        "Copiar código",
+                    )
+                    .clicked()
+                    {
+                        ui.ctx().copy_text(code.clone());
+                    }
                 }
                 for (link_index, (link_rect, url)) in output.links.iter().enumerate() {
                     if ui

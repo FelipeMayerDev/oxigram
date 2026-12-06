@@ -198,6 +198,79 @@ fn is_emoji_base(ch: char) -> bool {
     )
 }
 
+/// Byte range of a marked run, with the entity kind.
+struct Span<'a> {
+    start: usize,
+    end: usize,
+    kind: &'a str,
+    target: Option<&'a str>,
+}
+
+const LINK_KINDS: [&str; 6] = ["url", "textUrl", "mention", "email", "phone", "command"];
+const BLOCK_KINDS: [&str; 2] = ["pre", "quote"];
+
+/// Entity ranges in message bytes, plus the runs derived from the text itself:
+/// ``` fences become "pre" blocks and their markers "fence" runs that are not drawn.
+fn resolve_spans<'a>(text: &str, entities: &'a [Entity]) -> Vec<Span<'a>> {
+    let mut spans: Vec<Span<'a>> = entities
+        .iter()
+        .filter_map(|e| {
+            entity_byte_range(text, e.offset, e.length).map(|(start, end)| Span {
+                start,
+                end,
+                kind: e.kind.as_str(),
+                target: e.target.as_deref(),
+            })
+        })
+        .collect();
+    if spans.iter().any(|span| span.kind == "pre") {
+        return spans;
+    }
+    let mut rest = text;
+    let mut base = 0;
+    while let Some(open) = rest.find("```") {
+        let body = open + 3;
+        let Some(close) = rest[body..].find("```") else { break };
+        let code_start = body + rest[body..].find('\n').filter(|n| *n < close).map_or(0, |n| n + 1);
+        let code_end = body + close;
+        let at = |from: usize| base + from;
+        spans.push(Span { start: at(open), end: at(code_start), kind: "fence", target: None });
+        spans.push(Span {
+            start: at(code_start),
+            end: at(code_end),
+            kind: "pre",
+            target: None,
+        });
+        spans.push(Span { start: at(code_end), end: at(code_end + 3), kind: "fence", target: None });
+        base += code_end + 3;
+        rest = &rest[code_end + 3..];
+    }
+    spans
+}
+
+/// Ranges of `spoiler`, `pre` and `quote` runs in the bytes of the job
+/// `build_message_job` lays out, which pads blocks with added spaces and line breaks.
+pub fn marked_spans(
+    text: &str,
+    entities: &[Entity],
+    outgoing: bool,
+    max_width: f32,
+    colors: Palette,
+) -> Vec<(usize, usize, &'static str)> {
+    let (_, _, _, marks) = build(
+        text,
+        entities,
+        outgoing,
+        true,
+        max_width,
+        colors,
+        FontId::proportional(DEFAULT_THEME.typography.message),
+        strong(DEFAULT_THEME.typography.message),
+        FontId::monospace(DEFAULT_THEME.typography.monospace),
+    );
+    marks
+}
+
 fn build_message_job_with_fonts(
     text: &str,
     entities: &[Entity],
@@ -209,8 +282,39 @@ fn build_message_job_with_fonts(
     bold_message_font: FontId,
     monospace_font: FontId,
 ) -> (LayoutJob, Vec<LinkSpan>, bool) {
+    let (job, links, has_spoiler, _) = build(
+        text,
+        entities,
+        outgoing,
+        revealed_spoiler,
+        max_width,
+        colors,
+        message_font,
+        bold_message_font,
+        monospace_font,
+    );
+    (job, links, has_spoiler)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build(
+    text: &str,
+    entities: &[Entity],
+    outgoing: bool,
+    revealed_spoiler: bool,
+    max_width: f32,
+    colors: Palette,
+    message_font: FontId,
+    bold_message_font: FontId,
+    monospace_font: FontId,
+) -> (LayoutJob, Vec<LinkSpan>, bool, Vec<(usize, usize, &'static str)>) {
     let fg = if outgoing { colors.history_text_out_fg } else { colors.window_fg };
     let link_fg = if outgoing { colors.history_link_out_fg } else { colors.history_link_in_fg };
+    let mention_fg = if outgoing {
+        colors.msg_out_reply_bar_color
+    } else {
+        colors.msg_in_reply_bar_color
+    };
     let mono_fg = if outgoing { colors.msg_out_mono_fg } else { colors.msg_in_mono_fg };
     let code_bg = if outgoing { colors.code_out_bg } else { colors.code_in_bg };
     let spoiler_bg = if outgoing { colors.spoiler_out_bg } else { colors.spoiler_in_bg };
@@ -219,13 +323,10 @@ fn build_message_job_with_fonts(
     job.wrap.max_width = max_width.max(16.0);
     let mut links = Vec::new();
 
-    let mut resolved: Vec<(usize, usize, &Entity)> = entities
-        .iter()
-        .filter_map(|e| entity_byte_range(text, e.offset, e.length).map(|(s, end)| (s, end, e)))
-        .collect();
-    let has_spoiler = resolved.iter().any(|(_, _, e)| e.kind == "spoiler");
+    let mut spans = resolve_spans(text, entities);
+    let has_spoiler = spans.iter().any(|s| s.kind == "spoiler");
 
-    if resolved.is_empty() {
+    if spans.is_empty() {
         job.append(
             text,
             0.0,
@@ -235,31 +336,35 @@ fn build_message_job_with_fonts(
                 ..Default::default()
             },
         );
-        return (job, links, false);
+        return (job, links, false, Vec::new());
     }
 
     let mut cuts = vec![0usize, text.len()];
-    for &(s, e, entity) in &resolved {
-        cuts.push(s);
-        cuts.push(e);
-        if let Some(url) = entity_url(text, s, e, entity) {
-            links.push(LinkSpan {
-                url,
-                start: s,
-                end: e,
-            });
+    for span in &spans {
+        cuts.push(span.start);
+        cuts.push(span.end);
+        if let Some(url) = entity_url(text, span) {
+            links.push(LinkSpan { url, start: span.start, end: span.end });
         }
     }
     cuts.sort_unstable();
     cuts.dedup();
-    resolved.sort_unstable_by_key(|&(s, e, _)| (s, e));
+    spans.sort_unstable_by_key(|s| (s.start, s.end));
 
+    // (message byte, net bytes added there). Marks and links in the original text shift by these.
+    let mut inserted: Vec<(usize, isize)> = Vec::new();
     for pair in cuts.windows(2) {
         let (start, end) = (pair[0], pair[1]);
         if start >= end || !text.is_char_boundary(start) || !text.is_char_boundary(end) {
             continue;
         }
         let slice = &text[start..end];
+        let covering = spans.iter().filter(|s| s.start <= start && s.end >= end).collect::<Vec<_>>();
+        if covering.iter().any(|s| s.kind == "fence") {
+            // Fence markers are dropped, which shifts everything after them.
+            shift(&mut inserted, start, -((end - start) as isize));
+            continue;
+        }
         let mut bold = false;
         let mut italic = false;
         let mut underline = false;
@@ -267,21 +372,31 @@ fn build_message_job_with_fonts(
         let mut mono = false;
         let mut spoiler = false;
         let mut is_link = false;
+        let mut is_mention = false;
+        let mut background = Color32::TRANSPARENT;
 
-        for &(es, ee, e) in &resolved {
-            if es <= start && ee >= end {
-                match e.kind.as_str() {
-                    "bold" => bold = true,
-                    "italic" => italic = true,
-                    "underline" => underline = true,
-                    "strike" => strike = true,
-                    "code" | "pre" => mono = true,
-                    "spoiler" => spoiler = true,
-                    "url" | "textUrl" | "mention" | "mentionName" | "hashtag" | "email"
-                    | "phone" | "command" => is_link = true,
-                    _ => {}
+        for span in &covering {
+            match span.kind {
+                "bold" => bold = true,
+                "italic" => italic = true,
+                "underline" => underline = true,
+                "strike" => strike = true,
+                "code" | "pre" | "bankCardNumber" => mono = true,
+                "spoiler" => spoiler = true,
+                "mention" | "mentionName" | "hashtag" => {
+                    is_link = LINK_KINDS.contains(&span.kind);
+                    is_mention = true;
                 }
+                kind if LINK_KINDS.contains(&kind) => is_link = true,
+                _ => {}
             }
+        }
+        if mono && background == Color32::TRANSPARENT {
+            background = code_bg;
+        }
+        // A `pre` block paints its own background around every line (see `Bubble::paint`).
+        if covering.iter().any(|s| s.kind == "pre") {
+            background = Color32::TRANSPARENT;
         }
 
         let font_id = if mono {
@@ -291,29 +406,25 @@ fn build_message_job_with_fonts(
         } else {
             message_font.clone()
         };
+
+        let text_color = if is_mention {
+            mention_fg
+        } else if is_link {
+            link_fg
+        } else if mono {
+            mono_fg
+        } else {
+            fg
+        };
         let mut fmt = TextFormat {
             font_id,
-            color: if is_link {
-                link_fg
-            } else if mono {
-                mono_fg
-            } else {
-                fg
-            },
+            color: text_color,
             // egui applies a synthetic glyph slant, so the bundled regular and semibold
             // faces cover italic entities without a separate italic font asset.
             italics: italic,
-            underline: if underline {
-                Stroke::new(1.0, if is_link { link_fg } else { fg })
-            } else {
-                Stroke::NONE
-            },
-            strikethrough: if strike {
-                Stroke::new(1.0, fg)
-            } else {
-                Stroke::NONE
-            },
-            background: if mono { code_bg } else { Color32::TRANSPARENT },
+            underline: if underline { Stroke::new(1.0, text_color) } else { Stroke::NONE },
+            strikethrough: if strike { Stroke::new(1.0, fg) } else { Stroke::NONE },
+            background,
             ..Default::default()
         };
 
@@ -322,27 +433,92 @@ fn build_message_job_with_fonts(
             fmt.background = spoiler_bg;
             fmt.underline = Stroke::NONE;
         }
-        job.append(slice, 0.0, fmt);
+
+        let block = covering
+            .iter()
+            .find(|s| BLOCK_KINDS.contains(&s.kind))
+            .map(|s| (s.start == start, s.end == end));
+        if let Some((opens, closes)) = block {
+            // A block starts and ends on its own line, with a one-space padding on each side.
+            if opens && !job.text.is_empty() && !job.text.ends_with('\n') {
+                push(&mut job, &mut inserted, start, "\n", fmt.clone());
+            }
+            if opens && !slice.starts_with('\n') {
+                push(&mut job, &mut inserted, start, " ", fmt.clone());
+            }
+            job.append(slice, 0.0, fmt.clone());
+            if closes {
+                if !slice.ends_with('\n') {
+                    push(&mut job, &mut inserted, end, " ", fmt);
+                }
+                if end < text.len() && !job.text.ends_with('\n') && !text[end..].starts_with('\n') {
+                    push(&mut job, &mut inserted, end, "\n", message_fmt(message_font.clone(), fg));
+                }
+            }
+        } else {
+            job.append(slice, 0.0, fmt);
+        }
     }
 
-    (job, links, has_spoiler)
+    let mapped = |pos: usize, at_end: bool| {
+        (pos as isize + inserted
+            .iter()
+            .filter(|(at, _)| *at < pos || (*at == pos && !at_end))
+            .map(|(_, n)| *n)
+            .sum::<isize>()) as usize
+    };
+    for link in &mut links {
+        link.start = mapped(link.start, false);
+        link.end = mapped(link.end, true);
+    }
+    let marks = spans
+        .iter()
+        .filter(|s| matches!(s.kind, "spoiler" | "pre" | "quote"))
+        .map(|s| {
+            let kind = match s.kind {
+                "spoiler" => "spoiler",
+                "quote" => "quote",
+                _ => "pre",
+            };
+            (mapped(s.start, false), mapped(s.end, true), kind)
+        })
+        .collect::<Vec<_>>();
+
+    (job, links, has_spoiler, marks)
 }
 
-fn entity_url(text: &str, start: usize, end: usize, entity: &Entity) -> Option<String> {
-    let slice = text.get(start..end)?;
-    match entity.kind.as_str() {
-        "textUrl" => entity
+fn push(job: &mut LayoutJob, inserted: &mut Vec<(usize, isize)>, at: usize, piece: &str, fmt: TextFormat) {
+    if !piece.is_empty() {
+        job.append(piece, 0.0, fmt);
+        shift(inserted, at, piece.len() as isize);
+    }
+}
+
+/// Notes `delta` bytes added (or removed, when negative) before message byte `at`.
+fn shift(inserted: &mut Vec<(usize, isize)>, at: usize, delta: isize) {
+    match inserted.last_mut() {
+        Some(last) if last.0 == at => last.1 += delta,
+        _ => inserted.push((at, delta)),
+    }
+}
+
+fn message_fmt(font_id: FontId, color: Color32) -> TextFormat {
+    TextFormat { font_id, color, ..Default::default() }
+}
+
+fn entity_url(text: &str, span: &Span<'_>) -> Option<String> {
+    let slice = text.get(span.start..span.end)?;
+    match span.kind {
+        "textUrl" => span
             .target
-            .as_deref()
             .filter(|u| u.starts_with("https://") || u.starts_with("http://"))
             .map(str::to_owned),
-        "url" => {
-            if slice.starts_with("https://") || slice.starts_with("http://") {
-                Some(slice.to_owned())
-            } else {
-                Some(format!("https://{slice}"))
-            }
-        }
+        "url" => Some(if slice.starts_with("https://") || slice.starts_with("http://") {
+            slice.to_owned()
+        } else {
+            format!("https://{slice}")
+        }),
+        "mention" => Some(format!("https://t.me/{}", slice.trim_start_matches('@'))),
         _ => None,
     }
 }
@@ -535,6 +711,7 @@ pub fn media_kind_label(kind: &str) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use eframe::egui::text::FontFamily;
     use crate::theme::DEFAULT_THEME;
 
     #[test]
@@ -551,12 +728,12 @@ mod tests {
         assert_eq!(links.len(), 1);
         assert_eq!(links[0].url, "https://example.com");
         assert!(hidden.sections.iter().any(|s| s.format.font_id.family == FontFamily::Name(crate::appearance::STRONG.into())));
-        let spoiler_sec = hidden.sections.iter().find(|s| &hidden.text[s.byte_range.clone()] == "secreto").unwrap();
+        let spoiler_sec = hidden.sections.iter().find(|s| &hidden.text[s.byte_range.start.0..s.byte_range.end.0] == "secreto").unwrap();
         assert_eq!(spoiler_sec.format.color, spoiler_sec.format.background);
 
         let (shown, _, _) =
             build_message_job(text, &entities, false, true, 300.0, DEFAULT_THEME.colors);
-        let revealed_sec = shown.sections.iter().find(|s| &shown.text[s.byte_range.clone()] == "secreto").unwrap();
+        let revealed_sec = shown.sections.iter().find(|s| shown.text[s.byte_range.start.0..s.byte_range.end.0].contains("secreto")).unwrap();
         assert_eq!(revealed_sec.format.color, DEFAULT_THEME.colors.window_fg);
     }
 
@@ -574,5 +751,33 @@ mod tests {
             format_day_pill(today.pred_opt().unwrap()),
             translated_or_fallback("Yesterday", "Ontem")
         );
+    }
+
+    #[test]
+    fn lays_out_blocks_and_keeps_links_aligned() {
+        let fonts = |colors| (FontId::proportional(13.0), strong(13.0), FontId::monospace(12.0), colors);
+        let text = "Run ```rust\nfn main() {}\n``` then @marina ok";
+        let (a, b, c, d) = fonts(DEFAULT_THEME.colors);
+        let at = text.find("@marina").unwrap();
+        let mention_entity = Entity {
+            kind: "mention".into(),
+            offset: text[..at].encode_utf16().count() as i32,
+            length: 7,
+            target: None,
+        };
+        let (job, links, _, marks) = build(text, &[mention_entity], false, true, 400.0, d, a, b, c);
+        assert_eq!(job.text, "Run \n fn main() {}\n then @marina ok");
+        let mention = links.iter().find(|l| l.url == "https://t.me/marina").unwrap();
+        assert_eq!(&job.text[mention.start..mention.end], "@marina");
+        let (start, end, kind) = marks[0];
+        assert_eq!(kind, "pre");
+        assert_eq!(&job.text[start..end], "fn main() {}\n");
+
+        let quote = "Hi\n> answer\nbye";
+        let entities = vec![Entity { kind: "quote".into(), offset: 3, length: 9, target: None }];
+        let (a, b, c, d) = fonts(DEFAULT_THEME.colors);
+        let (job, _, _, marks) = build(quote, &entities, false, true, 400.0, d, a, b, c);
+        assert_eq!(job.text, "Hi\n > answer\nbye");
+        assert_eq!(marks[0].2, "quote");
     }
 }

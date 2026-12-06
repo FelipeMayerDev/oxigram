@@ -112,7 +112,10 @@ fn main() -> eframe::Result {
     });
     let service_channel_fixture = std::env::args().any(|arg| arg == "--fixture-service-channel");
     let tray_menu_fixture = std::env::args().any(|arg| arg == "--fixture-tray-menu");
-    let send_as_fixture = std::env::args().any(|arg| arg == "--fixture-send-as");
+    let send_as_media_fixture = std::env::args()
+        .any(|arg| arg == "--fixture-send-as-media");
+    let send_as_fixture = send_as_media_fixture
+        || std::env::args().any(|arg| arg == "--fixture-send-as");
     let about_fixture = std::env::args().any(|arg| arg == "--fixture-about");
     let scheduled_message_fixture =
         std::env::args().any(|arg| arg == "--fixture-scheduled-message");
@@ -477,6 +480,7 @@ fn main() -> eframe::Result {
                     tray_menu_fixture,
                     responsive_columns_fixture,
                     send_as_fixture,
+                    send_as_media_fixture,
                     about_fixture,
                     passcode_settings_fixture,
                     scheduled_message_fixture,

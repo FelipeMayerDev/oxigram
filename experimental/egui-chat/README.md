@@ -322,7 +322,19 @@ cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture
 
 ![Seletor sintético de Send as com a conta pessoal selecionada](screenshots/composer-send-as.png)
 
-No modo conectado, a lista vem de `channels.getSendAs` para a conversa atual. Opções que exigem Premium ficam ocultas para contas sem Premium; a seleção é validada novamente no núcleo antes de ser enviada em `messages.sendMessage.send_as`. Enquanto a lista carrega ou não pode ser confirmada, o envio de texto fica desativado. A seleção atual se aplica a mensagens de texto; anexos, stickers, GIFs e mensagens de voz ficam indisponíveis enquanto ela está selecionada.
+No modo conectado, a lista vem de `channels.getSendAs` para a conversa atual. Opções que exigem Premium ficam ocultas para contas sem Premium; a seleção é validada novamente no núcleo antes do envio. Enquanto a lista carrega ou não pode ser confirmada, os envios ficam desativados.
+
+Para conferir a seleção junto de um anexo sintético, use a fixture cache-only com diretórios locais novos:
+
+```sh
+sandbox=$(mktemp -d)
+mkdir -p "$sandbox/home" "$sandbox/data"
+OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-send-as-media
+```
+
+![Seletor sintético Send as com um anexo de exemplo](screenshots/composer-send-as-media.png)
+
+No modo conectado, a seleção também segue no pedido real de cada formato: `messages.sendMedia.send_as` para arquivos, stickers, GIFs e voz, e `messages.sendMultiMedia.send_as` para álbuns. O núcleo confere a identidade permitida novamente antes do envio. Emojis inseridos pelo seletor continuam como parte do texto e usam `messages.sendMessage.send_as`.
 
 Para conferir o agendamento de mensagens sem abrir um perfil ou conectar ao Telegram, use a fixture cache-only com diretórios novos. Ela abre a caixa com uma resposta e um remetente sintéticos; os botões de envio e agendamento ficam desativados:
 

@@ -970,6 +970,7 @@ enum Request {
         peer: i64,
         reply: Option<i32>,
         media: Arc<actions::ComposerMedia>,
+        send_as_id: Option<i64>,
     },
     SendAs(i64),
     Send {
@@ -990,6 +991,7 @@ enum Request {
         sequence: u64,
         reply: Option<i32>,
         voice: crate::voice_recording::Encoded,
+        send_as_id: Option<i64>,
     },
     Edit {
         peer: i64,
@@ -1019,6 +1021,7 @@ enum Request {
         paths: Vec<PathBuf>,
         caption: String,
         reply: Option<i32>,
+        send_as_id: Option<i64>,
         group_as_album: bool,
         compress_photos: bool,
     },
@@ -3485,17 +3488,19 @@ fn online_worker(
                 sequence,
                 reply,
                 voice,
+                send_as_id,
             } => {
                 let sink = sink.clone();
                 let telegram = telegram.clone();
                 runtime.spawn(async move {
-                    let result = actions::send_voice(
+                    let result = actions::send_voice_as(
                         &telegram,
                         peer,
                         reply,
                         voice.bytes,
                         voice.duration,
                         voice.waveform,
+                        send_as_id,
                     )
                     .await
                     .map_err(live_error);
@@ -3518,6 +3523,7 @@ fn online_worker(
                 paths,
                 caption,
                 reply,
+                send_as_id,
                 group_as_album,
                 compress_photos,
             } => {
@@ -3530,6 +3536,7 @@ fn online_worker(
                         paths,
                         &caption,
                         reply,
+                        send_as_id,
                         AttachmentOptions {
                             group_as_album,
                             compress_photos,
@@ -3590,11 +3597,17 @@ fn online_worker(
                     sink.publish(Update::PickerThumbnail(media.id, image));
                 });
             }
-            Request::SendPickerMedia { peer, reply, media } => {
+            Request::SendPickerMedia { peer, reply, media, send_as_id } => {
                 let sink = sink.clone();
                 let telegram = telegram.clone();
                 runtime.spawn(async move {
-                    let result = actions::send_picker_media(&telegram, peer, reply, &media)
+                    let result = actions::send_picker_media_as(
+                        &telegram,
+                        peer,
+                        reply,
+                        &media,
+                        send_as_id,
+                    )
                         .await
                         .map(Some)
                         .map_err(live_error);
@@ -4010,6 +4023,7 @@ async fn send_attachments(
     paths: Vec<PathBuf>,
     caption: &str,
     reply: Option<i32>,
+    send_as_id: Option<i64>,
     options: AttachmentOptions,
 ) -> Result<Vec<MessageRow>, String> {
     let album = options.group_as_album && paths.len() > 1;
@@ -4050,27 +4064,28 @@ async fn send_attachments(
         } else {
             // ponytail: a file that fails mid-queue leaves the whole queue to
             // be resent; drop the sent ones from the queue if that bites.
-            let sent = actions::send_file(
-                telegram,
-                actions::OutgoingFile {
-                    peer_id: peer,
-                    name,
-                    caption: if rows.is_empty() { caption } else { "" }.to_owned(),
-                    reply_to: reply.filter(|_| rows.is_empty()),
-                    as_photo,
-                    token: String::new(),
-                    video: None,
-                },
-                bytes,
-            )
-            .await
+            let file = actions::OutgoingFile {
+                peer_id: peer,
+                name,
+                caption: if rows.is_empty() { caption } else { "" }.to_owned(),
+                reply_to: reply.filter(|_| rows.is_empty()),
+                as_photo,
+                token: String::new(),
+                video: None,
+            };
+            let sent = match send_as_id {
+                Some(send_as_id) => {
+                    actions::send_file_as(telegram, file, bytes, send_as_id).await
+                }
+                None => actions::send_file(telegram, file, bytes).await,
+            }
             .map_err(live_error)?;
             rows.push(sent);
         }
     }
 
     if album {
-        actions::send_album(telegram, peer, items, caption, reply)
+        actions::send_album_as(telegram, peer, items, caption, reply, send_as_id)
             .await
             .map_err(live_error)
     } else {
@@ -4932,6 +4947,7 @@ impl PickerState {
         ui: &mut Ui,
         request: &mpsc::Sender<Request>,
         connected: bool,
+        send_as_id: Option<i64>,
         sending: &mut Option<i64>,
         peer: i64,
         composing: Option<(i32, bool)>,
@@ -5168,6 +5184,7 @@ impl PickerState {
                                                     peer,
                                                     reply,
                                                     media: asset.clone(),
+                                                    send_as_id,
                                                 })
                                                 .is_ok()
                                             {
@@ -5232,6 +5249,7 @@ pub struct CacheChat {
     send_as_errors: HashMap<i64, String>,
     send_as_selection: HashMap<i64, i64>,
     send_as_fixture: bool,
+    send_as_media_fixture: bool,
     send_as_fixture_popup_pending: bool,
     scheduled_message_fixture: bool,
     schedule_dialog: Option<ScheduleDialog>,
@@ -5606,6 +5624,7 @@ impl CacheChat {
         tray_menu_fixture: bool,
         responsive_columns_fixture: bool,
         send_as_fixture: bool,
+        send_as_media_fixture: bool,
         about_fixture: bool,
         passcode_settings_fixture: bool,
         scheduled_message_fixture: bool,
@@ -5698,6 +5717,7 @@ impl CacheChat {
             || tray_menu_fixture
             || history_scrollbar_fixture
             || send_as_fixture
+            || send_as_media_fixture
             || about_fixture
             || scheduled_message_fixture
             || folder_editor_fixture;
@@ -5734,6 +5754,7 @@ impl CacheChat {
             || tray_menu_fixture
             || responsive_columns_fixture
             || send_as_fixture
+            || send_as_media_fixture
             || about_fixture
             || scheduled_message_fixture
             || folder_editor_fixture
@@ -5847,6 +5868,7 @@ impl CacheChat {
             send_as_errors: HashMap::new(),
             send_as_selection: HashMap::new(),
             send_as_fixture,
+            send_as_media_fixture,
             send_as_fixture_popup_pending: send_as_fixture,
             scheduled_message_fixture,
             schedule_dialog: None,
@@ -6159,6 +6181,17 @@ impl CacheChat {
             app.history_latest_id = app.history.last().map(|row| row.id);
             app.filter();
             app.more = false;
+            if send_as_media_fixture {
+                app.attachments
+                    .insert(peer, vec![PathBuf::from("fixtures/preview.jpg")]);
+                app.drafts.insert(
+                    peer,
+                    ComposerDraft {
+                        text: "Material para a reunião da equipe".to_owned(),
+                        ..Default::default()
+                    },
+                );
+            }
         } else if responsive_columns_fixture {
             let (dialog, history, pinned) = pinned_fixture_data();
             let mut marina = dialog.clone();
@@ -9188,7 +9221,7 @@ impl CacheChat {
         }
     }
 
-    fn send_recorded_voice(&mut self, peer: i64) {
+    fn send_recorded_voice(&mut self, peer: i64, send_as_id: Option<i64>) {
         let Some(draft) = self.voice.take() else { return };
         let VoiceDraft { peer: draft_peer, sequence, reply, state } = draft;
         if draft_peer != peer {
@@ -9211,7 +9244,13 @@ impl CacheChat {
             });
             return;
         };
-        let result = self.request.send(Request::SendVoice { peer, sequence, reply, voice: encoded });
+        let result = self.request.send(Request::SendVoice {
+            peer,
+            sequence,
+            reply,
+            voice: encoded,
+            send_as_id,
+        });
         let state = if result.is_ok() {
             self.sending = Some(peer);
             VoiceState::Sending(preview)
@@ -9222,12 +9261,14 @@ impl CacheChat {
         self.voice = Some(VoiceDraft { peer: draft_peer, sequence, reply, state });
     }
 
-    fn voice_bar(&mut self, ui: &mut Ui, peer: i64) {
+    fn voice_bar(
+        &mut self,
+        ui: &mut Ui,
+        peer: i64,
+        send_as_id: Option<i64>,
+        send_as_ready: bool,
+    ) {
         let Some(voice) = self.voice.as_ref().filter(|voice| voice.peer == peer) else { return };
-        let send_as_channel = self
-            .dialogs
-            .iter()
-            .any(|dialog| dialog.id == peer && dialog.kind == "channel");
         let theme = crate::dev_style::current(ui.ctx());
         let mut action = None;
         ui.horizontal_centered(|ui| match &voice.state {
@@ -9245,10 +9286,7 @@ impl CacheChat {
                 ui.label("Mensagem de voz");
                 paint_voice_waveform(ui, &preview.bars, 180.0);
                 ui.label(format_voice_duration(preview.duration));
-                if send_as_channel {
-                    ui.add_enabled(false, egui::Button::new("Enviar"));
-                    ui.weak("Mensagens de voz não aceitam Send as.");
-                } else if ui.button("Enviar").clicked() {
+                if ui.add_enabled(send_as_ready, egui::Button::new("Enviar")).clicked() {
                     action = Some(3);
                 }
                 if ui.button("Cancelar").clicked() { action = Some(2); }
@@ -9268,7 +9306,9 @@ impl CacheChat {
         });
         if action == Some(1) { self.stop_voice(); }
         else if action == Some(2) { self.cancel_voice(); }
-        else if action == Some(3) && !send_as_channel { self.send_recorded_voice(peer); }
+        else if action == Some(3) && send_as_ready {
+            self.send_recorded_voice(peer, send_as_id);
+        }
         if self.voice.as_ref().is_some_and(|voice| voice.peer == peer && matches!(voice.state, VoiceState::Recording(_))) {
             ui.ctx().request_repaint_after(Duration::from_millis(200));
         }
@@ -9386,6 +9426,9 @@ impl CacheChat {
                     }
                 });
         });
+        if self.send_as_media_fixture {
+            ui.weak("A identidade selecionada também vale para anexos, stickers, GIFs, álbuns e voz.");
+        }
         if let Some(selected_id) = selected_id {
             self.send_as_selection.insert(peer, selected_id);
         }
@@ -9423,7 +9466,6 @@ impl CacheChat {
             }
             self.stop_voice();
         }
-        self.voice_bar(ui, peer);
         let voice_active = self.voice.as_ref().is_some_and(|voice| voice.peer == peer);
         if let Some((id, edit)) = self.composing {
             let row = self
@@ -9443,6 +9485,7 @@ impl CacheChat {
         }
         let editing = self.composing.is_some_and(|(_, edit)| edit);
         let (send_as_id, send_as_ready) = self.composer_send_as(ui, peer, editing);
+        self.voice_bar(ui, peer, send_as_id, send_as_ready);
         if self.live && !editing
             && let Some(dialog) = self.dialogs.iter().find(|dialog| dialog.id == peer)
         {
@@ -9699,6 +9742,9 @@ impl CacheChat {
         if send_as_id.is_some() && !queued_attachments.is_empty() {
             ui.weak("A seleção de remetente vale para texto; remova os anexos para enviar.");
         }
+        if send_as_id.is_some() && !queued_attachments.is_empty() {
+            ui.weak("A seleção de remetente vale para texto; remova os anexos para enviar.");
+        }
         let mut options = self
             .attachment_options
             .get(&peer)
@@ -9773,10 +9819,7 @@ impl CacheChat {
                 "Emoji, stickers e GIFs",
             );
             if emoji_button.clicked() {
-                self.picker.open(
-                    self.connected && send_as_ready && send_as_id.is_none(),
-                    &self.request,
-                );
+                self.picker.open(self.connected && send_as_ready, &self.request);
             }
             egui::Popup::menu(&emoji_button)
                 .width(356.0)
@@ -9786,7 +9829,8 @@ impl CacheChat {
                     self.picker.show(
                         ui,
                         &self.request,
-                        self.connected && send_as_ready && send_as_id.is_none(),
+                        self.connected && send_as_ready,
+                        send_as_id,
                         &mut self.sending,
                         peer,
                         self.composing,
@@ -10054,7 +10098,6 @@ impl CacheChat {
                 && enabled
                 && self.sending.is_none()
                 && send_as_ready
-                && (send_as_id.is_none() || !has_attachment)
                 && (!draft.text.trim().is_empty() || has_attachment);
             let can_schedule = ready && show_schedule_button && self.live && !self.scheduled_message_fixture;
             let mut schedule_clicked = false;
@@ -10088,7 +10131,6 @@ impl CacheChat {
             let can_record = self.live
                 && self.connected
                 && send_as_ready
-                && send_as_id.is_none()
                 && self.sending.is_none()
                 && !voice_active
                 && empty_composer;
@@ -10106,8 +10148,6 @@ impl CacheChat {
                         "Gravar mensagem de voz"
                     } else if !send_as_ready {
                         "Carregando ou sem remetentes permitidos"
-                    } else if send_as_id.is_some() {
-                        "Envio como está disponível só para texto"
                     } else {
                         "Conecte-se para gravar uma mensagem de voz"
                     },
@@ -10135,6 +10175,7 @@ impl CacheChat {
                                 paths,
                                 caption: text,
                                 reply,
+                                send_as_id,
                                 group_as_album: options.group_as_album,
                                 compress_photos: options.compress_photos,
                             },

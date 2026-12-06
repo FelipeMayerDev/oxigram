@@ -114,6 +114,8 @@ fn main() -> eframe::Result {
         matches!(arg.as_str(), "--fixture-service-messages" | "--fixture-service-channel")
     });
     let service_channel_fixture = std::env::args().any(|arg| arg == "--fixture-service-channel");
+    let discussion_header_fixture =
+        std::env::args().any(|arg| arg == "--fixture-discussion-header");
     let tray_menu_fixture = std::env::args().any(|arg| arg == "--fixture-tray-menu");
     let send_as_media_fixture = std::env::args()
         .any(|arg| arg == "--fixture-send-as-media");
@@ -201,6 +203,7 @@ fn main() -> eframe::Result {
         || attachment_queue_fixture
         || folder_editor_fixture
         || service_messages_fixture
+        || discussion_header_fixture
         || tray_menu_fixture
         || history_scrollbar_fixture
         || responsive_columns_fixture
@@ -227,6 +230,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · system tray preview"
     } else if service_messages_fixture {
         "Oxigram · egui · mensagens de serviço de demonstração"
+    } else if discussion_header_fixture {
+        "Oxigram · egui · cabeçalho de discussão de demonstração"
     } else if autostart_settings_fixture {
         "Oxigram · egui · system startup settings preview"
     } else if settings_sections_fixture {
@@ -332,6 +337,8 @@ fn main() -> eframe::Result {
         "app.oxigram.egui.tray-menu-preview"
     } else if service_messages_fixture {
         "app.oxigram.egui.service-messages-preview"
+    } else if discussion_header_fixture {
+        "app.oxigram.egui.discussion-header-preview"
     } else if autostart_settings_fixture {
         "app.oxigram.egui.autostart-settings-preview"
     } else if settings_sections_fixture {
@@ -422,7 +429,11 @@ fn main() -> eframe::Result {
                     _ if responsive_columns_fixture => [1200.0, 800.0],
                     _ => [1080.0, 760.0],
                 })
-                .with_fullscreen(message_context_menu_fixture || selection_mode_fixture)
+                .with_fullscreen(
+                    message_context_menu_fixture
+                        || selection_mode_fixture
+                        || discussion_header_fixture,
+                )
                 .with_min_inner_size(if responsive_columns_fixture {
                     [360.0, 430.0]
                 } else {
@@ -531,6 +542,7 @@ fn main() -> eframe::Result {
                     login_qr_fixture,
                     service_messages_fixture,
                     service_channel_fixture,
+                    discussion_header_fixture,
                     tray_menu_fixture,
                     responsive_columns_fixture,
                     send_as_fixture,

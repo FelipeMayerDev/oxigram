@@ -377,6 +377,12 @@ pub struct Palette {
     /// #FFCC4D — emoji picker default (tone-free) swatch; egui-only.
     #[serde(deserialize_with = "color")]
     pub emoji_tone_default: Color32,
+    /// #000000F0 — full-window scrim behind the media viewer lightbox; egui-only.
+    #[serde(deserialize_with = "color")]
+    pub media_viewer_scrim: Color32,
+    /// #00000066 — translucent band behind the lightbox top/bottom controls; egui-only.
+    #[serde(deserialize_with = "color")]
+    pub media_viewer_bar_bg: Color32,
     /// #17212B — `topBarBg`; the message-selection bar background.
     #[serde(deserialize_with = "color")]
     pub selection_bar_bg: Color32,
@@ -760,6 +766,8 @@ pub const DEFAULT_THEME: Theme = Theme {
             Color32::from_rgb(0x96, 0x67, 0x4A),
         ],
         emoji_tone_default: Color32::from_rgb(0xFF, 0xCC, 0x4D),
+        media_viewer_scrim: Color32::from_rgba_unmultiplied_const(0x00, 0x00, 0x00, 0xF0),
+        media_viewer_bar_bg: Color32::from_rgba_unmultiplied_const(0x00, 0x00, 0x00, 0x66),
         selection_bar_bg: Color32::from_rgb(0x17, 0x21, 0x2B),
         selection_bar_fg: Color32::from_rgb(0xF5, 0xF5, 0xF5),
     },

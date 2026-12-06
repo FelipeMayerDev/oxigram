@@ -70,6 +70,9 @@ pub enum Icon {
     Contact,
     Refresh,
     Wallpaper,
+    Play,
+    Pause,
+    Fullscreen,
 }
 
 #[derive(Clone, Default)]
@@ -296,6 +299,23 @@ pub fn draw(p: &Painter, center: Pos2, icon: Icon, size: f32, color: Color32) {
             rect_s(-3.6, 0.0, 8.0, 15.0, 1.0, thin);
             poly(&[(0.0, 0.0), (8.0, 0.0)], stroke);
             poly(&[(4.8, -3.2), (8.0, 0.0), (4.8, 3.2)], stroke);
+        }
+        Icon::Play => {
+            p.add(Shape::convex_polygon(
+            vec![pt(-4.5, -6.5), pt(-4.5, 6.5), pt(7.0, 0.0)],
+            color,
+            Stroke::NONE,
+            ));
+        }
+        Icon::Pause => {
+            p.rect_filled(Rect::from_center_size(pt(-3.5, 0.0), vec2(3.5 * s, 12.0 * s)), 1.0, color);
+            p.rect_filled(Rect::from_center_size(pt(3.5, 0.0), vec2(3.5 * s, 12.0 * s)), 1.0, color);
+        }
+        Icon::Fullscreen => {
+            poly(&[(-8.0, -4.5), (-8.0, -8.0), (-4.5, -8.0)], stroke);
+            poly(&[(4.5, -8.0), (8.0, -8.0), (8.0, -4.5)], stroke);
+            poly(&[(-8.0, 4.5), (-8.0, 8.0), (-4.5, 8.0)], stroke);
+            poly(&[(4.5, 8.0), (8.0, 8.0), (8.0, 4.5)], stroke);
         }
         // Rendered from upstream assets above; unreachable.
         _ => {}

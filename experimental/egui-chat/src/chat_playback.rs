@@ -54,8 +54,15 @@ pub struct Playback {
     pub texture: Option<TextureHandle>,
     source: Source,
     rate: f64,
+    /// GIF animation switch; video and audio track their own player.
+    gif_paused: bool,
+    muted: bool,
+    volume: f32,
     _source_file: Option<tempfile::NamedTempFile>,
 }
+
+/// tdesktop voice-message speeds, separate from video.
+pub const VOICE_SPEEDS: [f64; 5] = [1.0, 1.5, 2.0, 2.5, 3.0];
 
 enum Source {
     Gif {
@@ -68,7 +75,7 @@ enum Source {
 }
 
 impl Playback {
-    pub fn open(clip: Clip) -> Result<Self, String> {
+    pub fn open(clip: Clip, muted: bool) -> Result<Self, String> {
         let source = match clip {
             Clip::Gif(frames) => Source::Gif {
                 frames,
@@ -80,7 +87,7 @@ impl Playback {
                 video::Options {
                     autoplay: true,
                     looped: false,
-                    muted: true,
+                    muted,
                     max_width: 480,
                     max_height: 350,
                 },
@@ -90,6 +97,9 @@ impl Playback {
             source,
             texture: None,
             rate: 1.0,
+            gif_paused: false,
+            muted,
+            volume: 1.0,
             _source_file: None,
         })
     }
@@ -136,23 +146,32 @@ impl Playback {
             source: Source::Audio(player),
             texture: None,
             rate: 1.0,
+            gif_paused: false,
+            muted: false,
+            volume: 1.0,
             _source_file: source_file,
         })
     }
 
     pub fn is_paused(&self) -> bool {
         match &self.source {
-            Source::Gif { .. } => false,
+            Source::Gif { .. } => self.gif_paused,
             Source::Video(player) | Source::Audio(player) => player.is_paused(),
         }
     }
 
     pub fn toggle(&mut self) {
-        if let Source::Video(player) | Source::Audio(player) = &mut self.source {
-            if player.is_paused() {
-                player.play();
-            } else {
-                player.pause();
+        match &mut self.source {
+            Source::Gif { next, .. } => {
+                self.gif_paused = !self.gif_paused;
+                *next = Instant::now();
+            }
+            Source::Video(player) | Source::Audio(player) => {
+                if player.is_paused() {
+                    player.play();
+                } else {
+                    player.pause();
+                }
             }
         }
     }
@@ -178,10 +197,26 @@ impl Playback {
     }
 
     pub fn set_rate(&mut self, rate: f64) {
-        let rate = rate.clamp(0.5, 2.0);
+        // GStreamer playbin takes up to 4×; tdesktop's voice list tops at 3×.
+        let rate = rate.clamp(0.5, 4.0);
         self.rate = rate;
         if let Source::Video(player) | Source::Audio(player) = &mut self.source {
             player.set_rate(rate);
+        }
+    }
+
+    /// Muting silences the player without losing the level.
+    pub fn set_muted(&mut self, muted: bool) {
+        self.muted = muted;
+        self.set_volume(self.volume);
+    }
+
+    /// 0.0..=1.0.
+    pub fn set_volume(&mut self, volume: f32) {
+        self.volume = volume.clamp(0.0, 1.0);
+        if let Source::Video(player) | Source::Audio(player) = &mut self.source {
+            player.set_muted(self.muted);
+            player.set_volume(self.volume);
         }
     }
 
@@ -199,6 +234,9 @@ impl Playback {
                 next,
                 index,
             } => {
+                if self.gif_paused {
+                    return Ok(());
+                }
                 let now = Instant::now();
                 if now < *next {
                     ctx.request_repaint_after(*next - now);
@@ -256,5 +294,23 @@ mod tests {
         assert!(frames.iter().all(|(image, delay)| {
             image.size[0] <= 480 && image.size[1] <= 350 && *delay >= Duration::from_millis(20)
         }));
+    }
+
+    #[test]
+    fn toggles_gif_pause_and_keeps_voice_speeds_above_two() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("motion.gif");
+        std::fs::write(&path, crate::GIF).unwrap();
+        let mut playback = Playback::open(prepare(path).unwrap(), true).unwrap();
+        playback.toggle();
+        assert!(playback.is_paused());
+        playback.toggle();
+        assert!(!playback.is_paused());
+        playback.set_rate(VOICE_SPEEDS[4]);
+        assert_eq!(playback.rate, 3.0);
+        playback.set_volume(2.0);
+        assert_eq!(playback.volume, 1.0);
+        playback.set_muted(true);
+        assert!(playback.muted);
     }
 }

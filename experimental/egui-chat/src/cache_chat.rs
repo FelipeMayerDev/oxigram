@@ -1088,6 +1088,7 @@ enum Request {
         mute_until: i32,
     },
     PeerInfo(i64),
+    MyAccount,
     GroupMembers(i64),
     BotCommands(i64),
     SignOut,
@@ -1263,6 +1264,7 @@ enum Update {
     Folders(Result<Vec<Folder>, String>),
     FolderSaved(Result<Vec<Folder>, String>),
     PeerInfo(i64, Result<online::PeerInfo, String>),
+    MyAccount(Result<AccountProfile, String>),
     GroupMembers(i64, Result<Vec<online::GroupMember>, String>),
     SendAsPeers(i64, Result<Vec<online::SendAsIdentity>, String>),
     BotCommands(i64, Result<Vec<(String, String)>, String>),
@@ -1432,6 +1434,53 @@ enum PhotoExport {
     Copied(ColorImage),
     Saved,
     Cancelled,
+}
+
+#[derive(Clone)]
+struct AccountProfile {
+    id: i64,
+    name: String,
+    username: Option<String>,
+    phone: Option<String>,
+    bio: Option<String>,
+    photo_id: Option<String>,
+}
+
+impl AccountProfile {
+    fn synthetic() -> Self {
+        Self {
+            id: -8_008,
+            name: "Alex Sample".into(),
+            username: Some("alex_sample_demo".into()),
+            phone: Some("+1 202-555-0147".into()),
+            bio: Some("Synthetic profile for the Oxigram interface preview.".into()),
+            photo_id: None,
+        }
+    }
+}
+
+fn account_detail_row(
+    ui: &mut Ui,
+    label: &str,
+    value: Option<&str>,
+    muted: Color32,
+) -> Option<String> {
+    let mut copied = None;
+    ui.horizontal(|ui| {
+        ui.vertical(|ui| {
+            ui.label(egui::RichText::new(label).small().color(muted));
+            ui.add_space(2.0);
+            ui.label(value.unwrap_or("Not provided"));
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if let Some(value) = value
+                && ui.button("Copy").clicked()
+            {
+                copied = Some(value.to_owned());
+            }
+        });
+    });
+    copied
 }
 
 struct Report {
@@ -2980,6 +3029,7 @@ fn worker(
             };
             let update = match request {
                 Request::CacheSize | Request::ClearCache => continue,
+                Request::MyAccount => continue,
                 #[cfg(target_os = "linux")]
                 Request::Clip(key) => Update::Clip(
                     key,
@@ -3555,6 +3605,35 @@ fn online_worker(
                 runtime.spawn(async move {
                     let info = online::peer_info(&telegram, peer).await.map_err(live_error);
                     sink.publish(Update::PeerInfo(peer, info));
+                });
+            }
+            Request::MyAccount => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let profile = async {
+                        let me = match telegram.state().await.map_err(live_error)? {
+                            UiState::Ready { me } => me,
+                            _ => return Err("Sign in to view your account details.".into()),
+                        };
+                        let info = online::peer_info(&telegram, me.id)
+                            .await
+                            .map_err(live_error)?;
+                        Ok(AccountProfile {
+                            id: me.id,
+                            name: if me.name.trim().is_empty() {
+                                info.title.clone()
+                            } else {
+                                me.name
+                            },
+                            username: me.username.or(info.username),
+                            phone: me.phone.or(info.phone),
+                            bio: (!info.about.trim().is_empty()).then_some(info.about),
+                            photo_id: me.photo_id.or(info.photo_id),
+                        })
+                    }
+                    .await;
+                    sink.publish(Update::MyAccount(profile));
                 });
             }
             Request::GroupMembers(peer) => {
@@ -5478,6 +5557,7 @@ pub struct CacheChat {
     about_fixture: bool,
     settings_open: bool,
     settings_search: String,
+    settings_account: bool,
     settings_general: bool,
     settings_data_storage: bool,
     settings_security: bool,
@@ -5491,6 +5571,10 @@ pub struct CacheChat {
     unblock_user_pending: Option<i64>,
     settings_proxy: bool,
     settings_notifications: bool,
+    my_account_fixture: bool,
+    my_account: Option<AccountProfile>,
+    my_account_requested: bool,
+    my_account_error: Option<String>,
     notification_preferences: NotificationPreferences,
     notifications_fixture: bool,
     info_notifications_fixture: bool,
@@ -5785,6 +5869,7 @@ impl CacheChat {
         tray_menu_fixture: bool,
         responsive_columns_fixture: bool,
         send_as_fixture: bool,
+        my_account_fixture: bool,
         send_as_media_fixture: bool,
         about_fixture: bool,
         passcode_settings_fixture: bool,
@@ -5880,6 +5965,7 @@ impl CacheChat {
             || tray_menu_fixture
             || history_scrollbar_fixture
             || send_as_fixture
+            || my_account_fixture
             || send_as_media_fixture
             || about_fixture
             || scheduled_message_fixture
@@ -5919,6 +6005,7 @@ impl CacheChat {
             || tray_menu_fixture
             || responsive_columns_fixture
             || send_as_fixture
+            || my_account_fixture
             || send_as_media_fixture
             || about_fixture
             || scheduled_message_fixture
@@ -6112,8 +6199,10 @@ impl CacheChat {
                 || notifications_fixture
                 || shortcut_editor_fixture
                 || passcode_autolock_fixture
+                || my_account_fixture
                 || passcode_settings_fixture,
             settings_search: String::new(),
+            settings_account: my_account_fixture,
             settings_general: autostart_settings_fixture,
             settings_data_storage: settings_fixture && !notifications_fixture,
             settings_security: passcode_autolock_fixture || passcode_settings_fixture || blocked_users_fixture,
@@ -6131,6 +6220,10 @@ impl CacheChat {
             unblock_user_pending: None,
             settings_proxy: proxy_settings_fixture && !notifications_fixture,
             settings_notifications: notifications_fixture,
+            my_account_fixture,
+            my_account: my_account_fixture.then(AccountProfile::synthetic),
+            my_account_requested: my_account_fixture,
+            my_account_error: None,
             notification_preferences,
             notifications_fixture,
             info_notifications_fixture,
@@ -7822,6 +7915,9 @@ impl CacheChat {
         self.peer_info.clear();
         self.peer_info_requested.clear();
         self.peer_info_errors.clear();
+        self.my_account = None;
+        self.my_account_requested = false;
+        self.my_account_error = None;
         self.shared_media_pending.clear();
         self.shared_media.clear();
         self.group_members.clear();
@@ -8316,6 +8412,13 @@ impl CacheChat {
                     Err(error) => {
                         self.peer_info_errors.insert(peer, error);
                     }
+                },
+                Update::MyAccount(result) => match result {
+                    Ok(profile) => {
+                        self.my_account = Some(profile);
+                        self.my_account_error = None;
+                    }
+                    Err(error) => self.my_account_error = Some(error),
                 },
                 Update::GroupMembers(peer, result) => match result {
                     Ok(members) => {
@@ -9077,7 +9180,11 @@ impl CacheChat {
             .as_deref()
             .filter(|_| dialog.kind != "saved")
             .and_then(|id| id.parse::<i64>().ok())?;
-        let key = (dialog.id, photo);
+        self.request_avatar_photo(dialog.id, photo)
+    }
+
+    fn request_avatar_photo(&mut self, peer: i64, photo: i64) -> Option<TextureHandle> {
+        let key = (peer, photo);
         if let Some(cached) = self.avatars.get(&key) {
             return cached.clone();
         }
@@ -9086,7 +9193,7 @@ impl CacheChat {
             && self
                 .request
                 .send(Request::Avatar {
-                    peer: dialog.id,
+                    peer,
                     photo,
                 })
                 .is_ok()
@@ -11380,6 +11487,7 @@ impl CacheChat {
                 if ui.button("Customize in Settings").clicked() {
                     self.shortcuts_open = false;
                     self.settings_open = true;
+                    self.settings_account = false;
                     self.settings_general = false;
                     self.settings_data_storage = false;
                     self.settings_security = false;
@@ -11524,6 +11632,24 @@ impl CacheChat {
         if !self.settings_open {
             return;
         }
+        if self.settings_account
+            && !self.my_account_fixture
+            && self.connected
+            && !self.my_account_requested
+        {
+            self.my_account_requested = self.request.send(Request::MyAccount).is_ok();
+            if self.my_account_requested {
+                self.my_account_error = None;
+            }
+        }
+        let account_profile = self.my_account.clone();
+        let account_avatar = account_profile.as_ref().and_then(|profile| {
+            profile
+                .photo_id
+                .as_deref()
+                .and_then(|photo| photo.parse::<i64>().ok())
+                .and_then(|photo| self.request_avatar_photo(profile.id, photo))
+        });
         if !self.settings_security && self.passcode_form.is_some() {
             if self.passcode_management_busy {
                 self.clear_passcode_management_inputs(ctx);
@@ -11584,6 +11710,9 @@ impl CacheChat {
                                     let show_general = query.is_empty()
                                         || "general startup autostart start with the system"
                                             .contains(&query);
+                                    let show_account = query.is_empty()
+                                        || "my account profile personal information username phone bio"
+                                            .contains(&query);
                                     let show_chat =
                                         query.is_empty() || "chat settings".contains(&query);
                                     let show_data =
@@ -11598,6 +11727,24 @@ impl CacheChat {
                                     let show_security = query.is_empty()
                                         || "privacy security blocked users unblock passcode auto-lock"
                                             .contains(&query);
+                                    if show_account {
+                                        let row = egui::Button::new("My Account")
+                                            .selected(self.settings_account)
+                                            .corner_radius(7);
+                                        if ui
+                                            .add_sized(vec2(ui.available_width(), 38.0), row)
+                                            .clicked()
+                                        {
+                                            self.settings_account = true;
+                                            self.settings_general = false;
+                                            self.settings_data_storage = false;
+                                            self.settings_security = false;
+                                            self.settings_proxy = false;
+                                            self.settings_notifications = false;
+                                            self.settings_shortcuts = false;
+                                            self.settings_search.clear();
+                                        }
+                                    }
                                     if show_general {
                                         let row = egui::Button::new("General")
                                             .selected(self.settings_general)
@@ -11606,6 +11753,7 @@ impl CacheChat {
                                             .add_sized(vec2(ui.available_width(), 38.0), row)
                                             .clicked()
                                         {
+                                            self.settings_account = false;
                                             self.settings_general = true;
                                             self.settings_data_storage = false;
                                             self.settings_security = false;
@@ -11619,6 +11767,7 @@ impl CacheChat {
                                         let row = egui::Button::new("Chat Settings")
                                             .selected(
                                                 !self.settings_general
+                                                    && !self.settings_account
                                                     && !self.settings_data_storage
                                                     && !self.settings_security
                                                     && !self.settings_proxy
@@ -11630,6 +11779,7 @@ impl CacheChat {
                                             .add_sized(vec2(ui.available_width(), 38.0), row)
                                             .clicked()
                                         {
+                                            self.settings_account = false;
                                             self.settings_general = false;
                                             self.settings_data_storage = false;
                                             self.settings_security = false;
@@ -11647,6 +11797,7 @@ impl CacheChat {
                                             .add_sized(vec2(ui.available_width(), 38.0), row)
                                             .clicked()
                                         {
+                                            self.settings_account = false;
                                             self.settings_general = false;
                                             self.settings_data_storage = false;
                                             self.settings_security = false;
@@ -11676,6 +11827,7 @@ impl CacheChat {
                                             .clicked()
                                         {
                                             self.open_proxy_settings();
+                                            self.settings_account = false;
                                             self.settings_general = false;
                                             self.settings_security = false;
                                         }
@@ -11699,6 +11851,7 @@ impl CacheChat {
                                             .add_sized(vec2(ui.available_width(), 38.0), row)
                                             .clicked()
                                         {
+                                            self.settings_account = false;
                                             self.settings_general = false;
                                             self.settings_data_storage = false;
                                             self.settings_security = false;
@@ -11709,6 +11862,7 @@ impl CacheChat {
                                         }
                                     }
                                     if !show_chat
+                                        && !show_account
                                         && !show_general
                                         && !show_data
                                         && !show_proxy
@@ -11728,7 +11882,15 @@ impl CacheChat {
                         ui.set_min_height((size.y - 20.0).max(0.0));
                         ui.horizontal(|ui| {
                             ui.vertical(|ui| {
-                                if self.settings_general {
+                                if self.settings_account {
+                                    ui.heading("My Account");
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Read-only details for your signed-in account. Copy values when needed.",
+                                        )
+                                        .color(theme.colors.muted),
+                                    );
+                                } else if self.settings_general {
                                     ui.heading("General");
                                     ui.label(
                                         egui::RichText::new(
@@ -11803,7 +11965,136 @@ impl CacheChat {
                             );
                         });
                         ui.add_space(22.0);
-                        if self.settings_general {
+                        if self.settings_account {
+                            egui::Frame::new()
+                                .fill(theme.colors.input_bg)
+                                .stroke(egui::Stroke::new(1.0, theme.colors.border))
+                                .corner_radius(10)
+                                .inner_margin(egui::Margin::same(18))
+                                .show(ui, |ui| {
+                                    if self.my_account_fixture {
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "SYNTHETIC PREVIEW · all profile values are fictional",
+                                            )
+                                            .small()
+                                            .strong()
+                                            .color(theme.colors.accent),
+                                        );
+                                        ui.add_space(10.0);
+                                    }
+                                    if let Some(profile) = account_profile.as_ref() {
+                                        ui.vertical_centered(|ui| {
+                                            if let Some(avatar) = account_avatar.as_ref() {
+                                                ui.add(
+                                                    egui::Image::new((
+                                                        avatar.id(),
+                                                        vec2(80.0, 80.0),
+                                                    ))
+                                                    .corner_radius(40),
+                                                );
+                                            } else {
+                                                let (rect, _) = ui.allocate_exact_size(
+                                                    vec2(80.0, 80.0),
+                                                    egui::Sense::hover(),
+                                                );
+                                                appearance::draw_initials_avatar(
+                                                    ui.painter(),
+                                                    rect.center(),
+                                                    40.0,
+                                                    profile.id,
+                                                    &profile.name,
+                                                );
+                                            }
+                                            ui.add_space(8.0);
+                                            ui.heading(&profile.name);
+                                            if let Some(username) = profile.username.as_deref() {
+                                                ui.label(
+                                                    egui::RichText::new(format!("@{username}"))
+                                                        .color(theme.colors.muted),
+                                                );
+                                            }
+                                        });
+                                        ui.add_space(14.0);
+                                        ui.separator();
+                                        ui.add_space(10.0);
+                                        let username = profile
+                                            .username
+                                            .as_deref()
+                                            .map(|username| format!("@{username}"));
+                                        let phone = profile
+                                            .phone
+                                            .as_deref()
+                                            .filter(|phone| !phone.trim().is_empty());
+                                        let bio = profile
+                                            .bio
+                                            .as_deref()
+                                            .filter(|bio| !bio.trim().is_empty());
+                                        if let Some(value) = account_detail_row(
+                                            ui,
+                                            "Display name",
+                                            Some(profile.name.as_str()),
+                                            theme.colors.muted,
+                                        ) {
+                                            ui.ctx().copy_text(value);
+                                        }
+                                        ui.separator();
+                                        if let Some(value) = account_detail_row(
+                                            ui,
+                                            "Username",
+                                            username.as_deref(),
+                                            theme.colors.muted,
+                                        ) {
+                                            ui.ctx().copy_text(value);
+                                        }
+                                        ui.separator();
+                                        if let Some(value) = account_detail_row(
+                                            ui,
+                                            "Phone",
+                                            phone,
+                                            theme.colors.muted,
+                                        ) {
+                                            ui.ctx().copy_text(value);
+                                        }
+                                        ui.separator();
+                                        if let Some(value) = account_detail_row(
+                                            ui,
+                                            "Bio",
+                                            bio,
+                                            theme.colors.muted,
+                                        ) {
+                                            ui.ctx().copy_text(value);
+                                        }
+                                    } else if let Some(error) = self.my_account_error.clone() {
+                                        ui.label(
+                                            egui::RichText::new("Could not load account details")
+                                                .strong(),
+                                        );
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            egui::RichText::new(error)
+                                                .color(theme.colors.muted),
+                                        );
+                                        ui.add_space(12.0);
+                                        if ui.button("Retry").clicked() {
+                                            self.my_account_requested = false;
+                                            self.my_account_error = None;
+                                        }
+                                    } else if self.connected {
+                                        ui.horizontal(|ui| {
+                                            ui.spinner();
+                                            ui.label("Loading account details…");
+                                        });
+                                    } else {
+                                        ui.label(
+                                            egui::RichText::new(
+                                                "Sign in to view your account details.",
+                                            )
+                                            .color(theme.colors.muted),
+                                        );
+                                    }
+                                });
+                        } else if self.settings_general {
                             egui::Frame::new()
                                 .fill(theme.colors.input_bg)
                                 .stroke(egui::Stroke::new(1.0, theme.colors.border))
@@ -12241,6 +12532,7 @@ impl CacheChat {
     }
 
     fn open_data_storage(&mut self) {
+        self.settings_account = false;
         self.settings_general = false;
         self.settings_data_storage = true;
         self.settings_security = false;

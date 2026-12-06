@@ -116,6 +116,7 @@ fn valid_proxy_host(value: &str) -> bool {
 
 impl CacheChat {
     pub(super) fn open_proxy_settings(&mut self) {
+        self.settings_account = false;
         self.settings_general = false;
         self.settings_data_storage = false;
         self.settings_proxy = true;

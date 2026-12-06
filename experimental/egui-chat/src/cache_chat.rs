@@ -8581,7 +8581,6 @@ impl CacheChat {
                         }
                     }
                 }
-                Update::SentAlbum { peer, result } => {
                 Update::SentAttachments { peer, result } => {
                     self.sending = None;
                     let closed_edit_draft = self.sending_closed_edit_draft.take() == Some(peer);

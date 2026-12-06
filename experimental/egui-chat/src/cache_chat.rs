@@ -1164,6 +1164,9 @@ impl PollComposer {
             return Some("As opções precisam ser diferentes.");
         }
         None
+    }
+}
+
 struct ScheduleDialog {
     peer: i64,
     text: String,

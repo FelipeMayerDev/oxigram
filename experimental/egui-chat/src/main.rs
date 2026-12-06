@@ -113,6 +113,8 @@ fn main() -> eframe::Result {
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
     let settings_fixture = std::env::args().any(|arg| arg == "--fixture-settings");
+    let blocked_users_fixture = std::env::args()
+        .any(|arg| arg == "--fixture-settings-blocked-users");
     let new_messages_fixture = std::env::args().any(|arg| arg == "--fixture-new-messages");
     let history_date_pill_fixture = std::env::args()
         .any(|arg| arg == "--fixture-history-date-pill");
@@ -129,6 +131,7 @@ fn main() -> eframe::Result {
         || document_fixture
         || poll_fixture
         || settings_fixture
+        || blocked_users_fixture
         || autostart_settings_fixture
         || new_messages_fixture
         || history_date_pill_fixture
@@ -182,6 +185,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · mensagens de serviço de demonstração"
     } else if autostart_settings_fixture {
         "Oxigram · egui · system startup settings preview"
+    } else if blocked_users_fixture {
+        "Oxigram · egui · blocked users settings preview"
     } else if responsive_columns_fixture {
         "Oxigram · egui · colunas responsivas de demonstração"
     } else if folder_editor_fixture {
@@ -259,6 +264,8 @@ fn main() -> eframe::Result {
         "app.oxigram.egui.service-messages-preview"
     } else if autostart_settings_fixture {
         "app.oxigram.egui.autostart-settings-preview"
+    } else if blocked_users_fixture {
+        "app.oxigram.egui.blocked-users-preview"
     } else if responsive_columns_fixture {
         match responsive_columns_variant {
             Some("small") => "app.oxigram.egui.responsive-columns-small-preview",
@@ -357,6 +364,7 @@ fn main() -> eframe::Result {
                 } else if autostart_settings_fixture
                     || info_notifications_fixture
                     || info_presence_fixture
+                    || blocked_users_fixture
                 {
                     layout::Preferences::default()
                 } else if notifications_fixture {
@@ -388,6 +396,7 @@ fn main() -> eframe::Result {
                     document_fixture,
                     poll_fixture,
                     settings_fixture,
+                    blocked_users_fixture,
                     autostart_settings_fixture,
                     new_messages_fixture,
                     history_date_pill_fixture,

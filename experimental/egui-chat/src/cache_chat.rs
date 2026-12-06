@@ -5604,11 +5604,8 @@ impl CacheChat {
         tray_menu_fixture: bool,
         responsive_columns_fixture: bool,
         send_as_fixture: bool,
-<<<<<<< HEAD
         passcode_settings_fixture: bool,
-=======
         scheduled_message_fixture: bool,
->>>>>>> origin/main
     ) -> Self {
         let mut shortcut_bindings = if shortcut_editor_fixture {
             BTreeMap::new()
@@ -5924,10 +5921,7 @@ impl CacheChat {
             settings_search: String::new(),
             settings_general: autostart_settings_fixture,
             settings_data_storage: settings_fixture && !notifications_fixture,
-<<<<<<< HEAD
-            settings_security: passcode_autolock_fixture || passcode_settings_fixture,
-=======
-            settings_security: passcode_autolock_fixture || blocked_users_fixture,
+            settings_security: passcode_autolock_fixture || passcode_settings_fixture || blocked_users_fixture,
             blocked_users: if blocked_users_fixture {
                 synthetic_blocked_users()
             } else {
@@ -5940,7 +5934,6 @@ impl CacheChat {
             blocked_users_fixture,
             confirm_unblock_user: None,
             unblock_user_pending: None,
->>>>>>> origin/main
             settings_proxy: proxy_settings_fixture && !notifications_fixture,
             settings_notifications: notifications_fixture,
             notification_preferences,

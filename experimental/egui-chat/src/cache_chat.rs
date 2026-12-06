@@ -2921,6 +2921,19 @@ fn shared_media_fixture_data() -> (DialogRow, Vec<MessageRow>) {
     recent_photo.image_h = 900;
     rows.push(recent_photo);
 
+    for (id, text, age) in [
+        (8, "Grid da nova tela", 240),
+        (9, "Teste de contraste", 120),
+        (10, "Ícones revisados", 90),
+        (11, "Tipografia final", 30),
+    ] {
+        let mut photo = fixture_message(peer, id, text, now - age);
+        photo.kind = "photo".into();
+        photo.image_w = 1280;
+        photo.image_h = 900;
+        rows.push(photo);
+    }
+
     for row in &mut rows {
         row.sender_name = "Equipe".into();
         row.sender_id = None;
@@ -2931,17 +2944,17 @@ fn shared_media_fixture_data() -> (DialogRow, Vec<MessageRow>) {
         id: peer,
         kind: "group".into(),
         title: "Estúdio de amostra".into(),
-        last_text: "Estudo de composição".into(),
+        last_text: "Tipografia final".into(),
         last_date: now,
         last_outgoing: false,
-        last_id: 7,
+        last_id: 11,
         unread: 0,
         read_inbox: Some(0),
         details: Default::default(),
         pinned: false,
         archived: false,
         photo_id: None,
-        read_outbox: 7,
+        read_outbox: 11,
         unread_reactions: 0,
         muted: false,
         contact: false,
@@ -5018,6 +5031,56 @@ fn local_time(unix: i64) -> String {
     crate::rich_text::format_time(unix)
 }
 
+/// The activity phrase behind a typing event, without the trailing ellipsis.
+fn typing_phrase(action: &str) -> &'static str {
+    match action {
+        "voice" => "gravando áudio",
+        "round" => "gravando vídeo",
+        "video" => "enviando vídeo",
+        "photo" => "enviando foto",
+        "file" => "enviando arquivo",
+        "sticker" => "escolhendo uma figurinha",
+        _ => "digitando",
+    }
+}
+
+/// A tdesktop profile action: round icon with a small caption underneath.
+fn info_action_button(
+    ui: &mut Ui,
+    id: &'static str,
+    icon: Icon,
+    label: &str,
+    enabled: bool,
+) -> egui::Response {
+    let colors = crate::theme::current(ui.ctx()).colors;
+    // A fixed cell keeps the row compact inside the centered layout; the
+    // caption is painted under the icon so the cell stays one widget.
+    let (cell, _) = ui.allocate_exact_size(vec2(64.0, 48.0), egui::Sense::hover());
+    let response = icon_button(
+        ui,
+        Rect::from_center_size(
+            pos2(cell.center().x, cell.top() + 19.0),
+            vec2(cell.width(), 38.0),
+        ),
+        id,
+        icon,
+        colors.menu_icon_fg,
+        enabled,
+    );
+    ui.painter().text(
+        pos2(cell.center().x, cell.bottom() - 6.0),
+        Align2::CENTER_CENTER,
+        label,
+        appearance::themed_font(ui.ctx(), appearance::STYLE_SMALL),
+        if enabled {
+            colors.dialogs_text_fg
+        } else {
+            colors.dialogs_text_fg.gamma_multiply(0.55)
+        },
+    );
+    response
+}
+
 #[derive(Default)]
 struct MessageStash {
     draft: ComposerDraft,
@@ -5761,6 +5824,8 @@ pub struct CacheChat {
     notifications_fixture: bool,
     info_notifications_fixture: bool,
     info_presence_fixture: bool,
+    chat_header_fixture: bool,
+    shared_media_fixture: bool,
     proxy_entries: Vec<ProxyConfig>,
     active_proxy: Option<usize>,
     proxy_add_open: bool,
@@ -5800,6 +5865,7 @@ pub struct CacheChat {
     info_open: bool,
     shortcuts_open: bool,
     chat_menu_open: bool,
+    info_menu_open: bool,
     connected: bool,
     connection_activity: Option<ConnectionActivity>,
     drafts: HashMap<i64, ComposerDraft>,
@@ -6106,6 +6172,7 @@ impl CacheChat {
         about_fixture: bool,
         passcode_settings_fixture: bool,
         scheduled_message_fixture: bool,
+        chat_header_fixture: bool,
     ) -> Self {
         let mut shortcut_bindings = if shortcut_editor_fixture {
             BTreeMap::new()
@@ -6189,6 +6256,7 @@ impl CacheChat {
             || passcode_autolock_fixture
             || passcode_settings_fixture
             || connection_status_fixture
+            || chat_header_fixture
             || unread_divider_fixture
             || italic_entities_fixture
             || login_fixture
@@ -6460,6 +6528,8 @@ impl CacheChat {
             notifications_fixture,
             info_notifications_fixture,
             info_presence_fixture,
+            chat_header_fixture,
+            shared_media_fixture,
             proxy_entries,
             active_proxy,
             proxy_add_open: false,
@@ -6505,6 +6575,7 @@ impl CacheChat {
                 || responsive_columns_fixture,
             shortcuts_open: false,
             chat_menu_open: false,
+            info_menu_open: false,
             connected: false,
             connection_activity: if connection_status_fixture {
                 Some(ConnectionActivity::Updating)
@@ -6969,6 +7040,69 @@ impl CacheChat {
             app.history_latest_id = app.history.last().map(|row| row.id);
             app.filter();
             app.more = false;
+        } else if chat_header_fixture {
+            // The open chat header: verified badge, member count subtitle,
+            // a typing participant and the connecting bar.
+            let (mut dialog, history, _) = pinned_fixture_data();
+            dialog.details.verified = true;
+            app.peer = Some(dialog.id);
+            app.dialogs = vec![dialog.clone()];
+            app.history = history;
+            app.pinned = Pinned::default();
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            app.peer_info.insert(
+                dialog.id,
+                online::PeerInfo {
+                    id: dialog.id,
+                    kind: dialog.kind.clone(),
+                    title: dialog.title.clone(),
+                    photo_id: None,
+                    username: None,
+                    phone: None,
+                    about: String::new(),
+                    members: Some(24),
+                    online: Some(3),
+                    birthday: None,
+                    common_chats: None,
+                    invite_link: None,
+                    muted: false,
+                    can_manage: false,
+                    verified: true,
+                    media: Vec::new(),
+                },
+            );
+            app.group_members.insert(
+                dialog.id,
+                vec![
+                    online::GroupMember {
+                        id: -72,
+                        name: "Marina".into(),
+                        rank: String::new(),
+                        administrator: false,
+                        creator: false,
+                    },
+                    online::GroupMember {
+                        id: -73,
+                        name: "Rafael Lima".into(),
+                        rank: String::new(),
+                        administrator: true,
+                        creator: true,
+                    },
+                ],
+            );
+            app.dialog_typing.insert(
+                dialog.id,
+                vec![DialogTyping {
+                    user_id: -72,
+                    action: "typing",
+                    last_id: dialog.last_id,
+                    updated_at: Instant::now(),
+                }],
+            );
+            app.connection_activity = Some(ConnectionActivity::Connecting);
+            app.filter();
+            app.more = false;
         } else if italic_entities_fixture {
             let (dialog, history, pinned) = italic_entities_fixture_data();
             app.peer = Some(dialog.id);
@@ -7122,6 +7256,8 @@ impl CacheChat {
             app.history = history;
             app.filter();
             app.more = false;
+            // The shared media lives in the info panel; open it directly.
+            app.info_open = true;
             if let Ok(image) = image::load_from_memory(include_bytes!("../fixtures/preview.jpg")) {
                 let texture = ctx.load_texture(
                     "synthetic shared-media photo",
@@ -8226,6 +8362,7 @@ impl CacheChat {
         self.info_open = false;
         self.shortcuts_open = false;
         self.chat_menu_open = false;
+        self.info_menu_open = false;
         self.connected = false;
         self.connection_activity = None;
         self.drafts.clear();
@@ -9166,6 +9303,14 @@ impl CacheChat {
 
     fn prune_dialog_typing(&mut self, ctx: &egui::Context) {
         let now = Instant::now();
+        if self.chat_header_fixture {
+            // Keep the demo activity on screen instead of expiring.
+            for entries in self.dialog_typing.values_mut() {
+                for entry in entries {
+                    entry.updated_at = now;
+                }
+            }
+        }
         let latest_ids: HashMap<i64, i32> = self
             .dialogs
             .iter()
@@ -9206,15 +9351,60 @@ impl CacheChat {
                     && now.saturating_duration_since(entry.updated_at) < DIALOG_TYPING_TTL
             })
             .max_by_key(|entry| entry.updated_at)
-            .map(|entry| match entry.action {
-                "voice" => "gravando áudio…".to_owned(),
-                "round" => "gravando vídeo…".to_owned(),
-                "video" => "enviando vídeo…".to_owned(),
-                "photo" => "enviando foto…".to_owned(),
-                "file" => "enviando arquivo…".to_owned(),
-                "sticker" => "escolhendo uma figurinha…".to_owned(),
-                _ => "digitando…".to_owned(),
+            .map(|entry| format!("{}…", typing_phrase(entry.action)))
+    }
+
+    /// The open chat's subtitle while someone is active, as in tdesktop:
+    /// private chats show the bare action, groups name who is doing it.
+    fn chat_typing_status(&self, dialog: &DialogRow) -> Option<String> {
+        if dialog.kind == "saved" {
+            return None;
+        }
+        let now = Instant::now();
+        let entries = self
+            .dialog_typing
+            .get(&dialog.id)?
+            .iter()
+            .filter(|entry| {
+                entry.last_id == dialog.last_id
+                    && now.saturating_duration_since(entry.updated_at) < DIALOG_TYPING_TTL
             })
+            .collect::<Vec<_>>();
+        let latest = entries.iter().max_by_key(|entry| entry.updated_at)?;
+        let phrase = typing_phrase(latest.action);
+        if !matches!(dialog.kind.as_str(), "group" | "supergroup") {
+            return Some(format!("{phrase}…"));
+        }
+        let mut names = entries
+            .iter()
+            .filter_map(|entry| self.typing_user_name(dialog.id, entry.user_id))
+            .collect::<Vec<_>>();
+        names.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
+        match names.len() {
+            0 => Some(format!("{phrase}…")),
+            1 => Some(format!("{} está {phrase}…", names[0])),
+            2 => Some(format!("{} e {} estão {phrase}…", names[0], names[1])),
+            _ => Some(format!("Vários estão {phrase}…")),
+        }
+    }
+
+    /// A typing participant's display name, from the loaded member list or
+    /// any recent message they sent in the open history.
+    fn typing_user_name(&self, peer: i64, user_id: i64) -> Option<String> {
+        if let Some(member) = self
+            .group_members
+            .get(&peer)
+            .and_then(|members| members.iter().find(|member| member.id == user_id))
+        {
+            return Some(member.name.clone());
+        }
+        self.history
+            .iter()
+            .rev()
+            .find(|row| {
+                row.peer_id == peer && row.sender_id == Some(user_id) && !row.sender_name.is_empty()
+            })
+            .map(|row| row.sender_name.clone())
     }
 
     fn upsert(&mut self, row: MessageRow) {
@@ -14792,9 +14982,155 @@ impl CacheChat {
         }
     }
 
+    /// The ⋯ items for an open chat, as in tdesktop's conversation menu:
+    /// mute, search, then the destructive actions behind confirmations. The
+    /// sync item stays at the bottom for the connectivity controls.
+    fn chat_menu_contents(
+        &mut self,
+        ui: &mut Ui,
+        dialog: &DialogRow,
+    ) -> Option<ChatActionConfirmation> {
+        let colors = crate::theme::current(ui.ctx()).colors;
+        let connected = self.connected;
+        let mut confirmation = None;
+        if dialog.muted {
+            if ui
+                .add_enabled(connected, egui::Button::new("Ativar som"))
+                .clicked()
+            {
+                let _ = self.request.send(Request::Mute {
+                    peer: dialog.id,
+                    mute_until: 0,
+                });
+                ui.close();
+            }
+        } else {
+            let mut mute_until = None;
+            ui.menu_button("Silenciar por", |ui| {
+                for (label, until) in [
+                    ("1 hora", mute_until_after(60 * 60)),
+                    ("8 horas", mute_until_after(8 * 60 * 60)),
+                    ("2 dias", mute_until_after(2 * 24 * 60 * 60)),
+                    ("Para sempre", i32::MAX),
+                ] {
+                    if ui.add_enabled(connected, egui::Button::new(label)).clicked() {
+                        mute_until = Some(until);
+                        ui.close();
+                    }
+                }
+                if !connected {
+                    ui.separator();
+                    ui.weak("Conecte-se para alterar notificações");
+                }
+            });
+            if let Some(mute_until) = mute_until {
+                let _ = self.request.send(Request::Mute {
+                    peer: dialog.id,
+                    mute_until,
+                });
+                ui.close();
+            }
+        }
+        if ui
+            .add_enabled(connected, egui::Button::new("Buscar"))
+            .clicked()
+        {
+            self.search_open = true;
+            self.message_search_focus = true;
+            ui.close();
+        }
+        ui.separator();
+        if dialog.kind != "channel" {
+            let clear = egui::Button::new(
+                egui::RichText::new("Limpar histórico").color(colors.window_fg),
+            );
+            if ui.add_enabled(connected, clear).clicked() {
+                confirmation = Some(ChatActionConfirmation {
+                    peer: dialog.id,
+                    title: dialog_title(dialog).to_owned(),
+                    kind: dialog.kind.clone(),
+                    action: ChatListAction::ClearHistory,
+                });
+                ui.close();
+            }
+        }
+        if dialog.kind != "saved" {
+            let label = match dialog.kind.as_str() {
+                "group" | "supergroup" => "Sair do grupo",
+                "channel" => "Sair do canal",
+                _ => "Excluir conversa",
+            };
+            let leave =
+                egui::Button::new(egui::RichText::new(label).color(colors.attention_button_fg));
+            if ui.add_enabled(connected, leave).clicked() {
+                confirmation = Some(ChatActionConfirmation {
+                    peer: dialog.id,
+                    title: dialog_title(dialog).to_owned(),
+                    kind: dialog.kind.clone(),
+                    action: ChatListAction::DeleteChat,
+                });
+                ui.close();
+            }
+        }
+        ui.separator();
+        self.chat_menu_sync_item(ui);
+        #[cfg(target_os = "linux")]
+        if self.connected {
+            ui.checkbox(&mut self.autoplay, "Autoplay");
+        }
+        confirmation
+    }
+
+    fn chat_menu_sync_item(&mut self, ui: &mut Ui) {
+        let label = if self.connected {
+            "Sincronizar"
+        } else if self.live {
+            "Conectar"
+        } else {
+            "Atualizar cache"
+        };
+        if ui.button(label).clicked() {
+            self.refresh();
+            ui.close();
+        }
+    }
+
+    /// The thin full-width bar tdesktop shows over the chat while the
+    /// connection is busy: amber while connecting, grey while updating.
+    fn connection_status_bar(&mut self, ui: &mut Ui, activity: ConnectionActivity) {
+        let theme = crate::theme::current(ui.ctx());
+        let colors = theme.colors;
+        let (bg, fg, label) = match activity {
+            ConnectionActivity::Connecting => (
+                colors.connecting_bar_bg,
+                colors.window_bg,
+                "Connecting…",
+            ),
+            ConnectionActivity::Updating => (
+                colors.updating_bar_bg,
+                colors.dialogs_text_fg,
+                "Updating…",
+            ),
+        };
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), egui::Sense::hover());
+        ui.painter().rect_filled(rect, 0, bg);
+        ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+            ui.horizontal_centered(|ui| {
+                ui.spacing_mut().item_spacing.x = 5.0;
+                ui.add(egui::Spinner::new().size(12.0).color(fg));
+                ui.add(
+                    egui::Label::new(egui::RichText::new(label).small().color(fg)).truncate(),
+                );
+            });
+        });
+    }
+
     fn show_conversation(&mut self, ui: &mut Ui, show_back: bool, can_open_info: bool) {
         appearance::wallpaper(ui, self.wallpaper.as_ref(), self.wallpaper_pattern);
         ui.spacing_mut().item_spacing.y = 0.0;
+        if let Some(activity) = self.connection_activity {
+            self.connection_status_bar(ui, activity);
+        }
         self.conversation(ui, show_back, can_open_info);
     }
 
@@ -15025,6 +15361,13 @@ impl CacheChat {
             return;
         }
 
+        // Photos and GIFs fill a 3-column tile grid, as in tdesktop; the
+        // other tabs keep their list rows.
+        if matches!(tab, SharedMediaTab::Photos | SharedMediaTab::Gifs) {
+            self.shared_media_grid(ui, peer, tab, &rows, colors);
+            return;
+        }
+
         for row in &rows {
             let (rect, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), 52.0), egui::Sense::hover());
@@ -15085,6 +15428,75 @@ impl CacheChat {
             {
                 self.navigate_to_message(peer, row.id, ui.ctx());
             }
+        }
+    }
+
+    /// Photos and GIFs as a 3-column square tile grid, as in tdesktop's
+    /// shared media, with the date shown on hover.
+    fn shared_media_grid(
+        &mut self,
+        ui: &mut Ui,
+        peer: i64,
+        tab: SharedMediaTab,
+        rows: &[MessageRow],
+        colors: crate::theme::Palette,
+    ) {
+        let gap = 2.0;
+        let tile = ((ui.available_width() - 2.0 * gap) / 3.0).max(48.0);
+        let mut opened = None;
+        for chunk in rows.chunks(3) {
+            ui.horizontal(|ui| {
+                for row in chunk {
+                    let (rect, _) =
+                        ui.allocate_exact_size(vec2(tile, tile), egui::Sense::hover());
+                    let response = ui.interact(
+                        rect,
+                        ui.make_persistent_id(("info-shared-media", peer, row.id)),
+                        egui::Sense::click(),
+                    );
+                    let texture = if image_message(row) || row.kind == "gif" {
+                        self.pictures.get(&self.request, row).cloned()
+                    } else {
+                        None
+                    };
+                    let hovered = response.hovered();
+                    if let Some(texture) = texture {
+                        egui::Image::new((texture.id(), rect.size()))
+                            .corner_radius(2)
+                            .paint_at(ui, rect);
+                        if hovered {
+                            ui.painter()
+                                .rect_filled(rect, 2, colors.msg_date_img_bg);
+                            ui.painter().text(
+                                rect.right_bottom() - vec2(6.0, 5.0),
+                                Align2::RIGHT_BOTTOM,
+                                dialog_date(row.date),
+                                appearance::themed_font(ui.ctx(), appearance::STYLE_SMALL),
+                                colors.msg_date_img_fg,
+                            );
+                        }
+                    } else {
+                        ui.painter().rect_filled(rect, 2, colors.dialogs_bg_active);
+                        crate::icons::draw(
+                            ui.painter(),
+                            rect.center(),
+                            tab.icon(),
+                            22.0,
+                            colors.window_active_text_fg,
+                        );
+                    }
+                    if response
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Abrir esta mensagem no histórico")
+                        .clicked()
+                    {
+                        opened = Some(row.id);
+                    }
+                }
+            });
+        }
+        if let Some(id) = opened {
+            self.navigate_to_message(peer, id, ui.ctx());
         }
     }
 
@@ -15251,6 +15663,51 @@ impl CacheChat {
                             ui.label(egui::RichText::new(format!("@{username}")).color(colors.dialogs_text_fg));
                         }
                     });
+                    ui.add_space(6.0);
+                    // tdesktop's profile action row: mute, search, more.
+                    let actions_enabled = self.connected && !self.cache_only;
+                    let mute_label = if dialog.muted { "Ativar som" } else { "Silenciar" };
+                    let mute_icon = if dialog.muted { Icon::Unmute } else { Icon::Mute };
+                    let (mute, search, more) = ui.vertical_centered(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 22.0;
+                            (
+                                info_action_button(ui, "info-mute", mute_icon, mute_label, actions_enabled),
+                                info_action_button(ui, "info-search", Icon::Search, "Buscar", self.connected),
+                                info_action_button(ui, "info-more", Icon::More, "Mais", true),
+                            )
+                        })
+                        .inner
+                    })
+                    .inner;
+                    if mute.clicked() && actions_enabled {
+                        let mute_until = if dialog.muted { 0 } else { i32::MAX };
+                        let _ = self.request.send(Request::Mute {
+                            peer: dialog.id,
+                            mute_until,
+                        });
+                    }
+                    if search.clicked() {
+                        // Jump to the in-chat search, as in tdesktop's profile.
+                        self.info_open = false;
+                        self.search_open = true;
+                        self.message_search_focus = true;
+                    }
+                    let mut info_menu_open = self.info_menu_open;
+                    if more.clicked() {
+                        info_menu_open = !info_menu_open;
+                    }
+                    let mut info_confirmation = None;
+                    egui::Popup::menu(&more)
+                        .open_bool(&mut info_menu_open)
+                        .show(|ui| {
+                            info_confirmation = self.chat_menu_contents(ui, &dialog);
+                        });
+                    self.info_menu_open = info_menu_open;
+                    if let Some(confirmation) = info_confirmation {
+                        self.confirm_chat_action = Some(confirmation);
+                        self.confirm_chat_action_pending = true;
+                    }
                     ui.add_space(12.0);
 
                     let can_change_notifications = self.connected && !self.cache_only;
@@ -15499,8 +15956,33 @@ impl CacheChat {
                 crate::rich_text::format_presence(presence).0
             } else {
                 match selected_dialog.as_ref().map(|row| row.kind.as_str()) {
-                    Some("channel") => "Canal".to_owned(),
-                    Some("group") => "Grupo".to_owned(),
+                    Some(kind @ ("group" | "supergroup" | "channel")) => {
+                        // tdesktop appends the participant count when known.
+                        let label = if kind == "channel" {
+                            ("Canal", "inscritos")
+                        } else {
+                            ("Grupo", "participantes")
+                        };
+                        let members = selected_dialog
+                            .as_ref()
+                            .and_then(|row| self.peer_info.get(&row.id))
+                            .and_then(|info| info.members);
+                        match members {
+                            Some(members) => {
+                                let online = selected_dialog
+                                    .as_ref()
+                                    .and_then(|row| self.peer_info.get(&row.id))
+                                    .and_then(|info| info.online);
+                                match online {
+                                    Some(online) => {
+                                        format!("{} · {members} {} · {online} online", label.0, label.1)
+                                    }
+                                    None => format!("{} · {members} {}", label.0, label.1),
+                                }
+                            }
+                            None => label.0.to_owned(),
+                        }
+                    }
                     Some("bot") => "Bot".to_owned(),
                     Some(_) => "Telegram".to_owned(),
                     None => "Telegram".to_owned(),
@@ -15576,37 +16058,47 @@ impl CacheChat {
         let title_width =
             (header.width() - title_left - if self.peer.is_some() { 192.0 } else { 108.0 })
                 .max(0.0);
+        let title_font = appearance::themed_font(ui.ctx(), appearance::STYLE_TITLE);
         list_line(
             ui,
             header.left_top() + vec2(title_left, 8.0),
             title_width,
             title,
-            appearance::themed_font(ui.ctx(), appearance::STYLE_TITLE),
+            title_font.clone(),
             colors.window_fg,
         );
-        if let Some(activity) = self.connection_activity {
-            let label = match activity {
-                ConnectionActivity::Connecting => "Connecting…",
-                ConnectionActivity::Updating => "Updating…",
-            };
-            let status_rect = Rect::from_min_max(
-                header.left_top() + vec2(title_left, 26.0),
-                header.left_top() + vec2(title_left + title_width, metrics.top_bar_height - 2.0),
+        // tdesktop marks verified chats right after the header title.
+        if selected_dialog.as_ref().is_some_and(|row| row.details.verified) {
+            let measured = ui
+                .painter()
+                .layout_no_wrap(title.to_owned(), title_font, colors.window_fg)
+                .size()
+                .x
+                .min(title_width);
+            appearance::draw_verified_badge(
+                ui.painter(),
+                pos2(
+                    header.left() + title_left + measured + 10.0,
+                    header.top() + 16.0,
+                ),
+                colors.window_bg,
+                colors.window_bg_active,
             );
-            ui.scope_builder(egui::UiBuilder::new().max_rect(status_rect), |ui| {
-                ui.horizontal_centered(|ui| {
-                    ui.spacing_mut().item_spacing.x = 5.0;
-                    ui.add(egui::Spinner::new().size(12.0).color(colors.window_active_text_fg));
-                    ui.add(
-                        egui::Label::new(
-                            egui::RichText::new(label)
-                                .small()
-                                .color(colors.window_active_text_fg),
-                        )
-                        .truncate(),
-                    );
-                });
-            });
+        }
+        // An active participant replaces the subtitle, as in tdesktop; the
+        // connect state moved to the full-width bar above the header.
+        let typing_status = selected_dialog
+            .as_ref()
+            .and_then(|dialog| self.chat_typing_status(dialog));
+        if let Some(typing) = &typing_status {
+            list_line(
+                ui,
+                header.left_top() + vec2(title_left, 28.0),
+                title_width,
+                typing,
+                appearance::themed_font(ui.ctx(), appearance::STYLE_SMALL),
+                colors.window_active_text_fg,
+            );
         } else {
             list_line(
                 ui,
@@ -15629,26 +16121,21 @@ impl CacheChat {
             self.chat_menu_open = !self.chat_menu_open;
         }
         let mut chat_menu_open = self.chat_menu_open;
+        let mut chat_menu_confirmation = None;
         egui::Popup::menu(&menu)
             .open_bool(&mut chat_menu_open)
             .show(|ui| {
-                let label = if self.connected {
-                    "Sincronizar"
-                } else if self.live {
-                    "Conectar"
+                if let Some(dialog) = selected_dialog.as_ref() {
+                    chat_menu_confirmation = self.chat_menu_contents(ui, dialog);
                 } else {
-                    "Atualizar cache"
-                };
-                if ui.button(label).clicked() {
-                    self.refresh();
-                    ui.close();
-                }
-                #[cfg(target_os = "linux")]
-                if self.connected {
-                    ui.checkbox(&mut self.autoplay, "Autoplay");
+                    self.chat_menu_sync_item(ui);
                 }
             });
         self.chat_menu_open = chat_menu_open;
+        if let Some(confirmation) = chat_menu_confirmation {
+            self.confirm_chat_action = Some(confirmation);
+            self.confirm_chat_action_pending = true;
+        }
         if self.peer.is_some() {
             let wallpaper = appearance::on_hover_text(
                 appearance::icon_button_active(
@@ -18069,7 +18556,10 @@ impl eframe::App for CacheChat {
         if self.contacts_open {
             self.contacts_page(ui);
         } else {
-            let columns = if self.info_notifications_fixture || self.info_presence_fixture {
+            let columns = if self.info_notifications_fixture
+                || self.info_presence_fixture
+                || self.shared_media_fixture
+            {
                 crate::layout::Columns {
                     mode: crate::layout::ColumnMode::Small,
                     dialogs: false,
@@ -18090,7 +18580,10 @@ impl eframe::App for CacheChat {
                         .frame(egui::Frame::new().fill(theme.colors.window_bg))
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
-                            if self.info_notifications_fixture || self.info_presence_fixture {
+                            if self.info_notifications_fixture
+                                || self.info_presence_fixture
+                                || self.shared_media_fixture
+                            {
                                 self.info_panel(ui);
                             } else if self.global_search_open {
                                 self.global_search_surface(ui);

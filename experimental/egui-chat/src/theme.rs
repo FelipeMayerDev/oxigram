@@ -99,6 +99,12 @@ pub struct Palette {
     /// #EC3942.
     #[serde(deserialize_with = "color")]
     pub attention_button_fg: Color32,
+    /// #E1A53F — thin full-width bar shown while connecting.
+    #[serde(deserialize_with = "color")]
+    pub connecting_bar_bg: Color32,
+    /// #202B36 — = dialogsBgOver; the bar's updating variant.
+    #[serde(deserialize_with = "color")]
+    pub updating_bar_bg: Color32,
     /// #FF525D.
     #[serde(deserialize_with = "color")]
     pub dialogs_draft_fg: Color32,
@@ -618,6 +624,8 @@ pub const DEFAULT_THEME: Theme = Theme {
         window_bg_active: Color32::from_rgb(0x52, 0x88, 0xC1),
         active_button_bg: Color32::from_rgb(0x2F, 0x6E, 0xA5),
         attention_button_fg: Color32::from_rgb(0xEC, 0x39, 0x42),
+        connecting_bar_bg: Color32::from_rgb(0xE1, 0xA5, 0x3F),
+        updating_bar_bg: Color32::from_rgb(0x20, 0x2B, 0x36),
         dialogs_draft_fg: Color32::from_rgb(0xFF, 0x52, 0x5D),
         msg_in_bg: Color32::from_rgb(0x18, 0x25, 0x33),
         msg_out_bg: Color32::from_rgb(0x2B, 0x52, 0x78),

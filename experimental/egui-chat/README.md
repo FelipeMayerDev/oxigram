@@ -310,7 +310,7 @@ mkdir -p "$sandbox/home" "$sandbox/data"
 OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-attachment-queue
 ```
 
-No modo conectado, o seletor pode adicionar vários arquivos de uma vez, e arquivos também podem ser arrastados para a fila. Cada item pode ser removido separadamente. Uma seleção única continua usando o envio de arquivo existente; de 2 a 10 itens são enviados como um álbum com a legenda do composer aplicada ao primeiro item.
+No modo conectado, o seletor pode adicionar vários arquivos de uma vez, e arquivos também podem ser arrastados para a fila. A caixa de anexos acima do composer mostra uma miniatura por imagem (o tipo e o tamanho para os demais arquivos) e cada item pode ser removido separadamente. Com dois ou mais itens, "Agrupar como álbum" envia tudo como um álbum com a legenda aplicada ao primeiro item; desmarcado, cada arquivo vai como mensagem própria. Quando só há imagens, "Enviar como foto" comprime o envio como foto em vez de arquivo.
 
 Para conferir o visualizador de mídia sem abrir um perfil, use a fixture sintética com imagens incluídas no repositório:
 

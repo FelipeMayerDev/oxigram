@@ -129,6 +129,10 @@ fn main() -> eframe::Result {
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
     let settings_fixture = std::env::args().any(|arg| arg == "--fixture-settings");
+    let settings_sections_fixture = std::env::args()
+        .any(|arg| arg == "--fixture-settings-sections");
+    let settings_language_fixture = std::env::args()
+        .any(|arg| arg == "--fixture-settings-language");
     let blocked_users_fixture = std::env::args()
         .any(|arg| arg == "--fixture-settings-blocked-users");
     let new_messages_fixture = std::env::args().any(|arg| arg == "--fixture-new-messages");
@@ -150,6 +154,8 @@ fn main() -> eframe::Result {
         || poll_fixture
         || poll_composer_fixture
         || settings_fixture
+        || settings_sections_fixture
+        || settings_language_fixture
         || blocked_users_fixture
         || autostart_settings_fixture
         || my_account_fixture
@@ -221,6 +227,10 @@ fn main() -> eframe::Result {
         "Oxigram · egui · mensagens de serviço de demonstração"
     } else if autostart_settings_fixture {
         "Oxigram · egui · system startup settings preview"
+    } else if settings_sections_fixture {
+        "Oxigram · egui · settings sections preview"
+    } else if settings_language_fixture {
+        "Oxigram · egui · language settings preview"
     } else if my_account_fixture {
         "Oxigram · egui · My Account preview"
     } else if blocked_users_fixture {
@@ -320,6 +330,10 @@ fn main() -> eframe::Result {
         "app.oxigram.egui.service-messages-preview"
     } else if autostart_settings_fixture {
         "app.oxigram.egui.autostart-settings-preview"
+    } else if settings_sections_fixture {
+        "app.oxigram.egui.settings-sections-preview"
+    } else if settings_language_fixture {
+        "app.oxigram.egui.settings-language-preview"
     } else if blocked_users_fixture {
         "app.oxigram.egui.blocked-users-preview"
     } else if responsive_columns_fixture {
@@ -522,6 +536,8 @@ fn main() -> eframe::Result {
                     chat_header_fixture,
                     emoji_picker_fixture,
                     sticker_picker_fixture,
+                    settings_sections_fixture,
+                    settings_language_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

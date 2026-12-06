@@ -5000,6 +5000,68 @@ fn drawer_separator(ui: &mut Ui, opacity: f32) {
 }
 
 
+/// The Settings section list in tdesktop's order. Stickers has no Oxigram
+/// counterpart yet; Proxy lives under Advanced like upstream.
+fn settings_nav_items() -> &'static [(&'static str, Icon, &'static str, &'static str)] {
+    &[
+        (
+            "settings-nav-account",
+            Icon::Contact,
+            "My Account",
+            "my account profile personal information username phone bio",
+        ),
+        (
+            "settings-nav-notifications",
+            Icon::Mute,
+            "Notifications",
+            "notifications alerts desktop messages",
+        ),
+        (
+            "settings-nav-privacy",
+            Icon::Lock,
+            "Privacy & Security",
+            "privacy security blocked users unblock passcode auto-lock",
+        ),
+        (
+            "settings-nav-data",
+            Icon::File,
+            "Data and Storage",
+            "data and storage media cache clear download",
+        ),
+        (
+            "settings-nav-chat",
+            Icon::Animations,
+            "Chat Settings",
+            "chat settings appearance wallpaper interface scale message text size large emoji",
+        ),
+        (
+            "settings-nav-language",
+            Icon::Location,
+            "Language",
+            "language locale localization english português dates numbers",
+        ),
+        (
+            "settings-nav-folders",
+            Icon::Folder,
+            "Folder Settings",
+            "folder settings folders chat folders",
+        ),
+        (
+            "settings-nav-advanced",
+            Icon::Settings,
+            "Advanced",
+            "advanced general autostart startup connection proxy keyboard shortcuts",
+        ),
+        (
+            "settings-nav-about",
+            Icon::InfoSidebar,
+            "About",
+            "about version help information",
+        ),
+    ]
+}
+
+
 fn dialog_title(row: &DialogRow) -> &str {
     if row.kind == "saved" {
         "Mensagens salvas"
@@ -6142,6 +6204,10 @@ pub struct CacheChat {
     proxy_pending_remove: Option<usize>,
     proxy_settings_fixture: bool,
     settings_shortcuts: bool,
+    /// tdesktop-style section list; sections slide over it in the same modal.
+    settings_home: bool,
+    settings_language: bool,
+    settings_advanced: bool,
     autostart: bool,
     shortcut_bindings: BTreeMap<crate::shortcuts::ShortcutAction, crate::shortcuts::ShortcutBinding>,
     shortcut_capture: Option<crate::shortcuts::ShortcutAction>,
@@ -6479,6 +6545,8 @@ impl CacheChat {
         chat_header_fixture: bool,
         emoji_picker_fixture: bool,
         sticker_picker_fixture: bool,
+        settings_sections_fixture: bool,
+        settings_language_fixture: bool,
     ) -> Self {
         let mut shortcut_bindings = if shortcut_editor_fixture {
             BTreeMap::new()
@@ -6577,7 +6645,9 @@ impl CacheChat {
             || scheduled_message_fixture
             || emoji_picker_fixture
             || sticker_picker_fixture
-            || folder_editor_fixture;
+            || folder_editor_fixture
+            || settings_sections_fixture
+            || settings_language_fixture;
         let sticker_fixture_without_isolated_home = sticker_history_fixture
             && std::env::var_os("OXIGRAM_HOME").is_none();
         let local_cache_root = if viewer_filmstrip_fixture {
@@ -6618,6 +6688,8 @@ impl CacheChat {
             || about_fixture
             || scheduled_message_fixture
             || folder_editor_fixture
+            || settings_sections_fixture
+            || settings_language_fixture
         {
             None
         } else {
@@ -6808,8 +6880,11 @@ impl CacheChat {
                 || shortcut_editor_fixture
                 || passcode_autolock_fixture
                 || my_account_fixture
-                || passcode_settings_fixture,
+                || passcode_settings_fixture
+                || settings_sections_fixture
+                || settings_language_fixture,
             settings_search: String::new(),
+            settings_home: settings_sections_fixture,
             settings_account: my_account_fixture,
             settings_general: autostart_settings_fixture,
             settings_data_storage: settings_fixture && !notifications_fixture,
@@ -6853,6 +6928,8 @@ impl CacheChat {
             proxy_pending_remove: None,
             proxy_settings_fixture,
             settings_shortcuts: shortcut_editor_fixture,
+            settings_language: settings_language_fixture,
+            settings_advanced: false,
             autostart: !autostart_settings_fixture && preferences.autostart,
             shortcut_bindings,
             shortcut_capture: None,
@@ -12347,6 +12424,7 @@ impl CacheChat {
                 if ui.button("Customize in Settings").clicked() {
                     self.shortcuts_open = false;
                     self.settings_open = true;
+                    self.settings_home = false;
                     self.settings_account = false;
                     self.settings_general = false;
                     self.settings_data_storage = false;
@@ -12534,298 +12612,181 @@ impl CacheChat {
             .corner_radius(12)
             .stroke(egui::Stroke::new(1.0, theme.colors.border));
         let mut close = false;
+        let mut open_about = false;
+        let mut back_clicked = false;
         let mut notification_preferences_changed = false;
+        let description = if self.settings_account {
+            "Read-only details for your signed-in account. Copy values when needed."
+        } else if self.settings_general {
+            "Choose how Oxigram starts on this device."
+        } else if self.settings_security {
+            "Manage blocked users and when this profile locks after inactivity."
+        } else if self.settings_notifications {
+            "Choose what appears in desktop message alerts."
+        } else if self.settings_data_storage {
+            "Manage downloaded media stored on this device."
+        } else if self.settings_proxy {
+            "Choose a proxy for new Telegram connections."
+        } else if self.settings_language {
+            "Dates, times, and numbers follow your system language."
+        } else if self.settings_advanced {
+            "Connection details, startup, and shortcuts."
+        } else if self.settings_shortcuts {
+            "Customize actions with key combinations that work for you."
+        } else {
+            "Customize how messages appear in chats."
+        };
         let modal = egui::Modal::new(egui::Id::unique("telegram-settings"))
             .frame(frame)
             .backdrop_color(Color32::from_black_alpha(176))
             .show(ctx, |ui| {
                 ui.set_min_size(size);
                 ui.set_max_size(size);
+                // tdesktop Settings layout: one column that slides between the
+                // section list and the section page (title + back chevron),
+                // all inside the same modal.
+                let title = if self.settings_account {
+                    "My Account"
+                } else if self.settings_general {
+                    "General"
+                } else if self.settings_security {
+                    "Privacy & Security"
+                } else if self.settings_notifications {
+                    "Notifications"
+                } else if self.settings_data_storage {
+                    "Data and Storage"
+                } else if self.settings_proxy {
+                    "Proxy Settings"
+                } else if self.settings_language {
+                    "Language"
+                } else if self.settings_advanced {
+                    "Advanced"
+                } else if self.settings_shortcuts {
+                    "Keyboard Shortcuts"
+                } else {
+                    "Chat Settings"
+                };
                 ui.horizontal(|ui| {
-                    egui::Frame::new()
-                        .fill(theme.colors.filter_input_inactive_bg)
-                        .inner_margin(egui::Margin::same(16))
+                    if self.settings_home {
+                        ui.heading("Settings");
+                    } else {
+                        let (back_rect, _) =
+                            ui.allocate_exact_size(vec2(34.0, 34.0), egui::Sense::hover());
+                        if appearance::icon_button(
+                            ui,
+                            back_rect,
+                            "settings-back",
+                            Icon::Back,
+                            theme.colors.menu_icon_fg,
+                            true,
+                        )
+                        .clicked()
+                        {
+                            back_clicked = true;
+                        }
+                        ui.add_space(4.0);
+                        ui.heading(title);
+                    }
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            close = ui
+                                .add_sized(
+                                    vec2(34.0, 34.0),
+                                    egui::Button::new(egui::RichText::new("×").size(23.0))
+                                        .fill(theme.colors.filter_input_inactive_bg)
+                                        .corner_radius(17),
+                                )
+                                .clicked();
+                        },
+                    );
+                });
+                ui.add_space(14.0);
+                if self.settings_home {
+                    let search_width = ui.available_width();
+                    ui.add_sized(
+                        vec2(search_width, 34.0),
+                        egui::TextEdit::singleline(&mut self.settings_search)
+                            .hint_text("Search settings"),
+                    );
+                    ui.add_space(10.0);
+                    egui::ScrollArea::vertical()
+                        .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            ui.with_layout(
-                                egui::Layout::top_down(egui::Align::Min),
-                                |ui| {
-                                    ui.set_width(194.0);
-                                    ui.label(
-                                        egui::RichText::new("SETTINGS")
-                                            .size(11.0)
-                                            .strong()
-                                            .color(theme.colors.dialogs_text_fg),
-                                    );
-                                    ui.add_space(14.0);
-                                    let search_width = ui.available_width();
-                                    ui.add_sized(
-                                        vec2(search_width, 34.0),
-                                        egui::TextEdit::singleline(&mut self.settings_search)
-                                            .hint_text("Search settings"),
-                                    );
-                                    ui.add_space(12.0);
-                                    ui.separator();
-                                    ui.add_space(6.0);
-                                    let query = self.settings_search.trim().to_lowercase();
-                                    let show_general = query.is_empty()
-                                        || "general startup autostart start with the system"
-                                            .contains(&query);
-                                    let show_account = query.is_empty()
-                                        || "my account profile personal information username phone bio"
-                                            .contains(&query);
-                                    let show_chat =
-                                        query.is_empty() || "chat settings".contains(&query);
-                                    let show_data =
-                                        query.is_empty() || "data and storage".contains(&query);
-                                    let show_proxy = query.is_empty()
-                                        || "proxy settings proxies socks5 http mtproto"
-                                            .contains(&query);
-                                    let show_notifications = query.is_empty()
-                                        || "notifications privacy".contains(&query);
-                                    let show_shortcuts = query.is_empty()
-                                        || "keyboard shortcuts".contains(&query);
-                                    let show_security = query.is_empty()
-                                        || "privacy security blocked users unblock passcode auto-lock"
-                                            .contains(&query);
-                                    if show_account {
-                                        let row = egui::Button::new("My Account")
-                                            .selected(self.settings_account)
-                                            .corner_radius(7);
-                                        if ui
-                                            .add_sized(vec2(ui.available_width(), 38.0), row)
-                                            .clicked()
-                                        {
-                                            self.settings_account = true;
-                                            self.settings_general = false;
-                                            self.settings_data_storage = false;
-                                            self.settings_security = false;
-                                            self.settings_proxy = false;
-                                            self.settings_notifications = false;
-                                            self.settings_shortcuts = false;
-                                            self.settings_search.clear();
-                                        }
-                                    }
-                                    if show_general {
-                                        let row = egui::Button::new("General")
-                                            .selected(self.settings_general)
-                                            .corner_radius(7);
-                                        if ui
-                                            .add_sized(vec2(ui.available_width(), 38.0), row)
-                                            .clicked()
-                                        {
-                                            self.settings_account = false;
-                                            self.settings_general = true;
-                                            self.settings_data_storage = false;
-                                            self.settings_security = false;
-                                            self.settings_proxy = false;
-                                            self.settings_notifications = false;
-                                            self.settings_shortcuts = false;
-                                            self.settings_search.clear();
-                                        }
-                                    }
-                                    if show_chat {
-                                        let row = egui::Button::new("Chat Settings")
-                                            .selected(
-                                                !self.settings_general
-                                                    && !self.settings_account
-                                                    && !self.settings_data_storage
-                                                    && !self.settings_security
-                                                    && !self.settings_proxy
-                                                    && !self.settings_notifications
-                                                    && !self.settings_shortcuts,
-                                            )
-                                            .corner_radius(7);
-                                        if ui
-                                            .add_sized(vec2(ui.available_width(), 38.0), row)
-                                            .clicked()
-                                        {
-                                            self.settings_account = false;
-                                            self.settings_general = false;
-                                            self.settings_data_storage = false;
-                                            self.settings_security = false;
-                                            self.settings_proxy = false;
-                                            self.settings_notifications = false;
-                                            self.settings_shortcuts = false;
-                                            self.settings_search.clear();
-                                        }
-                                    }
-                                    if show_notifications {
-                                        let row = egui::Button::new("Notifications")
-                                            .selected(self.settings_notifications)
-                                            .corner_radius(7);
-                                        if ui
-                                            .add_sized(vec2(ui.available_width(), 38.0), row)
-                                            .clicked()
-                                        {
-                                            self.settings_account = false;
-                                            self.settings_general = false;
-                                            self.settings_data_storage = false;
-                                            self.settings_security = false;
-                                            self.settings_proxy = false;
-                                            self.settings_notifications = true;
-                                            self.settings_shortcuts = false;
-                                            self.settings_search.clear();
-                                        }
-                                    }
-                                    if show_data {
-                                        let row = egui::Button::new("Data and Storage")
-                                            .selected(self.settings_data_storage)
-                                            .corner_radius(7);
-                                        if ui
-                                            .add_sized(vec2(ui.available_width(), 38.0), row)
-                                            .clicked()
-                                        {
-                                            self.open_data_storage();
-                                        }
-                                    }
-                                    if show_proxy {
-                                        let row = egui::Button::new("Proxy Settings")
-                                            .selected(self.settings_proxy)
-                                            .corner_radius(7);
-                                        if ui
-                                            .add_sized(vec2(ui.available_width(), 38.0), row)
-                                            .clicked()
-                                        {
-                                            self.open_proxy_settings();
-                                            self.settings_account = false;
-                                            self.settings_general = false;
-                                            self.settings_security = false;
-                                        }
-                                    }
-                                    if show_security {
-                                        let row = egui::Button::new("Privacy & Security")
-                                            .selected(self.settings_security)
-                                            .corner_radius(7);
-                                        if ui
-                                            .add_sized(vec2(ui.available_width(), 38.0), row)
-                                            .clicked()
-                                        {
-                                            self.open_privacy_security();
-                                        }
-                                    }
-                                    if show_shortcuts {
-                                        let row = egui::Button::new("Keyboard Shortcuts")
-                                            .selected(self.settings_shortcuts)
-                                            .corner_radius(7);
-                                        if ui
-                                            .add_sized(vec2(ui.available_width(), 38.0), row)
-                                            .clicked()
-                                        {
-                                            self.settings_account = false;
-                                            self.settings_general = false;
-                                            self.settings_data_storage = false;
-                                            self.settings_security = false;
-                                            self.settings_proxy = false;
-                                            self.settings_notifications = false;
-                                            self.settings_shortcuts = true;
-                                            self.settings_search.clear();
-                                        }
-                                    }
-                                    if !show_chat
-                                        && !show_account
-                                        && !show_general
-                                        && !show_data
-                                        && !show_proxy
-                                        && !show_notifications
-                                        && !show_shortcuts
-                                        && !show_security
-                                    {
-                                        ui.weak("No categories found");
-                                    }
-                                },
-                            );
-                        });
-
-                    ui.add_space(20.0);
-                    ui.vertical(|ui| {
-                        ui.set_width((size.x - 254.0).max(220.0));
-                        ui.set_min_height((size.y - 20.0).max(0.0));
-                        ui.horizontal(|ui| {
-                            ui.vertical(|ui| {
-                                if self.settings_account {
-                                    ui.heading("My Account");
-                                    ui.label(
-                                        egui::RichText::new(
-                                            "Read-only details for your signed-in account. Copy values when needed.",
-                                        )
-                                        .color(theme.colors.dialogs_text_fg),
-                                    );
-                                } else if self.settings_general {
-                                    ui.heading("General");
-                                    ui.label(
-                                        egui::RichText::new(
-                                            "Choose how Oxigram starts on this device.",
-                                        )
-                                        .color(theme.colors.dialogs_text_fg),
-                                    );
-                                } else if self.settings_security {
-                                    ui.heading("Privacy & Security");
-                                    ui.label(
-                                        egui::RichText::new(
-                                            "Manage blocked users and when this profile locks after inactivity.",
-                                        )
-                                        .color(theme.colors.dialogs_text_fg),
-                                    );
-                                } else if self.settings_notifications {
-                                    ui.heading("Notifications");
-                                    ui.label(
-                                        egui::RichText::new(
-                                            "Choose what appears in desktop message alerts.",
-                                        )
-                                        .color(theme.colors.dialogs_text_fg),
-                                    );
-                                } else if self.settings_data_storage {
-                                    ui.heading("Data and Storage");
-                                    ui.label(
-                                        egui::RichText::new(
-                                            "Manage downloaded media stored on this device.",
-                                        )
-                                        .color(theme.colors.dialogs_text_fg),
-                                    );
-                                } else if self.settings_proxy {
-                                    ui.heading("Proxy Settings");
-                                    ui.label(
-                                        egui::RichText::new(
-                                            "Choose a proxy for new Telegram connections.",
-                                        )
-                                        .color(theme.colors.dialogs_text_fg),
-                                    );
-                                } else if self.settings_shortcuts {
-                                    ui.heading("Keyboard Shortcuts");
-                                    ui.label(
-                                        egui::RichText::new(
-                                            "Customize actions with key combinations that work for you.",
-                                        )
-                                        .color(theme.colors.dialogs_text_fg),
-                                    );
-                                } else {
-                                    ui.heading("Chat Settings");
-                                    ui.label(
-                                        egui::RichText::new(
-                                            "Customize how messages appear in chats.",
-                                        )
-                                        .color(theme.colors.dialogs_text_fg),
-                                    );
+                            let query = self.settings_search.trim().to_lowercase();
+                            let mut shown = 0;
+                            for &(id, icon, label, keywords) in settings_nav_items() {
+                                if !query.is_empty() && !keywords.contains(&query) {
+                                    continue;
                                 }
-                            });
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    close = ui
-                                        .add_sized(
-                                            vec2(34.0, 34.0),
-                                            egui::Button::new(
-                                                egui::RichText::new("×").size(23.0),
-                                            )
-                                            .fill(theme.colors.filter_input_inactive_bg)
-                                            .corner_radius(17),
-                                        )
-                                        .clicked();
-                                },
-                            );
+                                shown += 1;
+                                if drawer_row(ui, id, icon, label, true, None, false, 1.0, None)
+                                    .clicked()
+                                {
+                                    match id {
+                                        "settings-nav-account" => {
+                                            self.clear_settings_sections();
+                                            self.settings_account = true;
+                                            self.settings_home = false;
+                                            self.settings_search.clear();
+                                        }
+                                        "settings-nav-notifications" => {
+                                            self.clear_settings_sections();
+                                            self.settings_notifications = true;
+                                            self.settings_home = false;
+                                            self.settings_search.clear();
+                                        }
+                                        "settings-nav-privacy" => {
+                                            self.clear_settings_sections();
+                                            self.open_privacy_security();
+                                            self.settings_home = false;
+                                        }
+                                        "settings-nav-data" => {
+                                            self.clear_settings_sections();
+                                            self.open_data_storage();
+                                            self.settings_home = false;
+                                        }
+                                        "settings-nav-chat" => {
+                                            self.clear_settings_sections();
+                                            self.settings_home = false;
+                                            self.settings_search.clear();
+                                        }
+                                        "settings-nav-language" => {
+                                            self.clear_settings_sections();
+                                            self.settings_language = true;
+                                            self.settings_home = false;
+                                            self.settings_search.clear();
+                                        }
+                                        "settings-nav-folders" => {
+                                            self.open_folder_editor(None);
+                                            close = true;
+                                        }
+                                        "settings-nav-advanced" => {
+                                            self.clear_settings_sections();
+                                            self.settings_advanced = true;
+                                            self.settings_home = false;
+                                            self.settings_search.clear();
+                                        }
+                                        "settings-nav-about" => {
+                                            open_about = true;
+                                        }
+                                        _ => {}
+                                    }
+                                }
+                            }
+                            if shown == 0 {
+                                ui.weak("No categories found");
+                            }
                         });
-                        ui.add_space(22.0);
-                        if self.settings_account {
+                } else {
+                    ui.label(
+                        egui::RichText::new(description).color(theme.colors.dialogs_text_fg),
+                    );
+                }
+                ui.add_space(18.0);
+                if self.settings_home {
+                    // The section list above is the whole home page.
+                } else if self.settings_account {
                             egui::Frame::new()
                                 .fill(theme.colors.filter_input_inactive_bg)
                                 .stroke(egui::Stroke::new(1.0, theme.colors.border))
@@ -12955,60 +12916,7 @@ impl CacheChat {
                                     }
                                 });
                         } else if self.settings_general {
-                            egui::Frame::new()
-                                .fill(theme.colors.filter_input_inactive_bg)
-                                .stroke(egui::Stroke::new(1.0, theme.colors.border))
-                                .corner_radius(10)
-                                .inner_margin(egui::Margin::same(18))
-                                .show(ui, |ui| {
-                                    if self.cache_only {
-                                        ui.horizontal(|ui| {
-                                            let (checkbox, _) = ui.allocate_exact_size(
-                                                vec2(18.0, 18.0),
-                                                egui::Sense::hover(),
-                                            );
-                                            ui.painter().rect_filled(
-                                                checkbox,
-                                                3,
-                                                theme.colors.filter_input_inactive_bg,
-                                            );
-                                            ui.painter().rect_stroke(
-                                                checkbox,
-                                                3,
-                                                egui::Stroke::new(1.0, theme.colors.dialogs_text_fg),
-                                                egui::StrokeKind::Inside,
-                                            );
-                                            ui.label(
-                                                egui::RichText::new("Start with the system")
-                                                    .size(15.0)
-                                                    .strong(),
-                                            );
-                                        });
-                                    } else {
-                                        let changed = ui
-                                            .checkbox(
-                                                &mut self.autostart,
-                                                egui::RichText::new("Start with the system")
-                                                    .size(15.0)
-                                                    .strong(),
-                                            )
-                                            .changed();
-                                        if changed {
-                                            crate::autostart::set(self.autostart);
-                                        }
-                                    }
-                                    ui.add_space(4.0);
-                                    ui.label(
-                                        egui::RichText::new(
-                                            "Start Oxigram automatically when you sign in to your device.",
-                                        )
-                                        .color(theme.colors.dialogs_text_fg),
-                                    );
-                                    if self.cache_only {
-                                        ui.add_space(10.0);
-                                        ui.weak("Unavailable in cache-only previews.");
-                                    }
-                                });
+                            self.autostart_card(ui, &theme);
                         } else if self.settings_security {
                             egui::Frame::new()
                                 .fill(theme.colors.filter_input_inactive_bg)
@@ -13236,6 +13144,10 @@ impl CacheChat {
                             }
                         } else if self.settings_shortcuts {
                             self.shortcut_settings_panel(ui);
+                        } else if self.settings_language {
+                            self.language_settings_contents(ui, &theme);
+                        } else if self.settings_advanced {
+                            self.advanced_settings_contents(ui, &theme);
                         } else {
                         egui::Frame::new()
                             .fill(theme.colors.filter_input_inactive_bg)
@@ -13367,25 +13279,25 @@ impl CacheChat {
                                 });
                             });
                         }
-                    });
-                });
             });
         if notification_preferences_changed && !self.notifications_fixture {
             let _ = self.request.send(Request::NotificationPreferences(
                 self.notification_preferences,
             ));
         }
-        if close || (modal.should_close() && !was_capturing_shortcut) {
+        if back_clicked {
+            self.reset_settings_transients(ctx);
+            self.clear_settings_sections();
+            self.settings_home = true;
+            self.settings_search.clear();
+        }
+        if open_about || close || (modal.should_close() && !was_capturing_shortcut) {
             self.settings_open = false;
+            self.settings_home = true;
             self.confirm_clear_cache = false;
-            self.settings_shortcuts = false;
-            self.shortcut_capture = None;
-            if self.passcode_form.is_some() {
-                self.clear_passcode_management_inputs(ctx);
-                self.passcode_form = None;
-                if !self.passcode_management_busy {
-                    self.passcode_management_status = None;
-                }
+            self.reset_settings_transients(ctx);
+            if open_about {
+                self.about_open = true;
             }
         }
         self.cache_confirmation_window(ctx);
@@ -13403,6 +13315,261 @@ impl CacheChat {
         if !self.cache_only {
             self.refresh_media_cache_size();
         }
+    }
+
+    /// Leaves no section active so the nav highlight lands on Chat Settings,
+    /// the default page.
+    fn clear_settings_sections(&mut self) {
+        self.settings_account = false;
+        self.settings_general = false;
+        self.settings_data_storage = false;
+        self.settings_security = false;
+        self.settings_proxy = false;
+        self.settings_notifications = false;
+        self.settings_shortcuts = false;
+        self.settings_language = false;
+        self.settings_advanced = false;
+    }
+
+    /// Undoes in-progress section state (shortcut capture, passcode forms)
+    /// when the section closes, whether via ×, back, or a modal hand-off.
+    fn reset_settings_transients(&mut self, ctx: &egui::Context) {
+        self.settings_shortcuts = false;
+        self.shortcut_capture = None;
+        if self.passcode_form.is_some() {
+            self.clear_passcode_management_inputs(ctx);
+            self.passcode_form = None;
+            if !self.passcode_management_busy {
+                self.passcode_management_status = None;
+            }
+        }
+    }
+
+    /// The autostart toggle card, shared by General and Advanced.
+    fn autostart_card(&mut self, ui: &mut Ui, theme: &crate::theme::Theme) {
+        egui::Frame::new()
+            .fill(theme.colors.filter_input_inactive_bg)
+            .stroke(egui::Stroke::new(1.0, theme.colors.border))
+            .corner_radius(10)
+            .inner_margin(egui::Margin::same(18))
+            .show(ui, |ui| {
+                if self.cache_only {
+                    ui.horizontal(|ui| {
+                        let (checkbox, _) =
+                            ui.allocate_exact_size(vec2(18.0, 18.0), egui::Sense::hover());
+                        ui.painter().rect_filled(
+                            checkbox,
+                            3,
+                            theme.colors.filter_input_inactive_bg,
+                        );
+                        ui.painter().rect_stroke(
+                            checkbox,
+                            3,
+                            egui::Stroke::new(1.0, theme.colors.dialogs_text_fg),
+                            egui::StrokeKind::Inside,
+                        );
+                        ui.label(
+                            egui::RichText::new("Start with the system")
+                                .size(15.0)
+                                .strong(),
+                        );
+                    });
+                } else {
+                    let changed = ui
+                        .checkbox(
+                            &mut self.autostart,
+                            egui::RichText::new("Start with the system")
+                                .size(15.0)
+                                .strong(),
+                        )
+                        .changed();
+                    if changed {
+                        crate::autostart::set(self.autostart);
+                    }
+                }
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Start Oxigram automatically when you sign in to your device.",
+                    )
+                    .color(theme.colors.dialogs_text_fg),
+                );
+                if self.cache_only {
+                    ui.add_space(10.0);
+                    ui.weak("Unavailable in cache-only previews.");
+                }
+            });
+    }
+
+    /// Language section: the locales the app's date/number formatting can
+    /// render (see `rich_text`). Switching is read-only for now — the app
+    /// follows the system locale, so clicking explains that instead.
+    fn language_settings_contents(&mut self, ui: &mut Ui, theme: &crate::theme::Theme) {
+        // Mirrors rich_text's FormatLocale detection: `en*` formats as
+        // English, everything else (including the C/POSIX fallback) as
+        // Portuguese.
+        fn system_language() -> &'static str {
+            let configured = ["LC_ALL", "LC_TIME", "LC_MESSAGES", "LANG"]
+                .into_iter()
+                .find_map(|key| std::env::var(key).ok().filter(|value| !value.trim().is_empty()))
+                .or_else(sys_locale::get_locale);
+            let tag = configured.as_deref().unwrap_or("pt-BR");
+            let tag = tag.split(['.', '@']).next().unwrap_or_default();
+            if matches!(tag.to_ascii_uppercase().as_str(), "C" | "POSIX") {
+                return "pt-BR";
+            }
+            let language = tag.split(['-', '_']).next().unwrap_or_default();
+            if language.eq_ignore_ascii_case("en") {
+                "en"
+            } else {
+                "pt-BR"
+            }
+        }
+        let languages = [("en", "English"), ("pt-BR", "Português (Brasil)")];
+        let active = system_language();
+        egui::Frame::new()
+            .fill(theme.colors.filter_input_inactive_bg)
+            .stroke(egui::Stroke::new(1.0, theme.colors.border))
+            .corner_radius(10)
+            .inner_margin(egui::Margin::same(18))
+            .show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new("Interface language")
+                        .size(15.0)
+                        .strong(),
+                );
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Oxigram follows the system language for dates, times, and numbers.",
+                    )
+                    .color(theme.colors.dialogs_text_fg),
+                );
+                ui.add_space(14.0);
+                for (code, name) in languages {
+                    let selected = code == active;
+                    let text = egui::RichText::new(name).size(theme.typography.body);
+                    let button = egui::Button::new(if selected { text.strong() } else { text })
+                        .selected(selected)
+                        .corner_radius(7);
+                    if ui
+                        .add_sized(
+                            vec2(ui.available_width(), theme.metrics.menu_row_height),
+                            button,
+                        )
+                        .clicked()
+                        && !selected
+                    {
+                        self.notify(
+                            "Oxigram uses the system language for now; switching in-app is not available yet.",
+                        );
+                    }
+                }
+                ui.add_space(10.0);
+                ui.label(
+                    egui::RichText::new(format!(
+                        "System language: {}.",
+                        languages
+                            .iter()
+                            .find(|(code, _)| *code == active)
+                            .map_or(active, |(_, name)| name)
+                    ))
+                    .small()
+                    .color(theme.colors.dialogs_text_fg),
+                );
+            });
+    }
+
+    /// Advanced section, tdesktop-style: the General group (autostart),
+    /// connection details, and the shortcuts entry point.
+    fn advanced_settings_contents(&mut self, ui: &mut Ui, theme: &crate::theme::Theme) {
+        ui.label(egui::RichText::new("General").size(15.0).strong());
+        ui.add_space(10.0);
+        ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+            self.autostart_card(ui, theme);
+        });
+        ui.add_space(14.0);
+        egui::Frame::new()
+            .fill(theme.colors.filter_input_inactive_bg)
+            .stroke(egui::Stroke::new(1.0, theme.colors.border))
+            .corner_radius(10)
+            .inner_margin(egui::Margin::same(18))
+            .show(ui, |ui| {
+                ui.label(egui::RichText::new("Connection").size(15.0).strong());
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new("How Oxigram reaches Telegram on this device.")
+                        .color(theme.colors.dialogs_text_fg),
+                );
+                ui.add_space(12.0);
+                let status = if self.connected {
+                    "Connected"
+                } else {
+                    match self.connection_activity {
+                        Some(ConnectionActivity::Connecting) => "Connecting…",
+                        Some(ConnectionActivity::Updating) => "Updating…",
+                        None => "Offline",
+                    }
+                };
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Status").strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(status).color(theme.colors.dialogs_text_fg),
+                        );
+                    });
+                });
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(8.0);
+                let proxy = self
+                    .active_proxy
+                    .and_then(|index| self.proxy_entries.get(index));
+                let proxy_label = match proxy {
+                    Some(proxy) => format!("{} · {}:{}", proxy.kind, proxy.host, proxy.port),
+                    None => "Off".to_owned(),
+                };
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new("Proxy").strong());
+                        ui.add_space(2.0);
+                        ui.label(
+                            egui::RichText::new(proxy_label)
+                                .color(theme.colors.dialogs_text_fg),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Settings").clicked() {
+                            self.clear_settings_sections();
+                            self.open_proxy_settings();
+                            self.settings_home = false;
+                        }
+                    });
+                });
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new("Keyboard shortcuts").strong());
+                        ui.add_space(2.0);
+                        ui.label(
+                            egui::RichText::new(
+                                "Remap actions with your own key combinations.",
+                            )
+                            .color(theme.colors.dialogs_text_fg),
+                        );
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Customize").clicked() {
+                            self.clear_settings_sections();
+                            self.settings_shortcuts = true;
+                            self.settings_home = false;
+                            self.settings_search.clear();
+                        }
+                    });
+                });
+            });
     }
 
     fn refresh_media_cache_size(&mut self) {
@@ -13694,6 +13861,7 @@ impl CacheChat {
                                     self.drawer_open = false;
                                     self.settings_search.clear();
                                     self.settings_open = true;
+                                    self.settings_home = true;
                                 }
                                 if drawer_row(
                                     ui,

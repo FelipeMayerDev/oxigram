@@ -4079,7 +4079,6 @@ async fn send_attachments(
                 }
                 None => actions::send_file(telegram, file, bytes).await,
             }
-            .await
             .map_err(live_error)?;
             rows.push(sent);
         }

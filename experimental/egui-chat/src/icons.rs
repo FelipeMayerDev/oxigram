@@ -83,44 +83,87 @@ macro_rules! svg {
         ))
     };
 }
+/// Upstream ships these glyphs only as opaque white-on-black `@3x` PNG masks.
+macro_rules! png {
+    ($path:literal) => {
+        include_bytes!(concat!(
+            "../assets/telegram-desktop-icons/Telegram/Resources/icons/",
+            $path,
+            "@3x.png"
+        ))
+    };
+}
 
-/// Telegram Desktop SVG for `icon`, if upstream ships one. The remaining glyphs
-/// exist upstream only as PNG and keep the drawings in [`draw`].
-fn svg_source(icon: Icon) -> Option<&'static str> {
+enum Source {
+    Svg(&'static str),
+    Png(&'static [u8]),
+}
+
+use Source::{Png, Svg};
+
+/// Telegram Desktop asset for `icon`, if upstream ships one. Glyphs with no
+/// upstream asset keep the drawings in [`draw`].
+fn source(icon: Icon) -> Option<Source> {
     Some(match icon {
-        Icon::Menu => svg!("wallet/menu_bars.svg"),
-        Icon::Close => svg!("menu/rich/cancel.svg"),
-        Icon::InfoSidebar => svg!("chat/menu_sidebar1.svg"),
-        Icon::Mute => svg!("profile/mute.svg"),
-        Icon::Unmute => svg!("profile/unmute.svg"),
-        Icon::Attach => svg!("menu/rich/media_add.svg"),
-        Icon::Emoji => svg!("menu/rich/emoji.svg"),
-        Icon::Send => svg!("menu/rich/send.svg"),
-        Icon::SaveCheck => svg!("menu/rich/save.svg"),
-        Icon::Edit => svg!("profile/edit_info.svg"),
-        Icon::Link => svg!("menu/rich/link.svg"),
-        Icon::Report => svg!("profile/report.svg"),
-        Icon::Leave => svg!("profile/leave.svg"),
-        Icon::MentionAt => svg!("dialogs/dialogs_chatlist_mention.svg"),
-        Icon::AllChats => svg!("folders/svg/folders_all.svg"),
-        Icon::Folder => svg!("folders/svg/folders_custom.svg"),
-        Icon::Lock => svg!("folders/svg/folders_private.svg"),
-        Icon::Settings => svg!("folders/svg/section_settings.svg"),
-        Icon::Photo => svg!("local_storage/photos.svg"),
-        Icon::Video => svg!("local_storage/videos.svg"),
-        Icon::File => svg!("local_storage/documents.svg"),
-        Icon::Location => svg!("menu/rich/location.svg"),
-        Icon::Dice => svg!("chat/mini_roll.svg"),
-        Icon::Audio => svg!("menu/rich/audio.svg"),
-        Icon::Sticker => svg!("local_storage/stickers.svg"),
-        Icon::Poll => svg!("poll/general/outline_poll_add.svg"),
-        Icon::Contact => svg!("chat/large_user_tag.svg"),
-        Icon::Refresh => svg!("chat/refresh.svg"),
+        Icon::Menu => Svg(svg!("wallet/menu_bars.svg")),
+        Icon::Search => Png(png!("top_bar_search")),
+        Icon::Back => Png(png!("title_back")),
+        Icon::More => Png(png!("profile/profile_more")),
+        Icon::Group => Png(png!("folders/folders_group")),
+        Icon::Channel => Png(png!("dialogs/dialogs_channel")),
+        Icon::Bot => Png(png!("dialogs/dialogs_bot")),
+        Icon::Pin => Png(png!("menu/pin")),
+        Icon::Unpin => Png(png!("menu/unpin")),
+        Icon::Archive => Png(png!("folders/folders_type_archived")),
+        Icon::Unarchive => Png(png!("menu/unarchive")),
+        Icon::Read => Png(png!("menu/read_ticks")),
+        Icon::Unread => Png(png!("menu/unread")),
+        Icon::Mic | Icon::Voice => Png(png!("voice_lock/input_mic_s")),
+        Icon::BotCommands => Png(png!("menu/bot_commands")),
+        Icon::Schedule => Png(png!("chat/input_schedule")),
+        Icon::Reply => Png(png!("menu/reply")),
+        Icon::Forward => Png(png!("menu/forward")),
+        Icon::Copy => Png(png!("menu/copy")),
+        Icon::Save => Png(png!("menu/save_image")),
+        Icon::Select => Png(png!("menu/select")),
+        Icon::Delete => Png(png!("menu/delete")),
+        Icon::Clear => Png(png!("menu/clear")),
+        Icon::DownArrow => Png(png!("history_down_arrow")),
+        Icon::Saved => Png(png!("menu/saved_messages")),
+        Icon::Contacts => Png(png!("folders/folders_type_contacts")),
+        Icon::Gif => Png(png!("menu/gif")),
+        Icon::Close => Svg(svg!("menu/rich/cancel.svg")),
+        Icon::InfoSidebar => Svg(svg!("chat/menu_sidebar1.svg")),
+        Icon::Mute => Svg(svg!("profile/mute.svg")),
+        Icon::Unmute => Svg(svg!("profile/unmute.svg")),
+        Icon::Attach => Svg(svg!("menu/rich/media_add.svg")),
+        Icon::Emoji => Svg(svg!("menu/rich/emoji.svg")),
+        Icon::Send => Svg(svg!("menu/rich/send.svg")),
+        Icon::SaveCheck => Svg(svg!("menu/rich/save.svg")),
+        Icon::Edit => Svg(svg!("profile/edit_info.svg")),
+        Icon::Link => Svg(svg!("menu/rich/link.svg")),
+        Icon::Report => Svg(svg!("profile/report.svg")),
+        Icon::Leave => Svg(svg!("profile/leave.svg")),
+        Icon::MentionAt => Svg(svg!("dialogs/dialogs_chatlist_mention.svg")),
+        Icon::AllChats => Svg(svg!("folders/svg/folders_all.svg")),
+        Icon::Folder => Svg(svg!("folders/svg/folders_custom.svg")),
+        Icon::Lock => Svg(svg!("folders/svg/folders_private.svg")),
+        Icon::Settings => Svg(svg!("folders/svg/section_settings.svg")),
+        Icon::Photo => Svg(svg!("local_storage/photos.svg")),
+        Icon::Video => Svg(svg!("local_storage/videos.svg")),
+        Icon::File => Svg(svg!("local_storage/documents.svg")),
+        Icon::Location => Svg(svg!("menu/rich/location.svg")),
+        Icon::Dice => Svg(svg!("chat/mini_roll.svg")),
+        Icon::Audio => Svg(svg!("menu/rich/audio.svg")),
+        Icon::Sticker => Svg(svg!("local_storage/stickers.svg")),
+        Icon::Poll => Svg(svg!("poll/general/outline_poll_add.svg")),
+        Icon::Contact => Svg(svg!("chat/large_user_tag.svg")),
+        Icon::Refresh => Svg(svg!("chat/refresh.svg")),
         _ => return None,
     })
 }
 
-fn svg_texture(p: &Painter, icon: Icon, svg: &str, size: f32) -> Option<TextureHandle> {
+fn texture(p: &Painter, icon: Icon, size: f32) -> Option<TextureHandle> {
     let pixels = (size * p.pixels_per_point()).round().clamp(1.0, 512.0) as u16;
     let key = (icon, pixels);
     let cache_id = egui::Id::unique("oxigram.telegram-desktop-svg-icons");
@@ -133,7 +176,7 @@ fn svg_texture(p: &Painter, icon: Icon, svg: &str, size: f32) -> Option<TextureH
         return Some(texture);
     }
 
-    let image = rasterize_svg(svg, pixels)?;
+    let image = rasterize(source(icon)?, pixels)?;
     let texture = p.ctx().load_texture(
         format!("telegram-desktop-{icon:?}-{pixels}"),
         image,
@@ -147,8 +190,16 @@ fn svg_texture(p: &Painter, icon: Icon, svg: &str, size: f32) -> Option<TextureH
     Some(texture)
 }
 
-/// Rasterizes `svg` into a `size` px square, scaled uniformly and centered so
-/// non-square glyphs keep their aspect, as white with the SVG's alpha.
+/// Rasterizes `source` into a `size` px square, scaled uniformly and centered
+/// so non-square glyphs keep their aspect, as white with the asset's coverage
+/// as alpha (luminance for PNG masks).
+fn rasterize(source: Source, size: u16) -> Option<egui::ColorImage> {
+    match source {
+        Svg(svg) => rasterize_svg(svg, size),
+        Png(png) => rasterize_png(png, size),
+    }
+}
+
 fn rasterize_svg(svg: &str, size: u16) -> Option<egui::ColorImage> {
     let tree = resvg::usvg::Tree::from_data(svg.as_bytes(), &resvg::usvg::Options::default())
         .ok()?;
@@ -175,10 +226,36 @@ fn rasterize_svg(svg: &str, size: u16) -> Option<egui::ColorImage> {
     ))
 }
 
+fn rasterize_png(png: &[u8], size: u16) -> Option<egui::ColorImage> {
+    let decoded = image::load_from_memory(png).ok()?.to_rgb8();
+    let size_px = u32::from(size);
+    // Fit into the square like the SVG path does.
+    let scale = f64::from(size_px) / f64::from(decoded.width().max(decoded.height()));
+    let (w, h) = (
+        (f64::from(decoded.width()) * scale).round().max(1.0) as u32,
+        (f64::from(decoded.height()) * scale).round().max(1.0) as u32,
+    );
+    let scaled = image::imageops::resize(&decoded, w, h, image::imageops::FilterType::Triangle);
+    let mut rgba = vec![0; (size_px * size_px * 4) as usize];
+    let left = ((size_px - w) / 2) as usize * 4;
+    for (y, row) in scaled.rows().enumerate() {
+        let offset = ((size_px - h) / 2 + y as u32) as usize * size_px as usize * 4 + left;
+        for (dst, pixel) in rgba[offset..offset + w as usize * 4]
+            .chunks_exact_mut(4)
+            .zip(row)
+        {
+            dst[..3].fill(255);
+            dst[3] = pixel.0[0];
+        }
+    }
+    Some(egui::ColorImage::from_rgba_unmultiplied(
+        [size_px as usize, size_px as usize],
+        &rgba,
+    ))
+}
+
 pub fn draw(p: &Painter, center: Pos2, icon: Icon, size: f32, color: Color32) {
-    if let Some(svg) = svg_source(icon)
-        && let Some(texture) = svg_texture(p, icon, svg, size)
-    {
+    if let Some(texture) = texture(p, icon, size) {
         p.image(
             texture.id(),
             Rect::from_center_size(center, vec2(size, size)),
@@ -198,12 +275,6 @@ pub fn draw(p: &Painter, center: Pos2, icon: Icon, size: f32, color: Color32) {
             st,
         ));
     };
-    let closed = |pts: &[(f32, f32)], st: Stroke| {
-        p.add(Shape::closed_line(
-            pts.iter().map(|&(x, y)| pt(x, y)).collect(),
-            st,
-        ));
-    };
     let rect_s = |cx: f32, cy: f32, w: f32, h: f32, r: f32, st: Stroke| {
         p.rect_stroke(
             Rect::from_center_size(pt(cx, cy), vec2(w * s, h * s)),
@@ -214,175 +285,6 @@ pub fn draw(p: &Painter, center: Pos2, icon: Icon, size: f32, color: Color32) {
     };
 
     match icon {
-        Icon::Search => {
-            p.circle_stroke(pt(-1.5, -1.5), 5.6 * s, stroke);
-            poly(&[(2.7, 2.7), (7.2, 7.2)], stroke);
-        }
-        Icon::Back => {
-            poly(&[(-7.0, 0.0), (7.0, 0.0)], stroke);
-            poly(&[(-1.0, -6.0), (-7.0, 0.0), (-1.0, 6.0)], stroke);
-        }
-        Icon::More => {
-            for y in [-5.2, 0.0, 5.2] {
-                p.circle_filled(pt(0.0, y), 1.45 * s, color);
-            }
-        }
-        Icon::Group => {
-            p.circle_filled(pt(-2.8, -3.2), 2.8 * s, color);
-            p.add(Shape::convex_polygon(
-                vec![
-                    pt(-8.0, 5.5),
-                    pt(-7.0, 1.5),
-                    pt(-2.8, 0.5),
-                    pt(1.4, 1.5),
-                    pt(2.4, 5.5),
-                ],
-                color,
-                Stroke::NONE,
-            ));
-            p.circle_filled(pt(3.8, -2.5), 2.2 * s, color);
-            p.add(Shape::convex_polygon(
-                vec![pt(2.0, 1.0), pt(6.4, 1.6), pt(7.8, 5.5), pt(3.2, 5.5)],
-                color,
-                Stroke::NONE,
-            ));
-        }
-        Icon::Channel => {
-            p.add(Shape::convex_polygon(
-                vec![
-                    pt(-7.0, -2.2),
-                    pt(-2.5, -2.2),
-                    pt(4.8, -6.4),
-                    pt(4.8, 5.6),
-                    pt(-2.5, 1.6),
-                    pt(-7.0, 1.6),
-                ],
-                color,
-                Stroke::NONE,
-            ));
-            poly(&[(-4.6, 1.8), (-3.2, 6.2)], Stroke::new(2.0 * s, color));
-            poly(&[(6.8, -2.2), (8.2, -0.4), (6.8, 1.4)], thin);
-        }
-        Icon::Bot => {
-            rect_s(0.0, 1.0, 14.0, 10.5, 3.0, stroke);
-            poly(&[(0.0, -4.3), (0.0, -7.2)], stroke);
-            p.circle_filled(pt(0.0, -7.5), 1.2 * s, color);
-            p.circle_filled(pt(-3.0, 1.0), 1.3 * s, color);
-            p.circle_filled(pt(3.0, 1.0), 1.3 * s, color);
-        }
-        Icon::Pin => {
-            closed(
-                &[
-                    (-3.5, -6.8),
-                    (3.5, -6.8),
-                    (2.5, -0.8),
-                    (5.5, 2.2),
-                    (-5.5, 2.2),
-                    (-2.5, -0.8),
-                ],
-                thin,
-            );
-            poly(&[(0.0, 2.2), (0.0, 7.6)], stroke);
-        }
-        Icon::Unpin => {
-            draw(p, center, Icon::Pin, size, color);
-            poly(&[(-7.0, -7.0), (7.0, 7.0)], stroke);
-        }
-        Icon::Archive => {
-            rect_s(0.0, -4.5, 15.0, 3.8, 1.2, thin);
-            rect_s(0.0, 2.2, 13.0, 9.6, 1.4, thin);
-            poly(&[(-2.5, 1.0), (2.5, 1.0)], stroke);
-        }
-        Icon::Unarchive => {
-            rect_s(0.0, -4.5, 15.0, 3.8, 1.2, thin);
-            rect_s(0.0, 2.2, 13.0, 9.6, 1.4, thin);
-            poly(&[(0.0, 5.0), (0.0, -0.5)], thin);
-            poly(&[(-2.5, 1.8), (0.0, -0.8), (2.5, 1.8)], thin);
-        }
-        Icon::Read => {
-            poly(&[(-8.0, 0.5), (-4.5, 4.2), (1.8, -3.8)], stroke);
-            poly(&[(-1.0, 2.5), (1.0, 4.2), (7.5, -3.8)], stroke);
-        }
-        Icon::Unread => {
-            p.circle_filled(center, 4.8 * s, color);
-        }
-        Icon::BotCommands => {
-            rect_s(0.0, 0.0, 15.0, 15.0, 3.5, stroke);
-            poly(&[(-2.2, 4.2), (2.2, -4.2)], stroke);
-        }
-        Icon::Mic => {
-            rect_s(0.0, -2.6, 5.8, 9.2, 2.9, stroke);
-            poly(
-                &[
-                    (-5.8, -1.5),
-                    (-5.4, 2.0),
-                    (-3.0, 4.2),
-                    (0.0, 4.8),
-                    (3.0, 4.2),
-                    (5.4, 2.0),
-                    (5.8, -1.5),
-                ],
-                thin,
-            );
-            poly(&[(0.0, 4.8), (0.0, 8.0)], stroke);
-            poly(&[(-3.2, 8.0), (3.2, 8.0)], stroke);
-        }
-        Icon::Voice => draw(p, center, Icon::Mic, size, color),
-        Icon::Schedule => {
-            rect_s(0.0, 1.0, 15.0, 14.0, 2.0, thin);
-            poly(&[(-7.0, -3.0), (7.0, -3.0)], thin);
-            poly(&[(-3.8, -7.0), (-3.8, -4.0)], stroke);
-            poly(&[(3.8, -7.0), (3.8, -4.0)], stroke);
-            p.circle_stroke(pt(0.0, 2.0), 3.2 * s, thin);
-            poly(&[(0.0, 2.0), (0.0, 0.0), (1.8, -0.8)], thin);
-        }
-        Icon::Reply | Icon::Forward => {
-            let dir = if matches!(icon, Icon::Reply) { -1.0 } else { 1.0 };
-            poly(
-                &[
-                    (-6.8 * dir, 5.0),
-                    (-6.8 * dir, 0.8),
-                    (-3.0 * dir, -2.0),
-                    (6.8 * dir, -2.0),
-                ],
-                stroke,
-            );
-            poly(
-                &[(2.0 * dir, -6.5), (6.8 * dir, -2.0), (2.0 * dir, 2.5)],
-                stroke,
-            );
-        }
-        Icon::Copy => {
-            poly(&[(-6.0, 3.8), (-6.0, -6.8), (2.8, -6.8)], thin);
-            rect_s(2.4, 1.8, 9.0, 10.8, 1.8, thin);
-        }
-        Icon::Save => {
-            poly(&[(-6.8, 2.0), (-6.8, 6.8), (6.8, 6.8), (6.8, 2.0)], stroke);
-            poly(&[(0.0, -6.8), (0.0, 3.0)], stroke);
-            poly(&[(-3.8, -0.8), (0.0, 3.0), (3.8, -0.8)], stroke);
-        }
-        Icon::Select => {
-            p.circle_stroke(center, 7.2 * s, stroke);
-            poly(&[(-3.8, 0.0), (-1.0, 2.8), (4.0, -2.4)], stroke);
-        }
-        Icon::Delete | Icon::Clear => {
-            poly(&[(-7.2, -4.0), (7.2, -4.0)], stroke);
-            poly(&[(-5.6, -4.0), (-4.8, 6.8), (4.8, 6.8), (5.6, -4.0)], thin);
-            poly(&[(-2.8, -4.0), (-2.8, -6.8), (2.8, -6.8), (2.8, -4.0)], thin);
-            if matches!(icon, Icon::Clear) {
-                poly(&[(-1.8, -1.0), (-1.4, 4.2)], thin);
-                poly(&[(1.8, -1.0), (1.4, 4.2)], thin);
-            }
-        }
-        Icon::DownArrow => {
-            poly(&[(-5.2, -1.8), (0.0, 3.6), (5.2, -1.8)], Stroke::new(1.9 * s, color));
-        }
-        Icon::Saved => {
-            closed(
-                &[(-5.5, -7.0), (5.5, -7.0), (5.5, 7.0), (0.0, 3.4), (-5.5, 7.0)],
-                stroke,
-            );
-        }
         Icon::Animations => {
             p.circle_stroke(center, 6.4 * s, thin);
             p.circle_filled(pt(0.0, -6.4), 1.5 * s, color);
@@ -395,57 +297,8 @@ pub fn draw(p: &Painter, center: Pos2, icon: Icon, size: f32, color: Color32) {
             poly(&[(0.0, 0.0), (8.0, 0.0)], stroke);
             poly(&[(4.8, -3.2), (8.0, 0.0), (4.8, 3.2)], stroke);
         }
-        Icon::Contacts => {
-            p.circle_stroke(pt(0.0, -3.5), 3.4 * s, stroke);
-            poly(
-                &[(-6.8, 6.5), (-5.5, 2.5), (-2.0, 1.2), (2.0, 1.2), (5.5, 2.5), (6.8, 6.5)],
-                stroke,
-            );
-        }
-        Icon::Gif => {
-            rect_s(0.0, 0.0, 16.0, 11.5, 2.5, thin);
-            p.text(
-                center,
-                egui::Align2::CENTER_CENTER,
-                "GIF",
-                egui::FontId::proportional(7.5 * s),
-                color,
-            );
-        }
-        Icon::Wallpaper => {
-            rect_s(0.0, 0.0, 14.5, 14.5, 2.5, thin);
-            poly(&[(-4.0, -4.0), (4.0, 4.0)], thin);
-            poly(&[(4.0, -4.0), (-4.0, 4.0)], thin);
-        }
-        // Rendered from SVG above; unreachable.
-        Icon::Menu
-        | Icon::Close
-        | Icon::InfoSidebar
-        | Icon::Mute
-        | Icon::Unmute
-        | Icon::Attach
-        | Icon::Emoji
-        | Icon::Send
-        | Icon::SaveCheck
-        | Icon::Edit
-        | Icon::Link
-        | Icon::Report
-        | Icon::Leave
-        | Icon::MentionAt
-        | Icon::AllChats
-        | Icon::Folder
-        | Icon::Lock
-        | Icon::Settings
-        | Icon::Photo
-        | Icon::Video
-        | Icon::File
-        | Icon::Location
-        | Icon::Dice
-        | Icon::Audio
-        | Icon::Sticker
-        | Icon::Poll
-        | Icon::Contact
-        | Icon::Refresh => {}
+        // Rendered from upstream assets above; unreachable.
+        _ => {}
     }
 }
 

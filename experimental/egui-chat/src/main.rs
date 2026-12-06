@@ -65,6 +65,8 @@ fn main() -> eframe::Result {
         .any(|arg| arg == "--fixture-chat-confirmation");
     let passcode_lock_fixture = std::env::args().any(|arg| arg == "--fixture-passcode-lock");
     let passcode_autolock_fixture = std::env::args().any(|arg| arg == "--fixture-passcode-autolock");
+    let passcode_settings_fixture =
+        std::env::args().any(|arg| arg == "--fixture-passcode-settings");
     let history_scrollbar_fixture = std::env::args()
         .any(|arg| arg == "--fixture-history-scrollbar");
     let responsive_columns_variant = std::env::args().find_map(|arg| match arg.as_str() {
@@ -158,6 +160,7 @@ fn main() -> eframe::Result {
         || chat_confirmation_fixture
         || passcode_lock_fixture
         || passcode_autolock_fixture
+        || passcode_settings_fixture
         || download_progress_fixture
         || proxy_settings_fixture
         || notifications_fixture
@@ -251,6 +254,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · tela de bloqueio de demonstração"
     } else if passcode_autolock_fixture {
         "Oxigram · egui · bloqueio automático de demonstração"
+    } else if passcode_settings_fixture {
+        "Oxigram · egui · configuração de código de demonstração"
     } else if live {
         "Oxigram · egui + FastFrame · Telegram"
     } else if document_fixture {
@@ -333,6 +338,8 @@ fn main() -> eframe::Result {
         "app.oxigram.egui.passcode-preview"
     } else if passcode_autolock_fixture {
         "app.oxigram.egui.passcode-autolock-preview"
+    } else if passcode_settings_fixture {
+        "app.oxigram.egui.passcode-settings-preview"
     } else if live {
         "app.oxigram.egui.live"
     } else if cached {
@@ -375,6 +382,7 @@ fn main() -> eframe::Result {
             ctx.all_styles_mut(|style| rendering.apply_to_visuals(&mut style.visuals));
             if cached {
                 let preferences = if passcode_autolock_fixture
+                    || passcode_settings_fixture
                     || responsive_columns_fixture
                     || message_context_menu_fixture
                 {
@@ -461,6 +469,7 @@ fn main() -> eframe::Result {
                     tray_menu_fixture,
                     responsive_columns_fixture,
                     send_as_fixture,
+                    passcode_settings_fixture,
                     scheduled_message_fixture,
                 )))
             } else {

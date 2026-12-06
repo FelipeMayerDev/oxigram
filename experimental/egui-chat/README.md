@@ -286,6 +286,18 @@ cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture
 
 A fixture seleciona 5 minutos para a prévia e nunca bloqueia a janela.
 
+Para conferir a configuração local do código de acesso sem abrir um perfil, use diretórios novos e isolados:
+
+```sh
+fixture_root=$(mktemp -d)
+mkdir -p "$fixture_root/home" "$fixture_root/data" "$fixture_root/config"
+OXIGRAM_HOME="$fixture_root/home" XDG_DATA_HOME="$fixture_root/data" XDG_CONFIG_HOME="$fixture_root/config" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-passcode-settings
+```
+
+A prévia mostra o formulário de configuração, mas mantém os campos e o envio desativados. Nenhuma fixture pode criar, alterar ou remover o código de um perfil real.
+
+![Prévia sintética das configurações do código de acesso](screenshots/passcode-settings.png)
+
 Para conferir as abas de mídia compartilhada com dados sintéticos (incluindo uma mensagem de voz padrão) e a imagem de exemplo incluída no repositório, rode:
 
 ```sh

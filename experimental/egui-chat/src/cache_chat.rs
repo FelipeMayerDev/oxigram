@@ -940,6 +940,7 @@ impl Profile {
 enum Request {
     Lock,
     Unlock(PasscodeSecret),
+    ManagePasscode(PasscodeOperation),
     SetProxy(ProxyConfig),
     NotificationPreferences(NotificationPreferences),
     ActiveChat(Option<i64>),
@@ -1149,6 +1150,7 @@ struct ChatActionConfirmation {
 
 enum Update {
     PasscodeAvailable(bool),
+    PasscodeManaged(Result<bool, String>),
     PhoneRequired,
     LoginNeedsKeys,
     CodeSent {
@@ -1288,6 +1290,12 @@ impl PasscodeSecret {
     }
 }
 
+impl Default for PasscodeSecret {
+    fn default() -> Self {
+        Self(String::new())
+    }
+}
+
 struct VoiceDraft {
     peer: i64,
     sequence: u64,
@@ -1313,6 +1321,22 @@ impl Drop for PasscodeSecret {
     fn drop(&mut self) {
         self.0.zeroize();
     }
+}
+
+enum PasscodeOperation {
+    Enable { new: PasscodeSecret },
+    Change {
+        current: PasscodeSecret,
+        new: PasscodeSecret,
+    },
+    Disable { current: PasscodeSecret },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PasscodeForm {
+    Enable,
+    Change,
+    Disable,
 }
 
 enum PhotoOutput {
@@ -2897,6 +2921,7 @@ fn worker(
                 | Request::BotCommands(_)
                 | Request::Lock
                 | Request::Unlock(_)
+                | Request::ManagePasscode(_)
                 | Request::SetProxy(_)
                 | Request::SignOut => continue,
                 Request::Image { key, original } => Update::Image(
@@ -3228,6 +3253,27 @@ fn online_worker(
                 sink.publish(Update::Unlock(result));
                 // `passcode` is zeroized on drop after the core attempt.
                 drop(passcode);
+                continue;
+            }
+            Request::ManagePasscode(operation) => {
+                let result = match operation {
+                    PasscodeOperation::Enable { new } => runtime
+                        .block_on(telegram.enable_passcode(new.expose()))
+                        .map(|()| true)
+                        .map_err(|error| passcode_error(&error)),
+                    PasscodeOperation::Change { current, new } => runtime
+                        .block_on(telegram.change_passcode(current.expose(), new.expose()))
+                        .map(|()| true)
+                        .map_err(|error| passcode_error(&error)),
+                    PasscodeOperation::Disable { current } => runtime
+                        .block_on(telegram.disable_passcode(current.expose()))
+                        .map(|()| false)
+                        .map_err(|error| passcode_error(&error)),
+                };
+                if result.is_ok() {
+                    connected = false;
+                }
+                sink.publish(Update::PasscodeManaged(result));
                 continue;
             }
             Request::SetProxy(config) => {
@@ -3869,6 +3915,7 @@ fn online_worker(
             }
             Request::Lock
             | Request::Unlock(_)
+            | Request::ManagePasscode(_)
             | Request::SetProxy(_)
             | Request::NotificationPreferences(_)
             | Request::ActiveChat(_)
@@ -5238,10 +5285,17 @@ pub struct CacheChat {
     passcode_enabled: bool,
     unlock_available: bool,
     passcode_input: String,
+    passcode_form: Option<PasscodeForm>,
+    passcode_current: PasscodeSecret,
+    passcode_new: PasscodeSecret,
+    passcode_confirmation: PasscodeSecret,
+    passcode_management_busy: bool,
+    passcode_management_status: Option<(String, bool)>,
     passcode_error: Option<String>,
     passcode_busy: bool,
     passcode_lock_fixture: bool,
     passcode_autolock_fixture: bool,
+    passcode_settings_fixture: bool,
     last_user_activity: Instant,
     drawer_open: bool,
     settings_open: bool,
@@ -5550,6 +5604,7 @@ impl CacheChat {
         tray_menu_fixture: bool,
         responsive_columns_fixture: bool,
         send_as_fixture: bool,
+        passcode_settings_fixture: bool,
         scheduled_message_fixture: bool,
     ) -> Self {
         let mut shortcut_bindings = if shortcut_editor_fixture {
@@ -5618,6 +5673,7 @@ impl CacheChat {
             || blocked_users_fixture
             || passcode_lock_fixture
             || responsive_columns_fixture
+            || passcode_settings_fixture
             || download_progress_fixture
             || voice_recording_fixture
             || proxy_settings_fixture
@@ -5629,6 +5685,7 @@ impl CacheChat {
             || viewer_filmstrip_fixture
             || shortcut_editor_fixture
             || passcode_autolock_fixture
+            || passcode_settings_fixture
             || connection_status_fixture
             || unread_divider_fixture
             || italic_entities_fixture
@@ -5662,6 +5719,7 @@ impl CacheChat {
             || connection_status_fixture
             || shortcut_editor_fixture
             || passcode_autolock_fixture
+            || passcode_settings_fixture
             || unread_divider_fixture
             || italic_entities_fixture
             || login_fixture
@@ -5839,10 +5897,17 @@ impl CacheChat {
             passcode_enabled: passcode_lock_fixture || passcode_autolock_fixture,
             unlock_available: passcode_lock_fixture || passcode_autolock_fixture,
             passcode_input: String::new(),
+            passcode_form: passcode_settings_fixture.then_some(PasscodeForm::Enable),
+            passcode_current: PasscodeSecret::default(),
+            passcode_new: PasscodeSecret::default(),
+            passcode_confirmation: PasscodeSecret::default(),
+            passcode_management_busy: false,
+            passcode_management_status: None,
             passcode_error: passcode_lock_fixture.then(|| "Código incorreto. Tente novamente.".into()),
             passcode_busy: false,
             passcode_lock_fixture,
             passcode_autolock_fixture,
+            passcode_settings_fixture,
             last_user_activity: Instant::now(),
             drawer_open: false,
             settings_open: settings_fixture
@@ -5851,11 +5916,12 @@ impl CacheChat {
                 || proxy_settings_fixture
                 || notifications_fixture
                 || shortcut_editor_fixture
-                || passcode_autolock_fixture,
+                || passcode_autolock_fixture
+                || passcode_settings_fixture,
             settings_search: String::new(),
             settings_general: autostart_settings_fixture,
             settings_data_storage: settings_fixture && !notifications_fixture,
-            settings_security: passcode_autolock_fixture || blocked_users_fixture,
+            settings_security: passcode_autolock_fixture || passcode_settings_fixture || blocked_users_fixture,
             blocked_users: if blocked_users_fixture {
                 synthetic_blocked_users()
             } else {
@@ -7410,6 +7476,10 @@ impl CacheChat {
     fn clear_passcode_input(&mut self, ctx: &egui::Context) {
         self.passcode_input.zeroize();
         let id = egui::Id::unique("oxigram-passcode-input");
+        Self::clear_secret_widget(ctx, id);
+    }
+
+    fn clear_secret_widget(ctx: &egui::Context, id: egui::Id) {
         ctx.data_mut(|data| data.remove::<egui::text_edit::TextEditState>(id));
         ctx.memory_mut(|memory| {
             if memory.focused() == Some(id) {
@@ -7417,6 +7487,95 @@ impl CacheChat {
                 memory.stop_text_input();
             }
         });
+    }
+
+    fn clear_passcode_management_inputs(&mut self, ctx: &egui::Context) {
+        self.passcode_current.0.zeroize();
+        self.passcode_new.0.zeroize();
+        self.passcode_confirmation.0.zeroize();
+        for id in [
+            egui::Id::unique("oxigram-passcode-current"),
+            egui::Id::unique("oxigram-passcode-new"),
+            egui::Id::unique("oxigram-passcode-confirmation"),
+        ] {
+            Self::clear_secret_widget(ctx, id);
+        }
+    }
+
+    fn open_passcode_form(&mut self, form: PasscodeForm, ctx: &egui::Context) {
+        self.clear_passcode_management_inputs(ctx);
+        self.passcode_management_status = None;
+        self.passcode_form = Some(form);
+    }
+
+    fn cancel_passcode_form(&mut self, ctx: &egui::Context) {
+        self.clear_passcode_management_inputs(ctx);
+        self.passcode_management_status = None;
+        self.passcode_form = None;
+        self.passcode_management_busy = false;
+    }
+
+    fn submit_passcode_management(&mut self, ctx: &egui::Context) {
+        if !self.live || self.cache_only || self.locked || self.passcode_management_busy {
+            self.clear_passcode_management_inputs(ctx);
+            return;
+        }
+        let Some(form) = self.passcode_form else {
+            return;
+        };
+
+        let current = std::mem::take(&mut self.passcode_current);
+        let new = std::mem::take(&mut self.passcode_new);
+        let confirmation = std::mem::take(&mut self.passcode_confirmation);
+        self.clear_passcode_management_inputs(ctx);
+
+        let operation = match form {
+            PasscodeForm::Enable | PasscodeForm::Change => {
+                if new.0 != confirmation.0 {
+                    self.passcode_management_status =
+                        Some(("The passcodes do not match.".into(), false));
+                    return;
+                }
+                if !oxigram_core::vault::valid_passcode(&new.0) {
+                    self.passcode_management_status =
+                        Some(("Passcodes must have at least 4 characters.".into(), false));
+                    return;
+                }
+                if form == PasscodeForm::Enable {
+                    PasscodeOperation::Enable { new }
+                } else {
+                    if current.0.is_empty() {
+                        self.passcode_management_status =
+                            Some(("Enter your current passcode.".into(), false));
+                        return;
+                    }
+                    PasscodeOperation::Change { current, new }
+                }
+            }
+            PasscodeForm::Disable => {
+                if current.0.is_empty() {
+                    self.passcode_management_status =
+                        Some(("Enter your current passcode.".into(), false));
+                    return;
+                }
+                PasscodeOperation::Disable { current }
+            }
+        };
+        drop(confirmation);
+        self.passcode_management_status = None;
+        self.passcode_management_busy = true;
+        if self
+            .request
+            .send(Request::ManagePasscode(operation))
+            .is_err()
+        {
+            self.passcode_management_busy = false;
+            self.passcode_management_status = Some((
+                "Passcode settings are unavailable right now.".into(),
+                false,
+            ));
+        }
+        ctx.request_repaint();
     }
 
     fn clear_locked_view(&mut self, ctx: &egui::Context) {
@@ -7540,7 +7699,11 @@ impl CacheChat {
             self.playing = None;
         }
         self.clear_passcode_input(ctx);
+        self.clear_passcode_management_inputs(ctx);
+        self.passcode_form = None;
+        self.passcode_management_status = None;
         self.passcode_busy = false;
+        self.passcode_management_busy = false;
         ctx.memory_mut(|memory| memory.stop_text_input());
         // TextEditState includes undo history; drop it with the other transient
         // widget data so a cleared draft or search cannot be restored.
@@ -7635,6 +7798,7 @@ impl CacheChat {
                 && !matches!(
                     &update,
                     Update::PasscodeAvailable(_)
+                        | Update::PasscodeManaged(_)
                         | Update::Unlock(_)
                         | Update::LockFailed(_)
                         | Update::LockUnavailable(_)
@@ -7647,6 +7811,27 @@ impl CacheChat {
                 Update::PasscodeAvailable(enabled) => {
                     self.passcode_enabled = enabled;
                     self.unlock_available = enabled;
+                }
+                Update::PasscodeManaged(Ok(enabled)) => {
+                    let message = match self.passcode_form {
+                        Some(PasscodeForm::Enable) => "Passcode protection enabled.",
+                        Some(PasscodeForm::Change) => "Passcode changed.",
+                        Some(PasscodeForm::Disable) => "Passcode protection disabled.",
+                        None => "Passcode settings saved.",
+                    };
+                    self.passcode_enabled = enabled;
+                    self.unlock_available = enabled;
+                    self.passcode_management_busy = false;
+                    self.passcode_management_status = Some((message.into(), true));
+                    self.passcode_form = None;
+                    self.clear_passcode_management_inputs(ctx);
+                    self.last_user_activity = Instant::now();
+                    let _ = self.request_dialogs();
+                }
+                Update::PasscodeManaged(Err(error)) => {
+                    self.passcode_management_busy = false;
+                    self.clear_passcode_management_inputs(ctx);
+                    self.passcode_management_status = Some((error, false));
                 }
                 Update::PhoneRequired => {
                     self.qr_login_visible = false;
@@ -10935,6 +11120,14 @@ impl CacheChat {
         if !self.settings_open {
             return;
         }
+        if !self.settings_security && self.passcode_form.is_some() {
+            if self.passcode_management_busy {
+                self.clear_passcode_management_inputs(ctx);
+                self.passcode_form = None;
+            } else {
+                self.cancel_passcode_form(ctx);
+            }
+        }
         let was_capturing_shortcut = self.shortcut_capture.is_some();
         if was_capturing_shortcut {
             self.capture_shortcut_input(ctx);
@@ -11335,6 +11528,7 @@ impl CacheChat {
                                         egui::RichText::new(description)
                                             .color(theme.colors.muted),
                                     );
+                                    self.passcode_settings_controls(ui, &theme);
                                 });
                             ui.add_space(14.0);
                             self.blocked_users_card(ui);
@@ -11631,6 +11825,13 @@ impl CacheChat {
             self.confirm_clear_cache = false;
             self.settings_shortcuts = false;
             self.shortcut_capture = None;
+            if self.passcode_form.is_some() {
+                self.clear_passcode_management_inputs(ctx);
+                self.passcode_form = None;
+                if !self.passcode_management_busy {
+                    self.passcode_management_status = None;
+                }
+            }
         }
         self.cache_confirmation_window(ctx);
     }
@@ -16140,6 +16341,171 @@ impl CacheChat {
                         });
                 });
             });
+    }
+
+    fn passcode_settings_controls(
+        &mut self,
+        ui: &mut Ui,
+        theme: &crate::dev_style::Theme,
+    ) {
+        let ctx = ui.ctx().clone();
+        let can_manage =
+            self.live && !self.cache_only && !self.locked && !self.passcode_management_busy;
+        if self.passcode_settings_fixture {
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new(
+                    "Synthetic preview only. Saving passcode changes is disabled.",
+                )
+                .small()
+                .color(theme.colors.muted),
+            );
+        } else if !can_manage {
+            ui.add_space(8.0);
+            ui.label(
+                egui::RichText::new("Open the connected profile to manage its passcode.")
+                    .small()
+                    .color(theme.colors.muted),
+            );
+        }
+
+        if self.passcode_form.is_none() {
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if !self.passcode_enabled {
+                    if ui
+                        .add_enabled(
+                            can_manage,
+                            egui::Button::new("Set passcode")
+                                .fill(theme.colors.active_button),
+                        )
+                        .clicked()
+                    {
+                        self.open_passcode_form(PasscodeForm::Enable, &ctx);
+                    }
+                } else {
+                    if ui
+                        .add_enabled(can_manage, egui::Button::new("Change passcode"))
+                        .clicked()
+                    {
+                        self.open_passcode_form(PasscodeForm::Change, &ctx);
+                    }
+                    if ui
+                        .add_enabled(
+                            can_manage,
+                            egui::Button::new("Turn off").fill(theme.colors.danger),
+                        )
+                        .clicked()
+                    {
+                        self.open_passcode_form(PasscodeForm::Disable, &ctx);
+                    }
+                }
+            });
+            return;
+        }
+
+        let form = self.passcode_form.expect("passcode form is open");
+        ui.add_space(14.0);
+        ui.separator();
+        ui.add_space(12.0);
+        ui.label(
+            egui::RichText::new(match form {
+                PasscodeForm::Enable => "Set a passcode",
+                PasscodeForm::Change => "Change passcode",
+                PasscodeForm::Disable => "Turn off passcode protection",
+            })
+            .strong(),
+        );
+        ui.add_space(8.0);
+        ui.add_enabled_ui(can_manage && !self.passcode_management_busy, |ui| {
+            if matches!(form, PasscodeForm::Change | PasscodeForm::Disable) {
+                ui.add_sized(
+                    vec2(ui.available_width(), 36.0),
+                    egui::TextEdit::singleline(&mut self.passcode_current.0)
+                        .id(egui::Id::unique("oxigram-passcode-current"))
+                        .password(true)
+                        .hint_text("Current passcode"),
+                );
+                ui.add_space(8.0);
+            }
+            if matches!(form, PasscodeForm::Enable | PasscodeForm::Change) {
+                ui.add_sized(
+                    vec2(ui.available_width(), 36.0),
+                    egui::TextEdit::singleline(&mut self.passcode_new.0)
+                        .id(egui::Id::unique("oxigram-passcode-new"))
+                        .password(true)
+                        .hint_text("New passcode · at least 4 characters"),
+                );
+                ui.add_space(8.0);
+                ui.add_sized(
+                    vec2(ui.available_width(), 36.0),
+                    egui::TextEdit::singleline(&mut self.passcode_confirmation.0)
+                        .id(egui::Id::unique("oxigram-passcode-confirmation"))
+                        .password(true)
+                        .hint_text("Confirm new passcode"),
+                );
+            }
+        });
+        if let Some((status, success)) = &self.passcode_management_status {
+            ui.add_space(8.0);
+            ui.colored_label(
+                if *success {
+                    theme.colors.accent
+                } else {
+                    theme.colors.danger
+                },
+                status,
+            );
+        }
+        if self.passcode_management_busy {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(match form {
+                    PasscodeForm::Enable => "Encrypting profile data…",
+                    PasscodeForm::Change => "Changing passcode…",
+                    PasscodeForm::Disable => "Decrypting profile data…",
+                });
+            });
+        }
+
+        let mut submit = false;
+        let mut cancel = false;
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(
+                    can_manage && !self.passcode_management_busy,
+                    egui::Button::new(match form {
+                        PasscodeForm::Enable => "Set passcode",
+                        PasscodeForm::Change => "Change passcode",
+                        PasscodeForm::Disable => "Turn off passcode",
+                    })
+                    .fill(if form == PasscodeForm::Disable {
+                        theme.colors.danger
+                    } else {
+                        theme.colors.active_button
+                    }),
+                )
+                .clicked()
+            {
+                submit = true;
+            }
+            if ui
+                .add_enabled(
+                    !self.passcode_management_busy,
+                    egui::Button::new("Cancel"),
+                )
+                .clicked()
+            {
+                cancel = true;
+            }
+        });
+        if submit {
+            self.submit_passcode_management(&ctx);
+        } else if cancel {
+            self.cancel_passcode_form(&ctx);
+        }
     }
 
     fn passcode_screen(&mut self, ui: &mut Ui) {

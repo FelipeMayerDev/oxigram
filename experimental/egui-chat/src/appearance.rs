@@ -177,30 +177,106 @@ pub fn themed_font(ctx: &Context, name: &str) -> FontId {
     TextStyle::Name(name.into()).resolve(&ctx.style_of(ctx.theme()))
 }
 
-pub fn pattern(ctx: &Context) -> TextureHandle {
-    let image = image::load_from_memory(include_bytes!("../assets/pattern.png"))
-        .expect("bundled Oxigram wallpaper")
-        .into_rgba8();
+/// One built-in chat background: either a tiled pattern PNG or a solid tone.
+struct Wallpaper {
+    name: &'static str,
+    png: Option<&'static [u8]>,
+    solid: Option<Color32>,
+}
+
+/// tdesktop Settings → Chat background default list: the classic Telegram
+/// pattern, muted solid tones, then tiled patterns. Index is persisted.
+const WALLPAPERS: [Wallpaper; 8] = [
+    Wallpaper {
+        name: "Padrão do Telegram",
+        png: Some(include_bytes!("../assets/pattern.png")),
+        solid: None,
+    },
+    Wallpaper {
+        name: "Azul-noite",
+        png: None,
+        solid: Some(Color32::from_rgb(0x10, 0x1C, 0x2B)),
+    },
+    Wallpaper {
+        name: "Verde",
+        png: None,
+        solid: Some(Color32::from_rgb(0x12, 0x29, 0x1F)),
+    },
+    Wallpaper {
+        name: "Vinho",
+        png: None,
+        solid: Some(Color32::from_rgb(0x2A, 0x16, 0x20)),
+    },
+    Wallpaper {
+        name: "Grafite",
+        png: None,
+        solid: Some(Color32::from_rgb(0x1B, 0x1D, 0x21)),
+    },
+    Wallpaper {
+        name: "Pontos",
+        png: Some(include_bytes!("../assets/pattern-dots.png")),
+        solid: None,
+    },
+    Wallpaper {
+        name: "Diagonais",
+        png: Some(include_bytes!("../assets/pattern-diagonals.png")),
+        solid: None,
+    },
+    Wallpaper {
+        name: "Círculos",
+        png: Some(include_bytes!("../assets/pattern-circles.png")),
+        solid: None,
+    },
+];
+
+pub fn wallpaper_names() -> impl Iterator<Item = &'static str> {
+    WALLPAPERS.iter().map(|wallpaper| wallpaper.name)
+}
+
+/// Loads the background at `index` as a 1×1 (solid) or 360×360 (pattern) texture.
+pub fn wallpaper_texture(ctx: &Context, index: u8) -> TextureHandle {
+    let wallpaper = &WALLPAPERS[(index as usize).min(WALLPAPERS.len() - 1)];
+    let size = [wallpaper.png.map_or(1, |_| 360); 2];
+    let image = match wallpaper.png {
+        Some(png) => {
+            let image = image::load_from_memory(png)
+                .expect("bundled Oxigram wallpaper")
+                .into_rgba8();
+            ColorImage::from_rgba_unmultiplied(size, image.as_raw())
+        }
+        None => ColorImage::new(size, vec![wallpaper.solid.unwrap_or_default()]),
+    };
     ctx.load_texture(
-        "Oxigram wallpaper",
-        ColorImage::from_rgba_unmultiplied([360, 360], image.as_raw()),
+        format!("Oxigram wallpaper {}", index),
+        image,
         TextureOptions::LINEAR_REPEAT,
     )
 }
 
+/// Draws the history background: solid tones always, patterns only while the
+/// wallpaper toggle is on, dimmed toward `history_bg` so bubbles stay readable.
 pub fn wallpaper(ui: &Ui, texture: Option<&TextureHandle>, pattern: bool) {
     let theme = theme::current(ui.ctx());
     let area = ui.max_rect();
-    ui.painter().rect_filled(area, 0, theme.colors.history_bg);
-    if pattern && let Some(texture) = texture {
-        ui.painter().image(
-            texture.id(),
+    let painter = ui.painter();
+    painter.rect_filled(area, 0, theme.colors.history_bg);
+    let Some(texture) = texture else {
+        return;
+    };
+    let (uv, pattern) = if texture.size_vec2() == vec2(1.0, 1.0) {
+        (Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)), false)
+    } else if pattern {
+        let tiles = area.size() / theme::WALLPAPER_TILE;
+        (Rect::from_min_max(Pos2::ZERO, Pos2::ZERO + tiles), true)
+    } else {
+        return;
+    };
+    painter.image(texture.id(), area, uv, Color32::WHITE);
+    if pattern {
+        painter.rect_filled(
             area,
-            Rect::from_min_max(
-                Pos2::ZERO,
-                pos2(area.width() / 180.0, area.height() / 180.0),
-            ),
-            Color32::from_white_alpha(26),
+            0,
+            theme.colors.history_bg.gamma_multiply(theme::WALLPAPER_SCRIM),
         );
     }
 }

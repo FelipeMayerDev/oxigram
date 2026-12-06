@@ -5794,6 +5794,7 @@ pub struct CacheChat {
     signing_out: bool,
     wallpaper: Option<TextureHandle>,
     wallpaper_pattern: bool,
+    wallpaper_index: u8,
     wallpaper_menu_open: bool,
     live: bool,
     info_open: bool,
@@ -6490,10 +6491,12 @@ impl CacheChat {
             large_emoji: preferences.large_emoji,
             confirm_logout: false,
             signing_out: false,
-            wallpaper: preferences
-                .wallpaper_pattern
-                .then(|| appearance::pattern(ctx)),
+            wallpaper: Some(appearance::wallpaper_texture(
+                ctx,
+                preferences.wallpaper_index,
+            )),
             wallpaper_pattern: preferences.wallpaper_pattern,
+            wallpaper_index: preferences.wallpaper_index,
             wallpaper_menu_open: false,
             live,
             info_open: preferences.info_open
@@ -14871,9 +14874,15 @@ impl CacheChat {
 
     fn set_wallpaper_pattern(&mut self, ctx: &egui::Context, enabled: bool) {
         self.wallpaper_pattern = enabled;
-        if enabled && self.wallpaper.is_none() {
-            self.wallpaper = Some(appearance::pattern(ctx));
+        if enabled {
+            self.set_wallpaper_index(ctx, 0);
         }
+    }
+
+    fn set_wallpaper_index(&mut self, ctx: &egui::Context, index: u8) {
+        self.wallpaper_index = index;
+        self.wallpaper_pattern = index == 0;
+        self.wallpaper = Some(appearance::wallpaper_texture(ctx, index));
     }
 
     fn pinned_bar(&mut self, ui: &mut Ui) {
@@ -15674,12 +15683,14 @@ impl CacheChat {
                         self.set_wallpaper_pattern(ui.ctx(), false);
                         ui.close();
                     }
-                    if ui
-                        .selectable_label(self.wallpaper_pattern, "Padrão do Telegram")
-                        .clicked()
-                    {
-                        self.set_wallpaper_pattern(ui.ctx(), true);
-                        ui.close();
+                    for (index, name) in appearance::wallpaper_names().enumerate() {
+                        let index = index as u8;
+                        let selected = self.wallpaper_index == index
+                            && (index > 0 || self.wallpaper_pattern);
+                        if ui.selectable_label(selected, name).clicked() {
+                            self.set_wallpaper_index(ui.ctx(), index);
+                            ui.close();
+                        }
                     }
                 });
             self.wallpaper_menu_open = wallpaper_menu_open;
@@ -18184,6 +18195,7 @@ impl eframe::App for CacheChat {
                 message_text_size: self.message_text_size,
                 large_emoji: self.large_emoji,
                 wallpaper_pattern: self.wallpaper_pattern,
+                wallpaper_index: self.wallpaper_index,
                 interface_scale: self.interface_scale_preference,
                 proxies: self.proxy_entries.clone(),
                 desktop_notifications: self.notification_preferences.enabled,

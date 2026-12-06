@@ -134,6 +134,16 @@ Para conferir os rótulos de status de leitura no menu de contexto das conversas
 cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-read-state-menu
 ```
 
+Para conferir o menu de uma mensagem com conteúdo sintético, abra a fixture em diretórios isolados. Ela mostra uma conversa de demonstração e abre o menu de contexto automaticamente; nenhuma ação é enviada:
+
+```sh
+message_menu_sandbox=$(mktemp -d)
+mkdir -p "$message_menu_sandbox/home" "$message_menu_sandbox/data" "$message_menu_sandbox/config"
+OXIGRAM_HOME="$message_menu_sandbox/home" XDG_DATA_HOME="$message_menu_sandbox/data" XDG_CONFIG_HOME="$message_menu_sandbox/config" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-message-context-menu
+```
+
+![Menu sintético de contexto de mensagem](screenshots/message-context-menu.png)
+
 Para conferir a caixa reutilizável de confirmação de limpeza do histórico sem abrir um perfil ou conectar ao Telegram, rode a fixture sintética em diretórios isolados. O botão de confirmação fica desativado e nenhuma conversa real pode ser alterada:
 
 ```sh
@@ -276,6 +286,18 @@ cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture
 
 A fixture seleciona 5 minutos para a prévia e nunca bloqueia a janela.
 
+Para conferir a configuração local do código de acesso sem abrir um perfil, use diretórios novos e isolados:
+
+```sh
+fixture_root=$(mktemp -d)
+mkdir -p "$fixture_root/home" "$fixture_root/data" "$fixture_root/config"
+OXIGRAM_HOME="$fixture_root/home" XDG_DATA_HOME="$fixture_root/data" XDG_CONFIG_HOME="$fixture_root/config" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-passcode-settings
+```
+
+A prévia mostra o formulário de configuração, mas mantém os campos e o envio desativados. Nenhuma fixture pode criar, alterar ou remover o código de um perfil real.
+
+![Prévia sintética das configurações do código de acesso](screenshots/passcode-settings.png)
+
 Para conferir as abas de mídia compartilhada com dados sintéticos (incluindo uma mensagem de voz padrão) e a imagem de exemplo incluída no repositório, rode:
 
 ```sh
@@ -302,6 +324,18 @@ cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture
 
 No modo conectado, a lista vem de `channels.getSendAs` para a conversa atual. Opções que exigem Premium ficam ocultas para contas sem Premium; a seleção é validada novamente no núcleo antes de ser enviada em `messages.sendMessage.send_as`. Enquanto a lista carrega ou não pode ser confirmada, o envio de texto fica desativado. A seleção atual se aplica a mensagens de texto; anexos, stickers, GIFs e mensagens de voz ficam indisponíveis enquanto ela está selecionada.
 
+Para conferir o agendamento de mensagens sem abrir um perfil ou conectar ao Telegram, use a fixture cache-only com diretórios novos. Ela abre a caixa com uma resposta e um remetente sintéticos; os botões de envio e agendamento ficam desativados:
+
+```sh
+fixture_schedule_root=$(mktemp -d)
+mkdir -p "$fixture_schedule_root/home" "$fixture_schedule_root/data" "$fixture_schedule_root/config"
+OXIGRAM_HOME="$fixture_schedule_root/home" XDG_DATA_HOME="$fixture_schedule_root/data" XDG_CONFIG_HOME="$fixture_schedule_root/config" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-scheduled-message
+```
+
+No modo conectado, escolha uma data no formato `AAAA-MM-DD` e um horário `HH:MM` no fuso local. O horário precisa estar no futuro; a caixa também oferece **Enviar agora** e **Voltar** para manter o caminho de envio imediato. Respostas e **Enviar como** seguem junto da mensagem agendada quando disponíveis.
+
+![Caixa sintética de agendamento de mensagem](screenshots/composer-scheduled-message.png)
+
 Para conferir a fila de anexos com dois arquivos e uma legenda compartilhada sem abrir um perfil ou enviar mensagens, use a fixture cache-only. Os arquivos e o texto são sintéticos; o botão de envio fica desativado:
 
 ```sh
@@ -310,7 +344,7 @@ mkdir -p "$sandbox/home" "$sandbox/data"
 OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-attachment-queue
 ```
 
-No modo conectado, o seletor pode adicionar vários arquivos de uma vez, e arquivos também podem ser arrastados para a fila. Cada item pode ser removido separadamente. Uma seleção única continua usando o envio de arquivo existente; de 2 a 10 itens são enviados como um álbum com a legenda do composer aplicada ao primeiro item.
+No modo conectado, o seletor pode adicionar vários arquivos de uma vez, e arquivos também podem ser arrastados para a fila. A caixa de anexos acima do composer mostra uma miniatura por imagem (o tipo e o tamanho para os demais arquivos) e cada item pode ser removido separadamente. Com dois ou mais itens, "Agrupar como álbum" envia tudo como um álbum com a legenda aplicada ao primeiro item; desmarcado, cada arquivo vai como mensagem própria. Quando só há imagens, "Enviar como foto" comprime o envio como foto em vez de arquivo.
 
 Para conferir o visualizador de mídia sem abrir um perfil, use a fixture sintética com imagens incluídas no repositório:
 

@@ -32,6 +32,7 @@ pub enum Icon {
     Emoji,
     Mic,
     Send,
+    Schedule,
     SaveCheck,
     // Message actions / Menus
     Reply,
@@ -78,6 +79,12 @@ fn svg_source(icon: Icon) -> Option<&'static str> {
         ),
         Icon::InfoSidebar => include_str!(
             "../assets/telegram-desktop-icons/Telegram/Resources/icons/chat/menu_sidebar1.svg"
+        ),
+        Icon::Edit => include_str!(
+            "../assets/telegram-desktop-icons/Telegram/Resources/icons/profile/edit_info.svg"
+        ),
+        Icon::Link => include_str!(
+            "../assets/telegram-desktop-icons/Telegram/Resources/icons/menu/rich/link.svg"
         ),
         Icon::Attach => include_str!(
             "../assets/telegram-desktop-icons/Telegram/Resources/icons/menu/rich/media_add.svg"
@@ -335,6 +342,14 @@ pub fn draw(p: &Painter, center: Pos2, icon: Icon, size: f32, color: Color32) {
             poly(&[(-3.2, 8.0), (3.2, 8.0)], stroke);
         }
         Icon::Send => {}
+        Icon::Schedule => {
+            rect_s(0.0, 1.0, 15.0, 14.0, 2.0, thin);
+            poly(&[(-7.0, -3.0), (7.0, -3.0)], thin);
+            poly(&[(-3.8, -7.0), (-3.8, -4.0)], stroke);
+            poly(&[(3.8, -7.0), (3.8, -4.0)], stroke);
+            p.circle_stroke(pt(0.0, 2.0), 3.2 * s, thin);
+            poly(&[(0.0, 2.0), (0.0, 0.0), (1.8, -0.8)], thin);
+        }
         Icon::SaveCheck => {
             poly(&[(-6.5, 0.5), (-1.8, 5.2), (7.2, -4.8)], Stroke::new(2.1 * s, color));
         }

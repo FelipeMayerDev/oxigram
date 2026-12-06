@@ -40,6 +40,9 @@ const PINNED_LIMIT: usize = 50;
 const COMPOSER_CHARACTER_LIMIT: usize = 255;
 const COMPOSER_COUNTER_VISIBLE_AT: usize = 240;
 const MAX_ATTACHMENT_FILES: usize = 10;
+const MAX_POLL_QUESTION_LEN: usize = 255;
+const MAX_POLL_ANSWER_LEN: usize = 100;
+const MAX_POLL_ANSWERS: usize = 12;
 const APP_ID: &str = "app.oxigram.desktop";
 const DEMO_CACHE_SIZE: u64 = 428_000_000;
 const DOCUMENT_FIXTURE: &[u8] = include_bytes!("../fixtures/document-demo.txt");
@@ -980,6 +983,15 @@ enum Request {
         schedule_date: Option<i32>,
         send_as_id: Option<i64>,
     },
+    SendPoll {
+        peer: i64,
+        question: String,
+        answers: Vec<String>,
+        anonymous: bool,
+        multiple_choice: bool,
+        reply: Option<i32>,
+        send_as_id: Option<i64>,
+    },
     PrepareVoice {
         peer: i64,
         sequence: u64,
@@ -1088,6 +1100,71 @@ enum Request {
         key: MediaKey,
         original: bool,
     },
+}
+
+struct PollComposer {
+    question: String,
+    answers: Vec<String>,
+    anonymous: bool,
+    multiple_choice: bool,
+    error: Option<String>,
+    waiting: bool,
+}
+
+impl PollComposer {
+    fn new() -> Self {
+        Self {
+            question: String::new(),
+            answers: vec![String::new(), String::new()],
+            anonymous: true,
+            multiple_choice: false,
+            error: None,
+            waiting: false,
+        }
+    }
+
+    fn fixture() -> Self {
+        Self {
+            question: "Qual horário funciona melhor?".into(),
+            answers: vec!["Hoje às 15:00".into(), "Amanhã às 10:00".into()],
+            anonymous: true,
+            multiple_choice: false,
+            error: None,
+            waiting: false,
+        }
+    }
+
+    fn validation_error(&self) -> Option<&'static str> {
+        let question = self.question.trim();
+        if question.is_empty() {
+            return Some("Escreva uma pergunta.");
+        }
+        if question.chars().count() > MAX_POLL_QUESTION_LEN {
+            return Some("A pergunta pode ter até 255 caracteres.");
+        }
+        if !(2..=MAX_POLL_ANSWERS).contains(&self.answers.len()) {
+            return Some("Adicione de 2 a 12 opções.");
+        }
+        if self.answers.iter().any(|answer| answer.trim().is_empty()) {
+            return Some("Preencha ou remova as opções vazias.");
+        }
+        if self
+            .answers
+            .iter()
+            .any(|answer| answer.trim().chars().count() > MAX_POLL_ANSWER_LEN)
+        {
+            return Some("Cada opção pode ter até 100 caracteres.");
+        }
+        let mut unique = HashSet::new();
+        if self
+            .answers
+            .iter()
+            .any(|answer| !unique.insert(answer.trim()))
+        {
+            return Some("As opções precisam ser diferentes.");
+        }
+        None
+    }
 }
 
 struct ScheduleDialog {
@@ -1231,6 +1308,10 @@ enum Update {
     Sent {
         peer: i64,
         result: Result<Option<MessageRow>, String>,
+    },
+    PollSent {
+        peer: i64,
+        result: Result<MessageRow, String>,
     },
     SentAttachments {
         peer: i64,
@@ -2960,6 +3041,7 @@ fn worker(
                 | Request::SubmitLoginPassword(_)
                 | Request::BackToPhone(_)
                 | Request::Send { .. }
+                | Request::SendPoll { .. }
                 | Request::PrepareVoice { .. }
                 | Request::SendVoice { .. }
                 | Request::Edit { .. }
@@ -3529,6 +3611,29 @@ fn online_worker(
                         &telegram, peer, &text, reply, schedule_date, send_as_id,
                     ))
                     .map(Some)
+                    .map_err(live_error),
+            }),
+            Request::SendPoll {
+                peer,
+                question,
+                answers,
+                anonymous,
+                multiple_choice,
+                reply,
+                send_as_id,
+            } => sink.publish(Update::PollSent {
+                peer,
+                result: runtime
+                    .block_on(online::send_poll(
+                        &telegram,
+                        peer,
+                        &question,
+                        &answers,
+                        anonymous,
+                        multiple_choice,
+                        reply,
+                        send_as_id,
+                    ))
                     .map_err(live_error),
             }),
             Request::PrepareVoice {
@@ -5303,6 +5408,7 @@ pub struct CacheChat {
     send_as_fixture: bool,
     send_as_media_fixture: bool,
     send_as_fixture_popup_pending: bool,
+    poll_composer_fixture: bool,
     scheduled_message_fixture: bool,
     schedule_dialog: Option<ScheduleDialog>,
     bot_commands: HashMap<i64, Vec<(String, String)>>,
@@ -5435,6 +5541,7 @@ pub struct CacheChat {
     editing_draft: ComposerDraft,
     closed_edit_drafts: HashMap<i64, ComposerDraft>,
     sending: Option<i64>,
+    poll_composer: Option<PollComposer>,
     sending_closed_edit_draft: Option<i64>,
     voice: Option<VoiceDraft>,
     voice_sequence: u64,
@@ -5628,6 +5735,7 @@ impl CacheChat {
         pinned_fixture: bool,
         document_fixture: bool,
         poll_fixture: bool,
+        poll_composer_fixture: bool,
         settings_fixture: bool,
         blocked_users_fixture: bool,
         autostart_settings_fixture: bool,
@@ -5724,6 +5832,7 @@ impl CacheChat {
         let synthetic_fixture = pinned_fixture
             || document_fixture
             || poll_fixture
+            || poll_composer_fixture
             || settings_fixture
             || blocked_users_fixture
             || autostart_settings_fixture
@@ -5785,6 +5894,7 @@ impl CacheChat {
             || chat_confirmation_fixture
             || passcode_lock_fixture
             || composer_counter_fixture
+            || poll_composer_fixture
             || download_progress_fixture
             || voice_recording_fixture
             || sticker_fixture_without_isolated_home
@@ -5925,6 +6035,7 @@ impl CacheChat {
             send_as_fixture,
             send_as_media_fixture,
             send_as_fixture_popup_pending: send_as_fixture,
+            poll_composer_fixture,
             scheduled_message_fixture,
             schedule_dialog: None,
             bot_commands: HashMap::new(),
@@ -6081,6 +6192,7 @@ impl CacheChat {
             editing_draft: ComposerDraft::default(),
             closed_edit_drafts: HashMap::new(),
             sending: None,
+            poll_composer: None,
             sending_closed_edit_draft: None,
             voice: None,
             voice_sequence: 0,
@@ -6588,6 +6700,9 @@ impl CacheChat {
             }
             app.filter();
             app.more = false;
+            if poll_composer_fixture {
+                app.poll_composer = Some(PollComposer::fixture());
+            }
         }
         if special_media_fixture {
             let (dialog, history) = special_media_fixture_data();
@@ -8445,6 +8560,27 @@ impl CacheChat {
                         Err(error) => self.error = Some(error),
                     }
                 }
+                Update::PollSent { peer, result } => {
+                    self.sending = None;
+                    match result {
+                        Ok(row) => {
+                            self.poll_composer = None;
+                            if self.peer == Some(peer) {
+                                self.composing = None;
+                                self.upsert(row);
+                                self.force_latest = true;
+                            }
+                        }
+                        Err(error) => {
+                            if let Some(composer) = self.poll_composer.as_mut() {
+                                composer.waiting = false;
+                                composer.error = Some(error);
+                            } else {
+                                self.error = Some(error);
+                            }
+                        }
+                    }
+                }
                 Update::SentAttachments { peer, result } => {
                     self.sending = None;
                     let closed_edit_draft = self.sending_closed_edit_draft.take() == Some(peer);
@@ -9870,6 +10006,16 @@ impl CacheChat {
                     });
                     ui.close();
                 }
+                if ui
+                    .add_enabled(
+                        !matches!(self.composing, Some((_, true))) && self.sending.is_none(),
+                        egui::Button::new("Enquete…"),
+                    )
+                    .clicked()
+                {
+                    self.poll_composer = Some(PollComposer::new());
+                    ui.close();
+                }
             });
             let (emoji_rect, _) =
                 ui.allocate_exact_size(vec2(button_size, button_size), egui::Sense::hover());
@@ -10278,6 +10424,147 @@ impl CacheChat {
         }
         if begin_voice {
             self.start_voice(peer);
+        }
+        let reply_to = self
+            .composing
+            .filter(|(_, editing)| !editing)
+            .map(|(id, _)| id);
+        self.poll_composer_window(ui.ctx(), peer, reply_to, send_as_id, send_as_ready);
+    }
+
+    fn poll_composer_window(
+        &mut self,
+        ctx: &egui::Context,
+        peer: i64,
+        reply_to: Option<i32>,
+        send_as_id: Option<i64>,
+        send_as_ready: bool,
+    ) {
+        let fixture = self.poll_composer_fixture;
+        let live = self.live;
+        let connected = self.connected;
+        let sending = self.sending == Some(peer);
+        let Some(form) = self.poll_composer.as_mut() else {
+            return;
+        };
+        let modal = egui::Modal::new(egui::Id::unique("poll_composer")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.heading("Criar enquete");
+            ui.label("Pergunta");
+            ui.add(
+                egui::TextEdit::singleline(&mut form.question)
+                    .hint_text("Faça uma pergunta")
+                    .char_limit(MAX_POLL_QUESTION_LEN)
+                    .desired_width(f32::INFINITY),
+            );
+            ui.add_space(8.0);
+            ui.label("Opções");
+            let mut remove_last = false;
+            egui::ScrollArea::vertical()
+                .max_height(250.0)
+                .show(ui, |ui| {
+                    for (index, answer) in form.answers.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{}.", index + 1));
+                            ui.add_enabled_ui(!form.waiting, |ui| {
+                                ui.add(
+                                    egui::TextEdit::singleline(answer)
+                                        .hint_text(format!("Opção {}", index + 1))
+                                        .char_limit(MAX_POLL_ANSWER_LEN)
+                                        .desired_width(f32::INFINITY),
+                                );
+                            });
+                        });
+                    }
+                });
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(!form.waiting && form.answers.len() < MAX_POLL_ANSWERS, |ui| {
+                    if ui.small_button("＋ Adicionar opção").clicked() {
+                        form.answers.push(String::new());
+                    }
+                });
+                ui.add_enabled_ui(!form.waiting && form.answers.len() > 2, |ui| {
+                    remove_last = ui.small_button("− Remover última").clicked();
+                });
+            });
+            if remove_last {
+                form.answers.pop();
+            }
+            ui.add_space(8.0);
+            ui.checkbox(&mut form.anonymous, "Votação anônima");
+            ui.checkbox(&mut form.multiple_choice, "Permitir múltiplas respostas");
+
+            if let Some(error) = form.validation_error() {
+                ui.colored_label(crate::dev_style::current(ui.ctx()).colors.danger, error);
+            }
+            if let Some(error) = &form.error {
+                ui.colored_label(crate::dev_style::current(ui.ctx()).colors.danger, error);
+            }
+            if fixture {
+                ui.weak("Prévia sintética · o envio está desativado.");
+            } else if !live || !connected {
+                ui.weak("Conecte-se para enviar a enquete.");
+            }
+
+            let validation_error = form.validation_error().is_some();
+            let can_send = !fixture
+                && live
+                && connected
+                && send_as_ready
+                && !sending
+                && !form.waiting
+                && !validation_error;
+            let mut submission = None;
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(!form.waiting, egui::Button::new("Cancelar"))
+                    .clicked()
+                {
+                    ui.close();
+                }
+                let label = if form.waiting {
+                    "Enviando…"
+                } else {
+                    "Enviar enquete"
+                };
+                if ui.add_enabled(can_send, egui::Button::new(label)).clicked() {
+                    submission = Some((
+                        form.question.trim().to_owned(),
+                        form.answers
+                            .iter()
+                            .map(|answer| answer.trim().to_owned())
+                            .collect::<Vec<_>>(),
+                        form.anonymous,
+                        form.multiple_choice,
+                    ));
+                }
+            });
+            submission
+        });
+        let should_close = modal.should_close() && !form.waiting;
+        let submission = modal.inner;
+        if should_close {
+            self.poll_composer = None;
+            return;
+        }
+        if let Some((question, answers, anonymous, multiple_choice)) = submission {
+            let request = Request::SendPoll {
+                peer,
+                question,
+                answers,
+                anonymous,
+                multiple_choice,
+                reply: reply_to,
+                send_as_id,
+            };
+            match self.request.send(request) {
+                Ok(()) => {
+                    form.waiting = true;
+                    form.error = None;
+                    self.sending = Some(peer);
+                }
+                Err(error) => form.error = Some(format!("Não foi possível enviar: {error}")),
+            }
         }
     }
 

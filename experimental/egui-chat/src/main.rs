@@ -51,6 +51,7 @@ fn main() -> eframe::Result {
     let rendering = fastframe_text::detect();
     let document_fixture = std::env::args().any(|arg| arg == "--fixture-document");
     let poll_fixture = std::env::args().any(|arg| arg == "--fixture-poll");
+    let poll_composer_fixture = std::env::args().any(|arg| arg == "--fixture-poll-composer");
     let audio_fixture = std::env::args().any(|arg| arg == "--fixture-audio-playback");
     let autostart_settings_fixture =
         std::env::args().any(|arg| arg == "--fixture-settings-autostart");
@@ -143,6 +144,7 @@ fn main() -> eframe::Result {
         || pinned_fixture
         || document_fixture
         || poll_fixture
+        || poll_composer_fixture
         || settings_fixture
         || blocked_users_fixture
         || autostart_settings_fixture
@@ -193,7 +195,9 @@ fn main() -> eframe::Result {
         || scheduled_message_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
-    let title = if locale_formatting_fixture {
+    let title = if poll_composer_fixture {
+        "Oxigram · egui · enquete de demonstração"
+    } else if locale_formatting_fixture {
         "Oxigram · egui · prévia de formatação de locale"
     } else if about_fixture {
         "Oxigram · egui · About preview"
@@ -282,7 +286,9 @@ fn main() -> eframe::Result {
     } else {
         "Oxigram · egui + FastFrame · release"
     };
-    let app_id = if about_fixture {
+    let app_id = if poll_composer_fixture {
+        "app.oxigram.egui.poll-composer-preview"
+    } else if about_fixture {
         "app.oxigram.egui.about-preview"
     } else if scheduled_message_fixture {
         "app.oxigram.egui.scheduled-message-preview"
@@ -438,6 +444,7 @@ fn main() -> eframe::Result {
                     pinned_fixture,
                     document_fixture,
                     poll_fixture,
+                    poll_composer_fixture,
                     settings_fixture,
                     blocked_users_fixture,
                     autostart_settings_fixture,

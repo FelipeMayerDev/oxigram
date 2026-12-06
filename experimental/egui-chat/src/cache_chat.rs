@@ -5758,7 +5758,6 @@ impl CacheChat {
             || send_as_media_fixture
             || about_fixture
             || scheduled_message_fixture
->>>>>>> origin/main
             || folder_editor_fixture
         {
             None
@@ -10177,12 +10176,9 @@ impl CacheChat {
                                 paths,
                                 caption: text,
                                 reply,
-<<<<<<< HEAD
                                 send_as_id,
-=======
                                 group_as_album: options.group_as_album,
                                 compress_photos: options.compress_photos,
->>>>>>> origin/main
                             },
                             _ => Request::Send {
                                 peer,

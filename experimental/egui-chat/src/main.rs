@@ -133,6 +133,7 @@ fn main() -> eframe::Result {
         .any(|arg| arg == "--fixture-settings-sections");
     let settings_language_fixture = std::env::args()
         .any(|arg| arg == "--fixture-settings-language");
+    let selection_mode_fixture = std::env::args().any(|arg| arg == "--fixture-selection-mode");
     let blocked_users_fixture = std::env::args()
         .any(|arg| arg == "--fixture-settings-blocked-users");
     let new_messages_fixture = std::env::args().any(|arg| arg == "--fixture-new-messages");
@@ -156,6 +157,7 @@ fn main() -> eframe::Result {
         || settings_fixture
         || settings_sections_fixture
         || settings_language_fixture
+        || selection_mode_fixture
         || blocked_users_fixture
         || autostart_settings_fixture
         || my_account_fixture
@@ -231,6 +233,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · settings sections preview"
     } else if settings_language_fixture {
         "Oxigram · egui · language settings preview"
+    } else if selection_mode_fixture {
+        "Oxigram · egui · seleção de mensagens de demonstração"
     } else if my_account_fixture {
         "Oxigram · egui · My Account preview"
     } else if blocked_users_fixture {
@@ -334,6 +338,8 @@ fn main() -> eframe::Result {
         "app.oxigram.egui.settings-sections-preview"
     } else if settings_language_fixture {
         "app.oxigram.egui.settings-language-preview"
+    } else if selection_mode_fixture {
+        "app.oxigram.egui.selection-mode-preview"
     } else if blocked_users_fixture {
         "app.oxigram.egui.blocked-users-preview"
     } else if responsive_columns_fixture {
@@ -416,7 +422,7 @@ fn main() -> eframe::Result {
                     _ if responsive_columns_fixture => [1200.0, 800.0],
                     _ => [1080.0, 760.0],
                 })
-                .with_fullscreen(message_context_menu_fixture)
+                .with_fullscreen(message_context_menu_fixture || selection_mode_fixture)
                 .with_min_inner_size(if responsive_columns_fixture {
                     [360.0, 430.0]
                 } else {
@@ -538,6 +544,7 @@ fn main() -> eframe::Result {
                     sticker_picker_fixture,
                     settings_sections_fixture,
                     settings_language_fixture,
+                    selection_mode_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

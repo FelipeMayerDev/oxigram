@@ -377,6 +377,12 @@ pub struct Palette {
     /// #FFCC4D — emoji picker default (tone-free) swatch; egui-only.
     #[serde(deserialize_with = "color")]
     pub emoji_tone_default: Color32,
+    /// #17212B — `topBarBg`; the message-selection bar background.
+    #[serde(deserialize_with = "color")]
+    pub selection_bar_bg: Color32,
+    /// #F5F5F5 — `topBarFg`; the "N of M selected" count label.
+    #[serde(deserialize_with = "color")]
+    pub selection_bar_fg: Color32,
 }
 
 impl Default for Palette {
@@ -754,6 +760,8 @@ pub const DEFAULT_THEME: Theme = Theme {
             Color32::from_rgb(0x96, 0x67, 0x4A),
         ],
         emoji_tone_default: Color32::from_rgb(0xFF, 0xCC, 0x4D),
+        selection_bar_bg: Color32::from_rgb(0x17, 0x21, 0x2B),
+        selection_bar_fg: Color32::from_rgb(0xF5, 0xF5, 0xF5),
     },
     metrics: Metrics {
         top_bar_height: 54.0,

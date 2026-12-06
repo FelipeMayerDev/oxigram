@@ -914,16 +914,18 @@ enum SharedMediaTab {
     Music,
     Voice,
     Gifs,
+    Pinned,
 }
 
 impl SharedMediaTab {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 7] = [
         Self::Photos,
         Self::Files,
         Self::Links,
         Self::Music,
         Self::Voice,
         Self::Gifs,
+        Self::Pinned,
     ];
 
     fn label(self) -> &'static str {
@@ -934,6 +936,7 @@ impl SharedMediaTab {
             Self::Music => "Música",
             Self::Voice => "Voz",
             Self::Gifs => "GIFs",
+            Self::Pinned => "Fixadas",
         }
     }
 
@@ -945,6 +948,7 @@ impl SharedMediaTab {
             Self::Music => "audio",
             Self::Voice => "voice",
             Self::Gifs => "gif",
+            Self::Pinned => "pinned",
         }
     }
 
@@ -956,12 +960,16 @@ impl SharedMediaTab {
             Self::Music => Icon::Audio,
             Self::Voice => Icon::Voice,
             Self::Gifs => Icon::Gif,
+            Self::Pinned => Icon::Pin,
         }
     }
 
     fn includes(self, row: &MessageRow) -> bool {
         match self {
             Self::Photos => image_message(row) && row.kind != "gif",
+            // History rows carry no pinned flag, so the pinned tab has no
+            // cached fallback; it only shows the remote listing.
+            Self::Pinned => false,
             Self::Files => row.kind == "document" && !image_message(row),
             Self::Links => {
                 row.web.is_some()
@@ -1127,6 +1135,11 @@ enum Request {
         tab: GlobalSearchTab,
     },
     Pinned(i64),
+    ScheduledMessages(i64),
+    DeleteScheduled {
+        peer: i64,
+        ids: Vec<i32>,
+    },
     SharedMedia {
         peer: i64,
         tab: SharedMediaTab,
@@ -1411,6 +1424,7 @@ enum Update {
         results: Result<GlobalSearchResults, String>,
     },
     Pinned(i64, Result<Vec<MessageRow>, String>),
+    ScheduledMessages(i64, Result<Vec<MessageRow>, String>),
     SharedMedia {
         peer: i64,
         tab: SharedMediaTab,
@@ -3264,6 +3278,8 @@ fn worker(
                 | Request::Search { .. }
                 | Request::GlobalSearch { .. }
                 | Request::Pinned(_)
+                | Request::ScheduledMessages(_)
+                | Request::DeleteScheduled { .. }
                 | Request::SharedMedia { .. }
                 | Request::Attach { .. }
                 | Request::PickerMedia(_)
@@ -4283,6 +4299,36 @@ fn online_worker(
                     .await
                     .map_err(live_error);
                     sink.publish(Update::Pinned(peer, rows));
+                });
+            }
+            Request::ScheduledMessages(peer) => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let rows = online::scheduled_messages(&telegram, peer)
+                        .await
+                        .map_err(live_error);
+                    sink.publish(Update::ScheduledMessages(peer, rows));
+                });
+            }
+            Request::DeleteScheduled { peer, ids } => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    if let Err(error) = online::delete_scheduled_messages(&telegram, peer, &ids).await
+                    {
+                        sink.publish(Update::ScheduledMessages(
+                            peer,
+                            Err(live_error(error)),
+                        ));
+                        return;
+                    }
+                    // The list is refetched so the bar and the window drop the
+                    // cancelled row right away.
+                    let rows = online::scheduled_messages(&telegram, peer)
+                        .await
+                        .map_err(live_error);
+                    sink.publish(Update::ScheduledMessages(peer, rows));
                 });
             }
             Request::Discussion { peer, id } => {
@@ -6210,6 +6256,10 @@ pub struct CacheChat {
     poll_composer_fixture: bool,
     scheduled_message_fixture: bool,
     schedule_dialog: Option<ScheduleDialog>,
+    /// The chat's pending scheduled messages, when fetched (`None` = not yet).
+    scheduled: Option<Result<Vec<MessageRow>, String>>,
+    scheduled_window_open: bool,
+    confirm_cancel_schedule: Option<(i64, i32)>,
     bot_commands: HashMap<i64, Vec<(String, String)>>,
     bot_commands_requested: HashSet<i64>,
     bot_commands_errors: HashMap<i64, String>,
@@ -6917,6 +6967,9 @@ impl CacheChat {
             poll_composer_fixture,
             scheduled_message_fixture,
             schedule_dialog: None,
+            scheduled: None,
+            scheduled_window_open: false,
+            confirm_cancel_schedule: None,
             bot_commands: HashMap::new(),
             bot_commands_requested: HashSet::new(),
             bot_commands_errors: HashMap::new(),
@@ -7238,6 +7291,23 @@ impl CacheChat {
             app.composing = reply.map(|id| (id, false));
             app.drafts.entry(peer).or_default().text = text.clone();
             app.schedule_dialog = Some(ScheduleDialog::new(peer, text, reply, send_as_id));
+            // Pending scheduled messages feed the bar above the composer and
+            // the scheduled-messages window.
+            let now = Local::now().timestamp();
+            app.scheduled = Some(Ok(vec![
+                fixture_message(
+                    peer,
+                    4101,
+                    "Enviar o resumo revisado para a equipe.",
+                    now + 3 * 3600,
+                ),
+                fixture_message(
+                    peer,
+                    4102,
+                    "Lembrar o time do prazo da proposta.",
+                    now + 26 * 3600,
+                ),
+            ]));
             app.filter();
             app.more = false;
         } else if send_as_fixture {
@@ -8290,6 +8360,10 @@ impl CacheChat {
         self.error = None;
         self.page(None);
         self.load_pinned(peer);
+        self.scheduled = None;
+        self.scheduled_window_open = false;
+        self.confirm_cancel_schedule = None;
+        self.load_scheduled(peer);
         if self.connected {
             self.mark_read(peer);
         }
@@ -8298,6 +8372,12 @@ impl CacheChat {
     fn load_pinned(&mut self, peer: i64) {
         if self.connected {
             let _ = self.request.send(Request::Pinned(peer));
+        }
+    }
+
+    fn load_scheduled(&mut self, peer: i64) {
+        if self.connected {
+            let _ = self.request.send(Request::ScheduledMessages(peer));
         }
     }
 
@@ -9635,6 +9715,9 @@ impl CacheChat {
                     Ok(rows) => self.pinned = Pinned::from_rows(rows),
                     Err(error) => self.error = Some(error),
                 },
+                Update::ScheduledMessages(peer, result) if self.peer == Some(peer) => {
+                    self.scheduled = Some(result);
+                }
                 Update::Discussion { peer, result } if self.peer == Some(peer) => match result {
                     Ok((chat, message)) => {
                         self.open(chat);
@@ -11959,8 +12042,212 @@ impl CacheChat {
         self.schedule_dialog = Some(schedule);
     }
 
+    /// The chat's pending scheduled messages, as a window in the same family
+    /// as the in-chat search: one row per message with its send date and
+    /// preview, a delete button per row (confirmed by the modal below) and a
+    /// jump for rows already visible in the history.
+    fn scheduled_messages_window(&mut self, ctx: &egui::Context) {
+        let theme = crate::theme::current(ctx);
+        if let Some((peer, id)) = self.confirm_cancel_schedule {
+            let frame = egui::Frame::popup(&ctx.global_style())
+                .fill(theme.colors.window_bg)
+                .inner_margin(egui::Margin::same(18))
+                .corner_radius(8)
+                .stroke(egui::Stroke::new(1.0, theme.colors.border));
+            let modal = egui::Modal::new(egui::Id::unique("confirm_cancel_scheduled"))
+                .frame(frame)
+                .backdrop_color(Color32::from_black_alpha(150))
+                .show(ctx, |ui| {
+                    ui.set_width(310.0);
+                    ui.heading("Cancelar agendamento");
+                    ui.add_space(6.0);
+                    ui.label("Excluir esta mensagem agendada? Ela não será enviada.");
+                    ui.add_space(14.0);
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            let cancel = egui::Button::new(
+                                egui::RichText::new("Cancelar envio")
+                                    .font(appearance::themed_font(
+                                        ui.ctx(),
+                                        appearance::STYLE_BUTTON,
+                                    ))
+                                    .color(Color32::WHITE),
+                            )
+                            .fill(theme.colors.attention_button_fg)
+                            .corner_radius(16);
+                            if ui.add(cancel).clicked() {
+                                let _ = self.request.send(Request::DeleteScheduled {
+                                    peer,
+                                    ids: vec![id],
+                                });
+                                self.confirm_cancel_schedule = None;
+                            }
+                            if ui.button("Voltar").clicked() {
+                                self.confirm_cancel_schedule = None;
+                            }
+                        },
+                    );
+                });
+            if modal.should_close() {
+                self.confirm_cancel_schedule = None;
+            }
+        }
+        if !self.scheduled_window_open {
+            return;
+        }
+        let Some(peer) = self.peer else {
+            self.scheduled_window_open = false;
+            return;
+        };
+        let mut open = true;
+        egui::Window::new("Mensagens agendadas")
+            .collapsible(false)
+            .default_width(400.0)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                // Cloned so the rows do not borrow `self` across the jump
+                // and cancel actions below.
+                match self.scheduled.clone() {
+                    None if self.connected => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Carregando mensagens agendadas…");
+                        });
+                    }
+                    None => {
+                        ui.label("Conecte-se para ver as mensagens agendadas.");
+                        if ui.button("Conectar").clicked() {
+                            self.refresh();
+                        }
+                    }
+                    Some(Err(error)) => {
+                        ui.colored_label(theme.colors.attention_button_fg, error);
+                        if ui.button("Tentar novamente").clicked() {
+                            self.load_scheduled(peer);
+                        }
+                    }
+                    Some(Ok(rows)) if rows.is_empty() => {
+                        ui.label("Nenhuma mensagem agendada.");
+                    }
+                    Some(Ok(rows)) => {
+                        egui::ScrollArea::vertical()
+                            .max_height(320.0)
+                            .show(ui, |ui| {
+                                for row in &rows {
+                                    self.scheduled_row_line(ui, ctx, peer, row);
+                                }
+                            });
+                    }
+                }
+            });
+        if !open {
+            self.scheduled_window_open = false;
+        }
+    }
+
+    /// One scheduled message in the list, in the visual family of the shared
+    /// media rows: icon tile, preview and send date, with a delete button.
+    fn scheduled_row_line(&mut self, ui: &mut Ui, ctx: &egui::Context, peer: i64, row: &MessageRow) {
+        let theme = crate::theme::current(ui.ctx());
+        let colors = theme.colors;
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), egui::Sense::hover());
+        let response = ui.interact(
+            rect,
+            ui.make_persistent_id(("scheduled-message", peer, row.id)),
+            egui::Sense::click(),
+        );
+        if response.hovered() {
+            ui.painter().rect_filled(rect, 6, colors.dialogs_bg_over);
+        }
+        let icon_rect = Rect::from_min_size(rect.left_top() + vec2(4.0, 4.0), vec2(44.0, 44.0));
+        ui.painter()
+            .rect_filled(icon_rect, 6, colors.dialogs_bg_active);
+        crate::icons::draw(
+            ui.painter(),
+            icon_rect.center(),
+            Icon::Schedule,
+            22.0,
+            colors.window_active_text_fg,
+        );
+        let title = pinned_preview(row);
+        // `dialog_date` already reads as a time for today; add the date
+        // otherwise.
+        let today = chrono::DateTime::from_timestamp(row.date, 0)
+            .map(|date| date.with_timezone(&Local).date_naive() == Local::now().date_naive())
+            .unwrap_or(false);
+        let detail = if today {
+            local_time(row.date)
+        } else {
+            format!("{} · {}", dialog_date(row.date), local_time(row.date))
+        };
+        list_line(
+            ui,
+            rect.left_top() + vec2(58.0, 8.0),
+            rect.width() - 118.0,
+            &title,
+            appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_PREVIEW),
+            colors.window_fg,
+        );
+        list_line(
+            ui,
+            rect.left_top() + vec2(58.0, 28.0),
+            rect.width() - 118.0,
+            &detail,
+            appearance::themed_font(ui.ctx(), appearance::STYLE_SMALL),
+            colors.dialogs_text_fg,
+        );
+        let jumpable = self
+            .history
+            .binary_search_by_key(&row.id, |row| row.id)
+            .is_ok();
+        // A per-row close button, drawn like the shared icon buttons since
+        // `icon_button` only takes static ids.
+        let cancel_rect =
+            Rect::from_center_size(rect.right_center() - vec2(24.0, 0.0), vec2(32.0, 32.0));
+        let cancel = ui.interact(
+            cancel_rect,
+            ui.make_persistent_id(("cancel-scheduled-message", peer, row.id)),
+            egui::Sense::click(),
+        );
+        if cancel.hovered() {
+            ui.painter().circle_filled(
+                cancel_rect.center(),
+                cancel_rect.width() * 0.48,
+                colors.dialogs_bg_over,
+            );
+        }
+        crate::icons::draw(
+            ui.painter(),
+            cancel_rect.center(),
+            Icon::Close,
+            19.0,
+            colors.menu_icon_fg,
+        );
+        if cancel
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Cancelar agendamento")
+            .clicked()
+        {
+            self.confirm_cancel_schedule = Some((peer, row.id));
+        }
+        if response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text(if jumpable {
+                "Abrir esta mensagem no histórico"
+            } else {
+                "Aguardando o horário de envio; só pode ser cancelada por aqui"
+            })
+            .clicked()
+            && jumpable
+        {
+            self.navigate_to_message(peer, row.id, ctx);
+        }
+    }
+
     fn action_windows(&mut self, ctx: &egui::Context) {
         self.schedule_message_window(ctx);
+        self.scheduled_messages_window(ctx);
         if self.search_open
             && let Some(peer) = self.peer
         {
@@ -16038,6 +16325,75 @@ impl CacheChat {
         }
     }
 
+    /// The bar above the composer for a chat with pending scheduled messages,
+    /// as in tdesktop; clicking it opens the scheduled-messages list.
+    fn scheduled_bar(&mut self, ui: &mut Ui) {
+        let Some(rows) = self.scheduled.as_ref().and_then(|result| result.as_ref().ok()) else {
+            return;
+        };
+        let count = rows.len();
+        if count == 0 {
+            return;
+        }
+        let theme = crate::theme::current(ui.ctx());
+        let colors = theme.colors;
+        let (rect, response) =
+            ui.allocate_exact_size(vec2(ui.available_width(), 44.0), egui::Sense::click());
+        ui.painter().rect_filled(
+            rect,
+            0,
+            if response.hovered() {
+                colors.dialogs_bg_over
+            } else {
+                colors.window_bg
+            },
+        );
+        let icon_rect = Rect::from_center_size(
+            rect.left_center() + vec2(24.0, 0.0),
+            vec2(32.0, 32.0),
+        );
+        ui.painter()
+            .rect_filled(icon_rect, 6, colors.dialogs_bg_active);
+        crate::icons::draw(
+            ui.painter(),
+            icon_rect.center(),
+            Icon::Schedule,
+            20.0,
+            colors.window_active_text_fg,
+        );
+        list_line(
+            ui,
+            rect.left_top() + vec2(50.0, 5.0),
+            rect.width() - 60.0,
+            &format!("Mensagens agendadas · {count}"),
+            appearance::themed_font(ui.ctx(), appearance::STYLE_SMALL),
+            colors.window_active_text_fg,
+        );
+        list_line(
+            ui,
+            rect.left_top() + vec2(50.0, 23.0),
+            rect.width() - 60.0,
+            &pinned_preview(&rows[0]),
+            appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_PREVIEW),
+            colors.window_fg,
+        );
+        ui.painter().hline(
+            rect.x_range(),
+            rect.bottom() - 0.5,
+            egui::Stroke::new(1.0, colors.border),
+        );
+        if response
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Ver as mensagens agendadas desta conversa")
+            .clicked()
+        {
+            self.scheduled_window_open = true;
+            if let Some(peer) = self.peer {
+                self.load_scheduled(peer);
+            }
+        }
+    }
+
     fn shared_media_section(
         &mut self,
         ui: &mut Ui,
@@ -17047,6 +17403,7 @@ impl CacheChat {
             self.refresh();
         }
         self.pinned_bar(ui);
+        self.scheduled_bar(ui);
         if let Some(error) = &self.error {
             ui.colored_label(Color32::LIGHT_RED, error);
         }

@@ -42,6 +42,16 @@ pub struct SendAsIdentity {
     pub is_self: bool,
 }
 
+/// A user in the account's blocked-user list.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockedUser {
+    /// Bot-API-style peer ID, suitable for passing back to [`unblock_user`].
+    pub id: i64,
+    pub title: String,
+    pub username: Option<String>,
+}
+
 /// How a chat is presented: enough to draw its row in the list.
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1339,6 +1349,118 @@ fn input_peer_id(peer: &tl::enums::InputPeer, self_id: i64) -> Option<i64> {
         I::Empty => return None,
     };
     Some(dialog_id(id))
+}
+
+/// The account's blocked users, sorted by title.
+pub async fn blocked_users(tg: &Telegram) -> Result<Vec<BlockedUser>, UiError> {
+    use grammers_session::Session;
+    use grammers_session::types::PeerInfo;
+
+    const PAGE_SIZE: i32 = 100;
+    let handles = tg.handles().await?;
+    let mut offset = 0_i32;
+    let mut users_seen = std::collections::HashSet::new();
+    let mut blocked_users = Vec::new();
+
+    loop {
+        let result = handles
+            .client
+            .invoke(&tl::functions::contacts::GetBlocked {
+                my_stories_from: false,
+                offset,
+                limit: PAGE_SIZE,
+            })
+            .await?;
+        let (blocked, users, total) = match result {
+            tl::enums::contacts::Blocked::Blocked(found) => {
+                (found.blocked, found.users, None)
+            }
+            tl::enums::contacts::Blocked::Slice(found) => {
+                (found.blocked, found.users, Some(found.count))
+            }
+        };
+
+        handles
+            .session
+            .cache_peers(users.iter().cloned().map(PeerInfo::from).collect())
+            .await
+            .map_err(UiError::internal)?;
+
+        let users_by_id: std::collections::HashMap<_, _> = users
+            .into_iter()
+            .filter_map(|user| match user {
+                tl::enums::User::User(user) => Some((user.id, user)),
+                tl::enums::User::Empty(_) => None,
+            })
+            .collect();
+        let page_len = blocked.len() as i32;
+        for entry in blocked {
+            let tl::enums::PeerBlocked::Blocked(entry) = entry;
+            let tl::enums::Peer::User(peer) = entry.peer_id else {
+                continue;
+            };
+            if !users_seen.insert(peer.user_id) {
+                continue;
+            }
+            let Some(id) = PeerId::user(peer.user_id).map(dialog_id) else {
+                continue;
+            };
+            let user = users_by_id.get(&peer.user_id);
+            let title = user
+                .map(|user| {
+                    [user.first_name.as_deref(), user.last_name.as_deref()]
+                        .into_iter()
+                        .flatten()
+                        .filter(|part| !part.is_empty())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                })
+                .filter(|title| !title.is_empty())
+                .unwrap_or_else(|| "Unknown user".to_owned());
+            let username = user
+                .and_then(|user| user.username.clone())
+                .filter(|username| !username.is_empty());
+            blocked_users.push(BlockedUser {
+                id,
+                title,
+                username,
+            });
+        }
+
+        let next_offset = offset.saturating_add(page_len);
+        let has_more = total.map_or(page_len == PAGE_SIZE, |total| next_offset < total);
+        if !has_more || page_len == 0 {
+            break;
+        }
+        offset = next_offset;
+    }
+
+    blocked_users.sort_by_key(|user| user.title.to_lowercase());
+    Ok(blocked_users)
+}
+
+/// Removes one user from the account's blocked-user list.
+pub async fn unblock_user(tg: &Telegram, peer_id: i64) -> Result<(), UiError> {
+    if peer_id <= 0 {
+        return Err(UiError::new("PEER_NOT_USER", "blocked peer is not a user"));
+    }
+    let handles = tg.handles().await?;
+    let peer = resolve_peer(&handles, peer_id).await?;
+    let result = handles
+        .client
+        .invoke(&tl::functions::contacts::Unblock {
+            my_stories_from: false,
+            id: (&peer).into(),
+        })
+        .await?;
+    if result {
+        Ok(())
+    } else {
+        Err(UiError::new(
+            "UNBLOCK_FAILED",
+            "Telegram did not unblock this user",
+        ))
+    }
 }
 
 /// The user's chat folders, in their order.

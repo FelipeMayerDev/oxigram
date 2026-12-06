@@ -114,6 +114,21 @@ fn notification_option(
     changed
 }
 
+fn synthetic_blocked_users() -> Vec<online::BlockedUser> {
+    [
+        (810_001, "Avery Stone", Some("avery_preview")),
+        (810_002, "Jordan Vale", Some("jordan_sample")),
+        (810_003, "Morgan Reed", None),
+    ]
+    .into_iter()
+    .map(|(id, title, username)| online::BlockedUser {
+        id,
+        title: title.to_owned(),
+        username: username.map(str::to_owned),
+    })
+    .collect()
+}
+
 fn fixture_voice_bars() -> Vec<f32> {
     [
         0.18, 0.32, 0.54, 0.39, 0.72, 0.48, 0.28, 0.62, 0.86, 0.45, 0.31, 0.68, 0.52, 0.91,
@@ -741,6 +756,8 @@ enum Request {
     CacheSize,
     ClearCache,
     Contacts,
+    BlockedUsers,
+    UnblockUser(i64),
     SaveFolder(Folder),
     Avatar {
         peer: i64,
@@ -913,6 +930,8 @@ enum Update {
     CacheSize(u64),
     CacheCleared(u64),
     Contacts(Result<Vec<actions::Contact>, String>),
+    BlockedUsers(Result<Vec<online::BlockedUser>, String>),
+    UnblockedUser(i64, Result<(), String>),
     Folders(Result<Vec<Folder>, String>),
     FolderSaved(Result<Vec<Folder>, String>),
     PeerInfo(i64, Result<online::PeerInfo, String>),
@@ -2588,6 +2607,8 @@ fn worker(
                     }),
                 },
                 Request::Contacts
+                | Request::BlockedUsers
+                | Request::UnblockUser(_)
                 | Request::SaveFolder(_)
                 | Request::NotificationPreferences(_)
                 | Request::ActiveChat(_)
@@ -3063,6 +3084,18 @@ fn online_worker(
                     .block_on(actions::contacts(&telegram))
                     .map_err(live_error);
                 sink.publish(Update::Contacts(contacts));
+            }
+            Request::BlockedUsers => {
+                let users = runtime
+                    .block_on(online::blocked_users(&telegram))
+                    .map_err(live_error);
+                sink.publish(Update::BlockedUsers(users));
+            }
+            Request::UnblockUser(peer) => {
+                let result = runtime
+                    .block_on(online::unblock_user(&telegram, peer))
+                    .map_err(live_error);
+                sink.publish(Update::UnblockedUser(peer, result));
             }
             Request::SaveFolder(folder) => {
                 let result = runtime
@@ -4963,6 +4996,14 @@ pub struct CacheChat {
     settings_general: bool,
     settings_data_storage: bool,
     settings_security: bool,
+    blocked_users: Vec<online::BlockedUser>,
+    blocked_users_loading: bool,
+    blocked_users_loaded: bool,
+    blocked_users_request_sent: bool,
+    blocked_users_error: Option<String>,
+    blocked_users_fixture: bool,
+    confirm_unblock_user: Option<online::BlockedUser>,
+    unblock_user_pending: Option<i64>,
     settings_proxy: bool,
     settings_notifications: bool,
     notification_preferences: NotificationPreferences,
@@ -5207,6 +5248,7 @@ impl CacheChat {
         document_fixture: bool,
         poll_fixture: bool,
         settings_fixture: bool,
+        blocked_users_fixture: bool,
         autostart_settings_fixture: bool,
         new_messages_fixture: bool,
         history_date_pill_fixture: bool,
@@ -5296,6 +5338,7 @@ impl CacheChat {
             || document_fixture
             || poll_fixture
             || settings_fixture
+            || blocked_users_fixture
             || autostart_settings_fixture
             || new_messages_fixture
             || history_date_pill_fixture
@@ -5314,6 +5357,7 @@ impl CacheChat {
             || read_state_menu_fixture
             || chat_context_actions_fixture
             || chat_confirmation_fixture
+            || blocked_users_fixture
             || passcode_lock_fixture
             || responsive_columns_fixture
             || download_progress_fixture
@@ -5538,6 +5582,7 @@ impl CacheChat {
             last_user_activity: Instant::now(),
             drawer_open: false,
             settings_open: settings_fixture
+                || blocked_users_fixture
                 || autostart_settings_fixture
                 || proxy_settings_fixture
                 || notifications_fixture
@@ -5546,7 +5591,19 @@ impl CacheChat {
             settings_search: String::new(),
             settings_general: autostart_settings_fixture,
             settings_data_storage: settings_fixture && !notifications_fixture,
-            settings_security: passcode_autolock_fixture,
+            settings_security: passcode_autolock_fixture || blocked_users_fixture,
+            blocked_users: if blocked_users_fixture {
+                synthetic_blocked_users()
+            } else {
+                Vec::new()
+            },
+            blocked_users_loading: false,
+            blocked_users_loaded: blocked_users_fixture,
+            blocked_users_request_sent: false,
+            blocked_users_error: None,
+            blocked_users_fixture,
+            confirm_unblock_user: None,
+            unblock_user_pending: None,
             settings_proxy: proxy_settings_fixture && !notifications_fixture,
             settings_notifications: notifications_fixture,
             notification_preferences,
@@ -6815,6 +6872,167 @@ impl CacheChat {
         }
     }
 
+
+    fn open_privacy_security(&mut self) {
+        self.settings_general = false;
+        self.settings_data_storage = false;
+        self.settings_security = true;
+        self.settings_proxy = false;
+        self.settings_notifications = false;
+        self.settings_shortcuts = false;
+        self.settings_search.clear();
+        if !self.cache_only {
+            self.request_blocked_users();
+        }
+    }
+
+    fn request_blocked_users(&mut self) {
+        if self.blocked_users_loading || self.blocked_users_request_sent {
+            return;
+        }
+        self.blocked_users_loading = true;
+        self.blocked_users_error = None;
+        if !self.live || !self.connected {
+            self.blocked_users_loading = false;
+            self.blocked_users_error = Some("Connect to load this account's blocked users.".into());
+            return;
+        }
+        if self.request.send(Request::BlockedUsers).is_ok() {
+            self.blocked_users_request_sent = true;
+        } else {
+            self.blocked_users_loading = false;
+            self.blocked_users_error = Some("Could not load blocked users.".into());
+        }
+    }
+
+    fn blocked_users_card(&mut self, ui: &mut egui::Ui) {
+        let theme = crate::dev_style::current(ui.ctx());
+        egui::Frame::new()
+            .fill(theme.colors.input_bg)
+            .stroke(egui::Stroke::new(1.0, theme.colors.border))
+            .corner_radius(10)
+            .inner_margin(egui::Margin::same(18))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(egui::RichText::new("Blocked Users").size(15.0).strong());
+                        ui.add_space(4.0);
+                        let count = self.blocked_users.len();
+                        let summary = if count == 1 {
+                            "1 blocked user".to_owned()
+                        } else {
+                            format!("{count} blocked users")
+                        };
+                        ui.label(egui::RichText::new(summary).color(theme.colors.muted));
+                    });
+                    ui.with_layout(
+                        egui::Layout::right_to_left(egui::Align::Center),
+                        |ui| {
+                            if ui
+                                .add_enabled(
+                                    !self.cache_only && !self.blocked_users_loading,
+                                    egui::Button::new("Refresh"),
+                                )
+                                .clicked()
+                            {
+                                self.request_blocked_users();
+                            }
+                        },
+                    );
+                });
+                ui.add_space(16.0);
+                ui.separator();
+                ui.add_space(10.0);
+                if self.blocked_users_loading {
+                    ui.weak("Loading…");
+                    return;
+                }
+                let error = self.blocked_users_error.clone();
+                if let Some(error) = error {
+                    ui.colored_label(theme.colors.danger, error);
+                    if ui.add(egui::Button::new("Retry")).clicked() {
+                        self.request_blocked_users();
+                    }
+                    return;
+                }
+                if self.cache_only && !self.blocked_users_fixture {
+                    ui.weak("Unavailable in cache-only previews.");
+                    return;
+                }
+                let count = self.blocked_users.len();
+                for index in 0..count {
+                    let user = self.blocked_users[index].clone();
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(egui::RichText::new(&user.title).strong());
+                            if let Some(username) = &user.username {
+                                ui.label(
+                                    egui::RichText::new(format!("@{username}"))
+                                        .color(theme.colors.muted),
+                                );
+                            }
+                        });
+                        ui.with_layout(
+                            egui::Layout::right_to_left(egui::Align::Center),
+                            |ui| {
+                                let pending = self.unblock_user_pending == Some(user.id);
+                                let button = egui::Button::new(if pending {
+                                    "Unblocking…"
+                                } else {
+                                    "Unblock"
+                                })
+                                .corner_radius(7);
+                                if ui.add_enabled(!pending && !self.cache_only, button).clicked() {
+                                    self.confirm_unblock_user = Some(user.clone());
+                                }
+                            },
+                        );
+                    });
+                    if index + 1 < count {
+                        ui.add_space(10.0);
+                    }
+                }
+                if count == 0 {
+                    ui.weak("Nobody is blocked.");
+                }
+            });
+    }
+
+    fn unblock_confirmation_window(&mut self, ctx: &egui::Context) {
+        let Some(user) = self.confirm_unblock_user.clone() else {
+            return;
+        };
+        let description = format!("Are you sure you want to unblock {}?", user.title);
+        let response = crate::confirmation_dialog::show(
+            ctx,
+            "confirm_unblock_user",
+            crate::confirmation_dialog::ConfirmationDialog {
+                title: "Unblock user",
+                description: &description,
+                warning: None,
+                note: None,
+                checkbox: None,
+                cancel_label: "Cancel",
+                confirm_label: "Unblock",
+                confirm_enabled: !self.cache_only,
+                destructive: false,
+            },
+        );
+        match response {
+            crate::confirmation_dialog::Response::Open => {}
+            crate::confirmation_dialog::Response::Confirmed => {
+                self.confirm_unblock_user = None;
+                self.blocked_users_error = None;
+                self.unblock_user_pending = Some(user.id);
+                if self.request.send(Request::UnblockUser(user.id)).is_err() {
+                    self.unblock_user_pending = None;
+                    self.blocked_users_error = Some("Could not start unblocking this user.".into());
+                }
+            }
+            crate::confirmation_dialog::Response::Cancelled
+            | crate::confirmation_dialog::Response::Dismissed => self.confirm_unblock_user = None,
+        }
+    }
     fn retry_contacts(&mut self) {
         self.contacts_loading = true;
         self.contacts_error = None;
@@ -6973,6 +7191,10 @@ impl CacheChat {
         self.media_viewer_transform.reset(None);
         self.profile_photo_viewer = None;
         self.confirm_delete = None;
+        self.confirm_unblock_user = None;
+        self.unblock_user_pending = None;
+        self.blocked_users.clear();
+        self.blocked_users_loaded = false;
         self.forward = None;
         self.forward_query.clear();
         self.forward_target = None;
@@ -7303,6 +7525,32 @@ impl CacheChat {
                             self.contacts_error = None;
                         }
                         Err(error) => self.contacts_error = Some(error),
+                    }
+                }
+                Update::BlockedUsers(result) => {
+                    self.blocked_users_request_sent = false;
+                    self.blocked_users_loading = false;
+                    match result {
+                        Ok(users) => {
+                            self.blocked_users = users;
+                            self.blocked_users_loaded = true;
+                            self.blocked_users_error = None;
+                        }
+                        Err(error) => self.blocked_users_error = Some(error),
+                    }
+                }
+                Update::UnblockedUser(peer, result) => {
+                    self.unblock_user_pending = None;
+                    match result {
+                        Ok(()) => {
+                            if let Some(index) =
+                                self.blocked_users.iter().position(|user| user.id == peer)
+                            {
+                                let user = self.blocked_users.remove(index);
+                                self.notify(format!("{} unblocked", user.title));
+                            }
+                        }
+                        Err(error) => self.blocked_users_error = Some(error),
                     }
                 }
                 Update::Folders(Ok(folders)) => {
@@ -10296,7 +10544,8 @@ impl CacheChat {
                                     let show_shortcuts = query.is_empty()
                                         || "keyboard shortcuts".contains(&query);
                                     let show_security = query.is_empty()
-                                        || "privacy security passcode auto-lock".contains(&query);
+                                        || "privacy security blocked users unblock passcode auto-lock"
+                                            .contains(&query);
                                     if show_general {
                                         let row = egui::Button::new("General")
                                             .selected(self.settings_general)
@@ -10387,13 +10636,7 @@ impl CacheChat {
                                             .add_sized(vec2(ui.available_width(), 38.0), row)
                                             .clicked()
                                         {
-                                            self.settings_general = false;
-                                            self.settings_data_storage = false;
-                                            self.settings_security = true;
-                                            self.settings_proxy = false;
-                                            self.settings_notifications = false;
-                                            self.settings_shortcuts = false;
-                                            self.settings_search.clear();
+                                            self.open_privacy_security();
                                         }
                                     }
                                     if show_shortcuts {
@@ -10445,7 +10688,7 @@ impl CacheChat {
                                     ui.heading("Privacy & Security");
                                     ui.label(
                                         egui::RichText::new(
-                                            "Choose when this profile locks after inactivity.",
+                                            "Manage blocked users and when this profile locks after inactivity.",
                                         )
                                         .color(theme.colors.muted),
                                     );
@@ -10638,6 +10881,8 @@ impl CacheChat {
                                             .color(theme.colors.muted),
                                     );
                                 });
+                            ui.add_space(14.0);
+                            self.blocked_users_card(ui);
                         } else if self.settings_data_storage {
                             egui::Frame::new()
                                 .fill(theme.colors.input_bg)
@@ -15604,6 +15849,7 @@ impl eframe::App for CacheChat {
             && self.profile_photo_viewer.is_none()
             && self.report.is_none()
             && self.confirm_delete.is_none()
+            && self.confirm_unblock_user.is_none()
             && self.forward.is_none()
             && self.selection.is_empty();
         let can_use_global_shortcut = can_use_chat_shortcut
@@ -15824,6 +16070,7 @@ impl eframe::App for CacheChat {
         self.navigation_drawer(ui.ctx());
         self.settings_window(ui.ctx());
         self.logout_confirmation(ui.ctx());
+        self.unblock_confirmation_window(ui.ctx());
         self.chat_context_confirmation_window(ui.ctx());
         self.folder_editor_window(ui.ctx());
         if let Some((message, expires)) = self.notice.as_ref() {

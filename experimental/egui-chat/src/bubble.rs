@@ -1764,7 +1764,10 @@ impl Bubble {
         if self.standalone_media {
             media_rect = Some(rect);
             if row.kind == "sticker" {
-                paint_media_box(ui, rect, row, image, CornerRadius::ZERO, theme);
+                // Animated (tgs) stickers play here; the static preview is
+                // the fallback while frames load or animation is unavailable.
+                let animated = crate::sticker_anim::bubble_frame(ui.ctx(), rect, row);
+                paint_media_box(ui, rect, row, animated.as_ref().or(image), CornerRadius::ZERO, theme);
             } else {
                 p.rect_filled(rect, corners, colors.msg_in_bg);
             }
@@ -1924,7 +1927,18 @@ impl Bubble {
                         }));
                     }
                 } else {
-                    paint_media_box(ui, area, row, image, CornerRadius::same(8), theme);
+                    // Captioned stickers animate too; the static preview is
+                    // the fallback while frames load or animation is out of
+                    // reach (`bubble_frame` gates on the sticker kind).
+                    let animated = crate::sticker_anim::bubble_frame(ui.ctx(), area, row);
+                    paint_media_box(
+                        ui,
+                        area,
+                        row,
+                        animated.as_ref().or(image),
+                        CornerRadius::same(8),
+                        theme,
+                    );
                     media_rect = Some(area);
                 }
                 y += self.media + if self.body.is_some() { 6.0 } else { 4.0 };

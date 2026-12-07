@@ -455,6 +455,24 @@ OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-
 
 A fixture exibe **Updating…** na conversa sintética. No uso normal, o indicador acompanha as tentativas de conexão e atualização; ele fica oculto em cache-only enquanto nenhuma conexão é solicitada.
 
+## Figurinhas animadas (Lottie `.tgs`)
+
+Figurinhas animadas do painel e do histórico tocam de verdade via [rlottie](https://github.com/Samsung/rlottie) — a mesma biblioteca do tdesktop. A dependência fica fixada em `=0.5.4` e é a única adicionada neste recurso, conforme aprovado: sem webm/VP9 e sem emoji animado nesta fase; ambos continuam na prévia estática.
+
+**Requisito de build:** com o recurso padrão `vendor-samsung`, o código C++ do rlottie vem embutido no crate `rlottie-sys` e é compilado pelo cmake junto do build — não é preciso instalar nada além de `cmake` e de um compilador C++ (`g++`/`clang++`), que o Arch já traz com `base-devel`. Ou seja, `cargo build` funciona de primeira na Arch Linux. Alternativa (fallback): instalar o pacote `rlottie` do repositório `community` e compilar o `rlottie-sys` contra a biblioteca do sistema, sem o recurso `vendor-samsung`; neste protótipo o caminho embutido é o padrão justamente para o build sair da caixa.
+
+**Contrato de desempenho:** os quadros são renderizados em threads de fundo (uma por figurinha animada); a thread da interface só converte quadros prontos em texturas do egui. Um LRU por figurinha guarda até 64 quadros decodificados ou 16 MiB (o que encher primeiro) para que as voltas do loop não re-renderizem; a taxa segue o framerate declarado da figurinha, limitado a 30 fps. No máximo 6 figurinhas animam ao mesmo tempo; além disso — ou em qualquer falha de download, leitura, gunzip ou parse — a prévia estática permanece, e a primeira falha registra um aviso único no terminal. A prévia estática de stickers `.webm` segue como hoje (VP9 fica para depois).
+
+Para depurar desempenho, `OXIGRAM_STICKER_PERF=1` imprime por segundo o tempo médio de render e de upload por quadro, quadros por segundo, quantos vieram do cache e o intervalo médio entre frames da interface. `OXIGRAM_STICKER_FIXTURE_TGS=/caminho/arquivo.tgs` anima os stickers das fixtures locais sem conexão:
+
+```sh
+OXIGRAM_STICKER_FIXTURE_TGS="$PWD/fixtures/exemplo.tgs" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-sticker-history
+```
+
+![Figurinha animada no meio de um quadro, no histórico](screenshots/sticker-animation-bubble.png)
+
+![Painel de stickers com as prévias animando](screenshots/sticker-animation-panel.png)
+
 ## Sessão do Telegram
 
 ```sh

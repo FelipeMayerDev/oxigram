@@ -457,6 +457,37 @@ pub fn draw_checkmarks(p: &Painter, right_center: Pos2, read: bool, color: Color
     }
 }
 
+/// tdesktop sends a small clock instead of ticks while a message is pending:
+/// the `Sending` state of `HistoryView`'s send-status icons.
+pub fn draw_send_clock(p: &Painter, center: Pos2, color: Color32) {
+    let stroke = Stroke::new(1.35, color);
+    p.circle_stroke(center, 4.9, stroke);
+    // Hands from the center: twelve o'clock and roughly four past ten.
+    p.add(Shape::line(
+        vec![center + vec2(0.0, 0.6), center + vec2(0.0, -2.9)],
+        stroke,
+    ));
+    p.add(Shape::line(
+        vec![center + vec2(0.0, 0.6), center + vec2(2.1, 0.4)],
+        stroke,
+    ));
+}
+
+/// tdesktop marks a message the session refused with a red "!" badge where
+/// the ticks would sit. Returns the badge rect, so callers can wire the
+/// retry click to it.
+pub fn draw_send_failed(p: &Painter, center: Pos2, bg: Color32) -> Rect {
+    let radius = 5.5;
+    p.circle_filled(center, radius, bg);
+    let white = Color32::WHITE;
+    p.add(Shape::line(
+        vec![center + vec2(0.0, -2.6), center + vec2(0.0, 0.9)],
+        Stroke::new(1.5, white),
+    ));
+    p.circle_filled(center + vec2(0.0, 2.9), 0.9, white);
+    Rect::from_center_size(center, vec2(radius * 2.0, radius * 2.0))
+}
+
 /// Smooth curved Telegram-style bubble tail at bottom-left (`right == false`) or bottom-right.
 pub fn draw_bubble_tail(p: &Painter, rect: Rect, right: bool, color: Color32) {
     let dir = if right { 1.0 } else { -1.0 };

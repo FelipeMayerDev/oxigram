@@ -90,6 +90,8 @@ pub struct PaintOutput {
     pub copy_code: Vec<(Rect, String)>,
     /// Selection-mode checkbox of the bubble, while a selection is active.
     pub selection_checkbox: Option<Rect>,
+    /// Screen rect of the failed-send "!" badge; clicking it retries the send.
+    pub retry_rect: Option<Rect>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -987,7 +989,6 @@ impl Bubble {
         }
 
         // Metadata text: [↩ N  ][editada  ]HH:MM
-        let mut meta_parts = Vec::new();
         // The replies chip is tinted at paint time (normal/hover), so its
         // galley is laid out with the placeholder color.
         let comments = (row.comments > 0).then(|| {
@@ -997,11 +998,21 @@ impl Bubble {
                 Color32::PLACEHOLDER,
             )
         });
-        if row.edited {
+        // A pending or failed send shows only the clock / "!" glyph, so the
+        // line keeps a spacer galley and the bubble geometry stays put.
+        let unconfirmed = row.outgoing && row.send_state.is_transient();
+        let mut meta_parts = Vec::new();
+        if row.edited && !unconfirmed {
             meta_parts.push("editada".to_owned());
         }
-        meta_parts.push(local_time(row.date));
-        let meta_str = meta_parts.join("  ");
+        if !unconfirmed {
+            meta_parts.push(local_time(row.date));
+        }
+        let meta_str = if unconfirmed {
+            " ".to_owned()
+        } else {
+            meta_parts.join("  ")
+        };
         let meta_color = if has_media && body.is_none() && preview.is_empty() && reply_name.is_none() && sender.is_none() && reactions.is_empty() {
             Color32::from_rgba_unmultiplied(255, 255, 255, 242)
         } else {
@@ -1499,6 +1510,7 @@ impl Bubble {
                 copy_code: Vec::new(),
                 // Service pills are status text, not messages to select.
                 selection_checkbox: None,
+                retry_rect: None,
             };
         }
 
@@ -1578,6 +1590,7 @@ impl Bubble {
         let mut audio_seek_rect = None;
         let mut audio_speed_rect = None;
         let mut copy_code = Vec::new();
+        let mut retry_rect = None;
 
         if self.standalone_media {
             media_rect = Some(rect);
@@ -1628,12 +1641,19 @@ impl Bubble {
                 comments_chip = Some(chip);
             }
             if row.outgoing {
-                appearance::draw_checkmarks(
-                    p,
-                    pos2(pill.right() - 7.0, pill.center().y),
-                    row.id <= read_outbox,
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 240),
-                );
+                // Send state rides where the ticks sit: clock while pending,
+                // red "!" when refused, ticks once acknowledged (tdesktop).
+                let center = pos2(pill.right() - 7.0, pill.center().y);
+                let white = Color32::from_rgba_unmultiplied(255, 255, 255, 240);
+                match row.send_state {
+                    chats::SendState::Pending => appearance::draw_send_clock(p, center, white),
+                    chats::SendState::Failed => {
+                        retry_rect = Some(appearance::draw_send_failed(p, center, colors.send_failed_fg));
+                    }
+                    chats::SendState::Sent => {
+                        appearance::draw_checkmarks(p, center, row.id <= read_outbox, white);
+                    }
+                }
             }
         } else {
             p.rect_filled(rect, corners, bubble_fill);
@@ -2015,12 +2035,26 @@ impl Bubble {
                 if row.outgoing { colors.msg_out_date_fg } else { colors.msg_in_date_fg },
             );
             if row.outgoing {
-                appearance::draw_checkmarks(
-                    p,
-                    pos2(rect.right() - self.pad_x, time_y + self.meta.size().y * 0.52),
-                    row.id <= read_outbox,
-                    colors.sent_tick,
+                // Send state rides where the ticks sit: clock while pending,
+                // red "!" when refused, ticks once acknowledged (tdesktop).
+                let center = pos2(
+                    rect.right() - self.pad_x - 4.5,
+                    time_y + self.meta.size().y * 0.52,
                 );
+                match row.send_state {
+                    chats::SendState::Pending => appearance::draw_send_clock(p, center, colors.sent_tick),
+                    chats::SendState::Failed => {
+                        retry_rect = Some(appearance::draw_send_failed(p, center, colors.send_failed_fg));
+                    }
+                    chats::SendState::Sent => {
+                        appearance::draw_checkmarks(
+                            p,
+                            pos2(rect.right() - self.pad_x, time_y + self.meta.size().y * 0.52),
+                            row.id <= read_outbox,
+                            colors.sent_tick,
+                        );
+                    }
+                }
             }
         }
 
@@ -2112,6 +2146,7 @@ impl Bubble {
             audio_speed_rect,
             copy_code,
             selection_checkbox,
+            retry_rect,
         }
     }
 }

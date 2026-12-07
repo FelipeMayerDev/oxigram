@@ -8183,8 +8183,12 @@ impl CacheChat {
         };
         let notification_preferences = NotificationPreferences {
             enabled: preferences.desktop_notifications,
+            private_chats: preferences.notification_private_chats,
+            groups: preferences.notification_groups,
+            channels: preferences.notification_channels,
             show_sender: preferences.notification_sender,
             show_preview: preferences.message_preview,
+            sound: preferences.notification_sound,
             include_muted: preferences.include_muted_chats,
         };
         crate::notifications::set_mute_all(preferences.mute_all);
@@ -17668,17 +17672,45 @@ impl CacheChat {
                                     ui.separator();
                                     notification_preferences_changed |= notification_option(
                                         ui,
-                                        &mut self.notification_preferences.show_sender,
-                                        "Show sender name",
-                                        "Include the sender name in message alerts.",
+                                        &mut self.notification_preferences.private_chats,
+                                        "Private chats",
+                                        "Alerts for one-on-one conversations.",
+                                        theme.colors.dialogs_text_fg,
+                                    );
+                                    notification_preferences_changed |= notification_option(
+                                        ui,
+                                        &mut self.notification_preferences.groups,
+                                        "Groups",
+                                        "Alerts for messages posted in groups.",
+                                        theme.colors.dialogs_text_fg,
+                                    );
+                                    notification_preferences_changed |= notification_option(
+                                        ui,
+                                        &mut self.notification_preferences.channels,
+                                        "Channels",
+                                        "Alerts for posts in channels.",
                                         theme.colors.dialogs_text_fg,
                                     );
                                     ui.separator();
                                     notification_preferences_changed |= notification_option(
                                         ui,
+                                        &mut self.notification_preferences.show_sender,
+                                        "Show sender name",
+                                        "Include the sender name in message alerts.",
+                                        theme.colors.dialogs_text_fg,
+                                    );
+                                    notification_preferences_changed |= notification_option(
+                                        ui,
                                         &mut self.notification_preferences.show_preview,
                                         "Message preview",
                                         "Show message text in desktop alerts.",
+                                        theme.colors.dialogs_text_fg,
+                                    );
+                                    notification_preferences_changed |= notification_option(
+                                        ui,
+                                        &mut self.notification_preferences.sound,
+                                        "Notification sound",
+                                        "Let the desktop play its new-message sound.",
                                         theme.colors.dialogs_text_fg,
                                     );
                                     ui.separator();
@@ -24282,9 +24314,17 @@ impl eframe::App for CacheChat {
                     self.peer.is_some(),
                 )
             };
+            // The header's bottom edge inside the history column, pushed down
+            // by the connection bar while the connection is busy.
+            let header_bottom = theme.metrics.top_bar_height
+                + if self.connection_activity.is_some() {
+                    CONNECTION_STATUS_BAR_HEIGHT
+                } else {
+                    0.0
+                };
             match columns.mode {
                 crate::layout::ColumnMode::Small => {
-                    egui::CentralPanel::default()
+                    let history = egui::CentralPanel::default()
                         .frame(egui::Frame::new().fill(theme.colors.window_bg))
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
@@ -24301,6 +24341,14 @@ impl eframe::App for CacheChat {
                                 self.chats(ui);
                             }
                         });
+                    if columns.history && !self.global_search_open {
+                        draw_header_shadow(
+                            ui.painter(),
+                            history.response.rect,
+                            header_bottom,
+                            theme.colors.shell_shadow_fg,
+                        );
+                    }
                 }
                 crate::layout::ColumnMode::Medium | crate::layout::ColumnMode::Big => {
                     let show_info = columns.info && self.peer.is_some();
@@ -24333,18 +24381,24 @@ impl eframe::App for CacheChat {
                         info_rect = Some(info.response.rect);
                     }
                     if columns.history {
-                        egui::CentralPanel::default()
+                        let history = egui::CentralPanel::default()
                             .frame(egui::Frame::new().fill(theme.colors.history_bg))
                             .show(ui, |ui| self.show_conversation(ui, false, can_open_info));
+                        draw_header_shadow(
+                            ui.painter(),
+                            history.response.rect,
+                            header_bottom,
+                            theme.colors.shell_shadow_fg,
+                        );
                     }
-                    // tdesktop's `windowShadowFg` 1px separators between the columns.
-                    let shadow =
-                        egui::Stroke::new(1.0, theme.colors.window_shadow_fg.gamma_multiply(0.45));
+                    // tdesktop's `windowShadowFg` shadows between the columns,
+                    // drawn as soft gradients of the translucent token.
+                    let shadow = theme.colors.shell_shadow_fg;
                     if let Some(rect) = list_rect {
-                        ui.painter().vline(rect.right() - 0.5, rect.y_range(), shadow);
+                        edge_shadow(ui.painter(), rect, true, shadow);
                     }
                     if let Some(rect) = info_rect {
-                        ui.painter().vline(rect.left() + 0.5, rect.y_range(), shadow);
+                        edge_shadow(ui.painter(), rect, false, shadow);
                     }
                 }
             }
@@ -24403,6 +24457,10 @@ impl eframe::App for CacheChat {
                 interface_scale: self.interface_scale_preference,
                 proxies: self.proxy_entries.clone(),
                 desktop_notifications: self.notification_preferences.enabled,
+                notification_private_chats: self.notification_preferences.private_chats,
+                notification_groups: self.notification_preferences.groups,
+                notification_channels: self.notification_preferences.channels,
+                notification_sound: self.notification_preferences.sound,
                 notification_sender: self.notification_preferences.show_sender,
                 message_preview: self.notification_preferences.show_preview,
                 include_muted_chats: self.notification_preferences.include_muted,
@@ -24414,6 +24472,54 @@ impl eframe::App for CacheChat {
         );
         eframe::set_value(storage, SEARCH_RECENTS_KEY, &self.global_recents);
     }
+}
+
+/// Height of `connection_status_bar`, which sits above the chat header.
+const CONNECTION_STATUS_BAR_HEIGHT: f32 = 26.0;
+/// Spread of the tdesktop-style column and header shadows, in points.
+const SHELL_SHADOW_SPREAD: f32 = 10.0;
+
+/// tdesktop's soft shadow under the chat header. The header sits at the top
+/// of the history column, `header_bottom` points below its top edge.
+fn draw_header_shadow(painter: &egui::Painter, history: Rect, header_bottom: f32, color: Color32) {
+    let rect = Rect::from_min_size(
+        pos2(history.left(), history.top() + header_bottom),
+        vec2(history.width(), SHELL_SHADOW_SPREAD),
+    );
+    top_edge_shadow(painter, rect, color);
+}
+
+/// A soft shadow fading from `color` at the rect's left or right edge over
+/// [`SHELL_SHADOW_SPREAD`] points into the window, like tdesktop's
+/// `windowShadowFg` between the main-window columns.
+fn edge_shadow(painter: &egui::Painter, rect: Rect, on_left: bool, color: Color32) {
+    let faded = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 0);
+    let (x_color, x_faded) = if on_left {
+        (rect.left(), rect.left() + SHELL_SHADOW_SPREAD)
+    } else {
+        (rect.right() - SHELL_SHADOW_SPREAD, rect.right())
+    };
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(pos2(x_color, rect.top()), color);
+    mesh.colored_vertex(pos2(x_faded, rect.top()), faded);
+    mesh.colored_vertex(pos2(x_faded, rect.bottom()), faded);
+    mesh.colored_vertex(pos2(x_color, rect.bottom()), color);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// The same fade running downward from `rect`'s top: the chat header shadow.
+fn top_edge_shadow(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let faded = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 0);
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(pos2(rect.left(), rect.top()), color);
+    mesh.colored_vertex(pos2(rect.right(), rect.top()), color);
+    mesh.colored_vertex(pos2(rect.right(), rect.bottom()), faded);
+    mesh.colored_vertex(pos2(rect.left(), rect.bottom()), faded);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 #[cfg(test)]

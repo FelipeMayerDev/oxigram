@@ -14,6 +14,7 @@ use oxigram_core::chats::Folder;
 use oxigram_core::store::chats::{self, DialogRow, MessageRow};
 use oxigram_core::{
     actions, chats as online,
+    privacy,
     proxy::ProxyConfig,
     tg::{Telegram, UiState},
     updates::{EventSink, NotificationPreferences, UiEvent},
@@ -329,6 +330,114 @@ fn synthetic_blocked_users() -> Vec<online::BlockedUser> {
         title: title.to_owned(),
         username: username.map(str::to_owned),
     })
+    .collect()
+}
+
+/// Privacy rules for the synthetic Privacy & Security preview, one per
+/// edited key, with exception-list counts on two of them.
+fn synthetic_privacy_settings() -> HashMap<privacy::PrivacyKey, privacy::PrivacySetting> {
+    use privacy::{PrivacyKey as K, Visibility as V};
+    [
+        (
+            K::LastSeen,
+            privacy::PrivacySetting {
+                visibility: V::Contacts,
+                always_allow: Vec::new(),
+                never_allow: vec![810_001, 810_002],
+            },
+        ),
+        (
+            K::ProfilePhoto,
+            privacy::PrivacySetting {
+                visibility: V::Everybody,
+                always_allow: Vec::new(),
+                never_allow: Vec::new(),
+            },
+        ),
+        (
+            K::Calls,
+            privacy::PrivacySetting {
+                visibility: V::Nobody,
+                always_allow: vec![810_003],
+                never_allow: Vec::new(),
+            },
+        ),
+        (
+            K::Forwards,
+            privacy::PrivacySetting {
+                visibility: V::Everybody,
+                always_allow: Vec::new(),
+                never_allow: Vec::new(),
+            },
+        ),
+    ]
+    .into_iter()
+    .collect()
+}
+
+/// Signed-in devices for the synthetic Sessions preview.
+fn synthetic_sessions() -> Vec<privacy::SessionRow> {
+    let now = 1_800_000_000_i32;
+    [
+        (
+            "Oxigram Desktop",
+            "Linux",
+            "omarchy 7.2",
+            "Oxigram",
+            "0.3.3",
+            "192.168.7.42",
+            "Porto Alegre",
+            "BR",
+            now - 86_400 * 120,
+            now - 300,
+            true,
+        ),
+        (
+            "Telegram Desktop",
+            "Windows",
+            "11",
+            "Telegram Desktop",
+            "5.6.3",
+            "200.180.30.12",
+            "São Paulo",
+            "BR",
+            now - 86_400 * 40,
+            now - 86_400 * 2,
+            false,
+        ),
+        (
+            "Telegram Android",
+            "Android",
+            "15",
+            "Telegram",
+            "12.0.1",
+            "181.40.66.9",
+            "Rio de Janeiro",
+            "BR",
+            now - 86_400 * 9,
+            now - 86_400 * 5,
+            false,
+        ),
+    ]
+    .into_iter()
+    .map(
+        |(device, platform, system, app, version, ip, country, region, created, active, current)| {
+            privacy::SessionRow {
+                hash: 1_700_000_000_000 + created as i64,
+                device_model: device.to_owned(),
+                platform: platform.to_owned(),
+                system_version: system.to_owned(),
+                app_name: app.to_owned(),
+                app_version: version.to_owned(),
+                ip: ip.to_owned(),
+                country: country.to_owned(),
+                region: region.to_owned(),
+                date_created: created,
+                date_active: active,
+                current,
+            }
+        },
+    )
     .collect()
 }
 
@@ -1169,6 +1278,15 @@ enum Request {
     Contacts,
     BlockedUsers,
     UnblockUser(i64),
+    PrivacySetting(privacy::PrivacyKey),
+    SavePrivacy {
+        key: privacy::PrivacyKey,
+        visibility: privacy::Visibility,
+        always_allow: Vec<i64>,
+        never_allow: Vec<i64>,
+    },
+    Sessions,
+    CloudPassword,
     SaveFolder(Folder),
     Avatar {
         peer: i64,
@@ -1480,6 +1598,54 @@ struct ChatActionConfirmation {
     action: ChatListAction,
 }
 
+/// Which Privacy & Security sub-window is open, in tdesktop's row order.
+/// Data Settings has no backend yet, so it has no pane.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PrivacyPane {
+    LastSeen,
+    ProfilePhoto,
+    Calls,
+    Forwards,
+    Sessions,
+    CloudPassword,
+}
+
+impl PrivacyPane {
+    /// The privacy rule this pane edits, for the four rule panes.
+    fn key(self) -> Option<privacy::PrivacyKey> {
+        match self {
+            Self::LastSeen => Some(privacy::PrivacyKey::LastSeen),
+            Self::ProfilePhoto => Some(privacy::PrivacyKey::ProfilePhoto),
+            Self::Calls => Some(privacy::PrivacyKey::Calls),
+            Self::Forwards => Some(privacy::PrivacyKey::Forwards),
+            Self::Sessions | Self::CloudPassword => None,
+        }
+    }
+
+    fn title(self) -> &'static str {
+        match self {
+            Self::LastSeen => "Last Seen & Online",
+            Self::ProfilePhoto => "Profile Photo",
+            Self::Calls => "Calls",
+            Self::Forwards => "Forwarded Messages",
+            Self::Sessions => "Sessions",
+            Self::CloudPassword => "Cloud Password",
+        }
+    }
+
+    /// The "Who can …" question shown under the pane title.
+    fn question(self) -> &'static str {
+        match self {
+            Self::LastSeen => "Who can see my last seen and online status?",
+            Self::ProfilePhoto => "Who can see my profile photo?",
+            Self::Calls => "Who can call me?",
+            Self::Forwards => "Who can forward my messages?",
+            Self::Sessions => "Signed-in devices for this account.",
+            Self::CloudPassword => "The 2FA password for this account.",
+        }
+    }
+}
+
 enum Update {
     PasscodeAvailable(bool),
     PasscodeManaged(Result<bool, String>),
@@ -1512,6 +1678,16 @@ enum Update {
     Contacts(Result<Vec<actions::Contact>, String>),
     BlockedUsers(Result<Vec<online::BlockedUser>, String>),
     UnblockedUser(i64, Result<(), String>),
+    PrivacySetting(
+        privacy::PrivacyKey,
+        Result<privacy::PrivacySetting, String>,
+    ),
+    PrivacySaved(
+        privacy::PrivacyKey,
+        Result<privacy::PrivacySetting, String>,
+    ),
+    Sessions(Result<Vec<privacy::SessionRow>, String>),
+    CloudPassword(Result<privacy::CloudPasswordStatus, String>),
     Folders(Result<Vec<Folder>, String>),
     FolderSaved(Result<Vec<Folder>, String>),
     PeerInfo(i64, Result<online::PeerInfo, String>),
@@ -3760,6 +3936,10 @@ fn worker(
                 Request::Contacts
                 | Request::BlockedUsers
                 | Request::UnblockUser(_)
+                | Request::PrivacySetting(_)
+                | Request::SavePrivacy { .. }
+                | Request::Sessions
+                | Request::CloudPassword
                 | Request::SaveFolder(_)
                 | Request::NotificationPreferences(_)
                 | Request::ActiveChat(_)
@@ -4278,6 +4458,41 @@ fn online_worker(
                     .block_on(online::unblock_user(&telegram, peer))
                     .map_err(live_error);
                 sink.publish(Update::UnblockedUser(peer, result));
+            }
+            Request::PrivacySetting(key) => {
+                let result = runtime
+                    .block_on(privacy::privacy_setting(&telegram, key))
+                    .map_err(live_error);
+                sink.publish(Update::PrivacySetting(key, result));
+            }
+            Request::SavePrivacy {
+                key,
+                visibility,
+                always_allow,
+                never_allow,
+            } => {
+                let result = runtime
+                    .block_on(privacy::set_privacy_setting(
+                        &telegram,
+                        key,
+                        visibility,
+                        &always_allow,
+                        &never_allow,
+                    ))
+                    .map_err(live_error);
+                sink.publish(Update::PrivacySaved(key, result));
+            }
+            Request::Sessions => {
+                let result = runtime
+                    .block_on(privacy::sessions(&telegram))
+                    .map_err(live_error);
+                sink.publish(Update::Sessions(result));
+            }
+            Request::CloudPassword => {
+                let result = runtime
+                    .block_on(privacy::cloud_password_status(&telegram))
+                    .map_err(live_error);
+                sink.publish(Update::CloudPassword(result));
             }
             Request::SaveFolder(folder) => {
                 let result = runtime
@@ -5990,6 +6205,14 @@ fn local_time(unix: i64) -> String {
     crate::rich_text::format_time(unix)
 }
 
+/// A local calendar date for the Sessions list, like tdesktop's
+/// created/last-active captions.
+fn session_date(unix: i64) -> String {
+    chrono::DateTime::from_timestamp(unix, 0)
+        .map(|date| date.with_timezone(&Local).format("%Y-%m-%d").to_string())
+        .unwrap_or_default()
+}
+
 /// The activity phrase behind a typing event, without the trailing ellipsis.
 fn typing_phrase(action: &str) -> &'static str {
     match action {
@@ -7020,6 +7243,24 @@ pub struct CacheChat {
     blocked_users_fixture: bool,
     confirm_unblock_user: Option<online::BlockedUser>,
     unblock_user_pending: Option<i64>,
+    /// The open Privacy & Security sub-window, if any.
+    privacy_pane: Option<PrivacyPane>,
+    /// The four editable privacy rules, keyed like `PrivacyPane::key`.
+    privacy_rules: HashMap<privacy::PrivacyKey, privacy::PrivacySetting>,
+    /// Rule keys whose getPrivacy is still in flight.
+    privacy_rules_pending: Vec<privacy::PrivacyKey>,
+    privacy_rules_error: Option<String>,
+    privacy_saving: bool,
+    privacy_sessions: Vec<privacy::SessionRow>,
+    privacy_sessions_loading: bool,
+    privacy_sessions_requested: bool,
+    privacy_sessions_error: Option<String>,
+    privacy_cloud_password: Option<privacy::CloudPasswordStatus>,
+    privacy_cloud_password_loading: bool,
+    privacy_cloud_password_requested: bool,
+    privacy_cloud_password_error: Option<String>,
+    privacy_fixture: bool,
+    privacy_editor_fixture: bool,
     settings_proxy: bool,
     settings_notifications: bool,
     my_account_fixture: bool,
@@ -7358,6 +7599,8 @@ impl CacheChat {
         poll_composer_fixture: bool,
         settings_fixture: bool,
         blocked_users_fixture: bool,
+        privacy_settings_fixture: bool,
+        privacy_editor_fixture: bool,
         autostart_settings_fixture: bool,
         new_messages_fixture: bool,
         history_date_pill_fixture: bool,
@@ -7467,6 +7710,8 @@ impl CacheChat {
             || poll_composer_fixture
             || settings_fixture
             || blocked_users_fixture
+            || privacy_settings_fixture
+            || privacy_editor_fixture
             || autostart_settings_fixture
             || new_messages_fixture
             || history_date_pill_fixture
@@ -7561,6 +7806,8 @@ impl CacheChat {
             || discussion_header_fixture
             || history_scrollbar_fixture
             || autostart_settings_fixture
+            || privacy_settings_fixture
+            || privacy_editor_fixture
             || tray_menu_fixture
             || responsive_columns_fixture
             || send_as_fixture
@@ -7763,6 +8010,8 @@ impl CacheChat {
             about_fixture,
             settings_open: settings_fixture
                 || blocked_users_fixture
+                || privacy_settings_fixture
+                || privacy_editor_fixture
                 || autostart_settings_fixture
                 || proxy_settings_fixture
                 || notifications_fixture
@@ -7777,7 +8026,11 @@ impl CacheChat {
             settings_account: my_account_fixture,
             settings_general: autostart_settings_fixture,
             settings_data_storage: settings_fixture && !notifications_fixture,
-            settings_security: passcode_autolock_fixture || passcode_settings_fixture || blocked_users_fixture,
+            settings_security: passcode_autolock_fixture
+                || passcode_settings_fixture
+                || blocked_users_fixture
+                || privacy_settings_fixture
+                || privacy_editor_fixture,
             blocked_users: if blocked_users_fixture {
                 synthetic_blocked_users()
             } else {
@@ -7790,6 +8043,38 @@ impl CacheChat {
             blocked_users_fixture,
             confirm_unblock_user: None,
             unblock_user_pending: None,
+            privacy_pane: privacy_editor_fixture.then_some(PrivacyPane::LastSeen),
+            privacy_rules: if privacy_settings_fixture || privacy_editor_fixture {
+                synthetic_privacy_settings()
+            } else {
+                HashMap::new()
+            },
+            privacy_rules_pending: Vec::new(),
+            privacy_rules_error: None,
+            privacy_saving: false,
+            privacy_sessions: if privacy_settings_fixture || privacy_editor_fixture {
+                synthetic_sessions()
+            } else {
+                Vec::new()
+            },
+            privacy_sessions_loading: false,
+            privacy_sessions_requested: privacy_settings_fixture || privacy_editor_fixture,
+            privacy_sessions_error: None,
+            privacy_cloud_password: if privacy_settings_fixture || privacy_editor_fixture {
+                Some(privacy::CloudPasswordStatus {
+                    set: true,
+                    hint: Some("the usual".into()),
+                    has_recovery: true,
+                    pending_reset_date: None,
+                })
+            } else {
+                None
+            },
+            privacy_cloud_password_loading: false,
+            privacy_cloud_password_requested: privacy_settings_fixture || privacy_editor_fixture,
+            privacy_cloud_password_error: None,
+            privacy_fixture: privacy_settings_fixture || privacy_editor_fixture,
+            privacy_editor_fixture,
             settings_proxy: proxy_settings_fixture && !notifications_fixture,
             settings_notifications: notifications_fixture,
             my_account_fixture,
@@ -9719,6 +10004,47 @@ impl CacheChat {
         self.settings_search.clear();
         if !self.cache_only {
             self.request_blocked_users();
+            self.request_privacy_data();
+        }
+    }
+
+    /// Loads everything the Privacy & Security summaries and sub-windows
+    /// show: the four privacy rules, the sessions, and the 2FA status.
+    fn request_privacy_data(&mut self) {
+        if self.privacy_fixture {
+            return;
+        }
+        if !self.live || !self.connected {
+            return;
+        }
+        if !self.privacy_rules_pending.is_empty() {
+            // A batch is already in flight; the section re-reads on reopen.
+            return;
+        }
+        for key in [
+            privacy::PrivacyKey::LastSeen,
+            privacy::PrivacyKey::ProfilePhoto,
+            privacy::PrivacyKey::Calls,
+            privacy::PrivacyKey::Forwards,
+        ] {
+            if self.request.send(Request::PrivacySetting(key)).is_ok() {
+                self.privacy_rules_pending.push(key);
+            } else {
+                self.privacy_rules_error =
+                    Some("Could not load privacy rules.".into());
+            }
+        }
+        if !self.privacy_sessions_requested
+            && self.request.send(Request::Sessions).is_ok()
+        {
+            self.privacy_sessions_requested = true;
+            self.privacy_sessions_loading = true;
+        }
+        if !self.privacy_cloud_password_requested
+            && self.request.send(Request::CloudPassword).is_ok()
+        {
+            self.privacy_cloud_password_requested = true;
+            self.privacy_cloud_password_loading = true;
         }
     }
 
@@ -9832,6 +10158,474 @@ impl CacheChat {
                     ui.weak("Nobody is blocked.");
                 }
             });
+    }
+
+    /// The Privacy & Security rows card, in tdesktop's order: the four
+    /// privacy rules, Sessions and Cloud Password, each opening its
+    /// sub-window. Data Settings has no Oxigram backend yet, so its row is
+    /// skipped.
+    fn privacy_rows_card(&mut self, ui: &mut Ui, theme: &crate::theme::Theme) {
+        egui::Frame::new()
+            .fill(theme.colors.filter_input_inactive_bg)
+            .stroke(egui::Stroke::new(1.0, theme.colors.border))
+            .corner_radius(10)
+            .inner_margin(egui::Margin::same(10))
+            .show(ui, |ui| {
+                let rows = [
+                    (PrivacyPane::LastSeen, "privacy-last-seen", Icon::Read, "Last Seen & Online"),
+                    (PrivacyPane::ProfilePhoto, "privacy-photo", Icon::Photo, "Profile Photo"),
+                    (PrivacyPane::Calls, "privacy-calls", Icon::Voice, "Calls"),
+                    (PrivacyPane::Forwards, "privacy-forwards", Icon::Forward, "Forwarded Messages"),
+                    (PrivacyPane::Sessions, "privacy-sessions", Icon::InfoSidebar, "Sessions"),
+                    (PrivacyPane::CloudPassword, "privacy-password", Icon::Lock, "Cloud Password"),
+                ];
+                let mut picked = None;
+                for (pane, id, icon, label) in rows {
+                    if drawer_row(
+                        ui,
+                        id,
+                        icon,
+                        label,
+                        true,
+                        self.privacy_summary(pane).as_deref(),
+                        false,
+                        1.0,
+                        None,
+                    )
+                    .clicked()
+                    {
+                        picked = Some(pane);
+                    }
+                }
+                if let Some(pane) = picked {
+                    self.privacy_pane = Some(pane);
+                }
+                if let Some(error) = &self.privacy_rules_error.clone() {
+                    ui.add_space(8.0);
+                    ui.colored_label(theme.colors.attention_button_fg, error);
+                }
+            });
+    }
+
+    /// The trailing summary of a Privacy & Security row, like tdesktop's
+    /// current-value captions; `None` leaves the row without a caption.
+    fn privacy_summary(&self, pane: PrivacyPane) -> Option<String> {
+        match pane {
+            PrivacyPane::LastSeen
+            | PrivacyPane::ProfilePhoto
+            | PrivacyPane::Calls
+            | PrivacyPane::Forwards => {
+                let key = pane.key()?;
+                if self.privacy_rules_pending.contains(&key) {
+                    return Some("…".into());
+                }
+                self.privacy_rules.get(&key).map(|setting| {
+                    let exceptions = setting.always_allow.len() + setting.never_allow.len();
+                    if exceptions == 0 {
+                        setting.visibility.label().to_owned()
+                    } else {
+                        format!(
+                            "{} · {} exception{}",
+                            setting.visibility.label(),
+                            exceptions,
+                            if exceptions == 1 { "" } else { "s" }
+                        )
+                    }
+                })
+            }
+            PrivacyPane::Sessions => {
+                if !self.privacy_sessions_requested && self.privacy_sessions_loading {
+                    return Some("…".into());
+                }
+                if !self.privacy_sessions_requested {
+                    return None;
+                }
+                let count = self.privacy_sessions.len();
+                Some(match count {
+                    0 => "No sessions".into(),
+                    1 => "1 session".into(),
+                    _ => format!("{count} sessions"),
+                })
+            }
+            PrivacyPane::CloudPassword => match &self.privacy_cloud_password {
+                Some(status) => Some(if status.set { "Set" } else { "Not set" }.into()),
+                None if self.privacy_cloud_password_loading => Some("…".into()),
+                None => None,
+            },
+        }
+    }
+
+    /// The Privacy & Security sub-window, one modal in the settings visual
+    /// family per `PrivacyPane`.
+    fn privacy_window(&mut self, ctx: &egui::Context) {
+        let Some(pane) = self.privacy_pane else {
+            return;
+        };
+        let theme = crate::theme::current(ctx);
+        let frame = egui::Frame::popup(&ctx.global_style())
+            .fill(theme.colors.window_bg)
+            .inner_margin(egui::Margin::same(20))
+            .corner_radius(10)
+            .stroke(egui::Stroke::new(1.0, theme.colors.border));
+        let mut close = false;
+        let mut save = None;
+        let modal = egui::Modal::new(egui::Id::unique("privacy_pane_window"))
+            .frame(frame)
+            .backdrop_color(Color32::from_black_alpha(170))
+            .show(ctx, |ui| {
+                ui.set_width(640.0);
+                ui.heading(pane.title());
+                ui.add_space(6.0);
+                ui.label(
+                    egui::RichText::new(pane.question()).color(theme.colors.dialogs_text_fg),
+                );
+                ui.add_space(16.0);
+                match pane {
+                    PrivacyPane::LastSeen
+                    | PrivacyPane::ProfilePhoto
+                    | PrivacyPane::Calls
+                    | PrivacyPane::Forwards => {
+                        self.privacy_rule_editor(ui, &theme, pane, &mut close, &mut save);
+                    }
+                    PrivacyPane::Sessions => self.privacy_sessions_body(ui, &theme),
+                    PrivacyPane::CloudPassword => self.privacy_cloud_password_body(ui, &theme),
+                }
+            });
+        if modal.should_close() {
+            close = true;
+        }
+        if let Some(visibility) = save {
+            self.save_privacy_visibility(pane, visibility);
+        }
+        if close {
+            self.privacy_pane = None;
+        }
+    }
+
+    /// The everyone/contacts/nobody rule editor for one privacy key. The
+    /// exception lists ride along as counts; editing their members needs a
+    /// user picker that is not part of the first pass.
+    fn privacy_rule_editor(
+        &mut self,
+        ui: &mut Ui,
+        theme: &crate::theme::Theme,
+        pane: PrivacyPane,
+        close: &mut bool,
+        save: &mut Option<privacy::Visibility>,
+    ) {
+        let key = pane.key().expect("rule pane has a key");
+        let Some(setting) = self.privacy_rules.get(&key).cloned() else {
+            if self.privacy_rules_pending.contains(&key) {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.weak("Loading…");
+                });
+            } else {
+                ui.weak("Could not load this rule.");
+                if ui.add(egui::Button::new("Retry")).clicked() {
+                    self.request_privacy_rule(key);
+                }
+            }
+            return;
+        };
+        let can_save = !self.privacy_fixture
+            && !self.privacy_saving
+            && self.live
+            && self.connected;
+        let mut selected = setting.visibility;
+        for visibility in [
+            privacy::Visibility::Everybody,
+            privacy::Visibility::Contacts,
+            privacy::Visibility::Nobody,
+        ] {
+            ui.radio_value(&mut selected, visibility, visibility.label());
+            ui.add_space(2.0);
+        }
+        ui.add_space(10.0);
+        ui.separator();
+        ui.add_space(8.0);
+        if !setting.never_allow.is_empty() {
+            let count = setting.never_allow.len();
+            ui.horizontal(|ui| {
+                ui.label("Never allow");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.weak(format!(
+                        "{count} user{}",
+                        if count == 1 { "" } else { "s" }
+                    ));
+                });
+            });
+        }
+        if !setting.always_allow.is_empty() {
+            let count = setting.always_allow.len();
+            ui.horizontal(|ui| {
+                ui.label("Always allow");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.weak(format!(
+                        "{count} user{}",
+                        if count == 1 { "" } else { "s" }
+                    ));
+                });
+            });
+        }
+        if setting.always_allow.is_empty() && setting.never_allow.is_empty() {
+            ui.weak("No exceptions.");
+        }
+        ui.add_space(4.0);
+        ui.label(
+            egui::RichText::new("Exception lists show as counts; editing them is not available yet.")
+                .small()
+                .color(theme.colors.dialogs_text_fg),
+        );
+        ui.add_space(14.0);
+        ui.horizontal(|ui| {
+            if ui.button("Cancel").clicked() {
+                *close = true;
+            }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let label = if self.privacy_saving { "Saving…" } else { "Save" };
+                if ui.add_enabled(can_save, egui::Button::new(label)).clicked() {
+                    *save = Some(selected);
+                }
+            });
+        });
+        if self.privacy_fixture {
+            ui.add_space(8.0);
+            let note = if self.privacy_editor_fixture {
+                "Synthetic rule-editor preview. Saving is disabled."
+            } else {
+                "Synthetic preview only. Saving is disabled."
+            };
+            ui.weak(note);
+        } else if !self.live || !self.connected {
+            ui.add_space(8.0);
+            ui.weak("Connect to Telegram to change this rule.");
+        }
+        if self.privacy_saving {
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.weak("Saving…");
+            });
+        } else if let Some(error) = &self.privacy_rules_error {
+            ui.add_space(8.0);
+            ui.colored_label(theme.colors.attention_button_fg, error);
+        }
+    }
+
+    /// Sends one privacy rule's new audience, keeping the exception lists.
+    fn save_privacy_visibility(&mut self, pane: PrivacyPane, visibility: privacy::Visibility) {
+        let key = pane.key().expect("rule pane has a key");
+        let Some(setting) = self.privacy_rules.get(&key) else {
+            return;
+        };
+        let request = Request::SavePrivacy {
+            key,
+            visibility,
+            always_allow: setting.always_allow.clone(),
+            never_allow: setting.never_allow.clone(),
+        };
+        if self.request.send(request).is_ok() {
+            self.privacy_saving = true;
+            self.privacy_rules_error = None;
+        } else {
+            self.privacy_rules_error = Some("Could not start saving.".into());
+        }
+    }
+
+    /// Reads one privacy rule again, after a failed load or a retry click.
+    fn request_privacy_rule(&mut self, key: privacy::PrivacyKey) {
+        if self.privacy_fixture || !self.live || !self.connected {
+            return;
+        }
+        if self.privacy_rules_pending.contains(&key) {
+            return;
+        }
+        self.privacy_rules_error = None;
+        if self.request.send(Request::PrivacySetting(key)).is_ok() {
+            self.privacy_rules_pending.push(key);
+        } else {
+            self.privacy_rules_error = Some("Could not load privacy rules.".into());
+        }
+    }
+
+    /// The read-only Sessions list: device, location and dates per
+    /// authorization. Terminating sessions is not part of the first pass.
+    fn privacy_sessions_body(&mut self, ui: &mut Ui, theme: &crate::theme::Theme) {
+        if self.privacy_sessions_loading {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.weak("Loading sessions…");
+            });
+        } else if let Some(error) = self.privacy_sessions_error.clone() {
+            ui.colored_label(theme.colors.attention_button_fg, error);
+            if ui.add(egui::Button::new("Retry")).clicked() {
+                self.retry_privacy_sessions();
+            }
+        } else if self.privacy_sessions.is_empty() {
+            ui.weak("No active sessions found.");
+        }
+        let sessions = self.privacy_sessions.clone();
+        for (index, session) in sessions.iter().enumerate() {
+            if index > 0 {
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(8.0);
+            }
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(&session.device_model).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if session.current {
+                        ui.colored_label(theme.colors.window_active_text_fg, "Current session");
+                    }
+                });
+            });
+            let app = if session.app_name.is_empty() {
+                String::new()
+            } else if session.app_version.is_empty() {
+                session.app_name.clone()
+            } else {
+                format!("{} {}", session.app_name, session.app_version)
+            };
+            let mut detail = match (
+                session.platform.is_empty(),
+                session.system_version.is_empty(),
+            ) {
+                (false, false) => format!("{} · {}", session.platform, session.system_version),
+                (false, true) => session.platform.clone(),
+                (true, false) => session.system_version.clone(),
+                (true, true) => String::new(),
+            };
+            if !app.is_empty() {
+                if detail.is_empty() {
+                    detail = app;
+                } else {
+                    detail = format!("{detail} · {app}");
+                }
+            }
+            if !detail.is_empty() {
+                ui.label(
+                    egui::RichText::new(&detail).color(theme.colors.dialogs_text_fg),
+                );
+            }
+            let mut location = String::new();
+            if !session.region.is_empty() {
+                location = session.region.clone();
+            }
+            if !session.country.is_empty() {
+                location = if location.is_empty() {
+                    session.country.clone()
+                } else {
+                    format!("{location}, {}", session.country)
+                };
+            }
+            if !session.ip.is_empty() {
+                location = if location.is_empty() {
+                    session.ip.clone()
+                } else {
+                    format!("{} · {}", session.ip, location)
+                };
+            }
+            if !location.is_empty() {
+                ui.label(
+                    egui::RichText::new(&location).small().color(theme.colors.dialogs_text_fg),
+                );
+            }
+            let created = session_date(i64::from(session.date_created));
+            let active = session_date(i64::from(session.date_active));
+            ui.label(
+                egui::RichText::new(format!("Created {created} · Last active {active}"))
+                    .small()
+                    .color(theme.colors.dialogs_text_fg),
+            );
+        }
+        ui.add_space(12.0);
+        ui.separator();
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new("Signing out of other devices is not available yet.")
+                .small()
+                .color(theme.colors.dialogs_text_fg),
+        );
+    }
+
+    fn retry_privacy_sessions(&mut self) {
+        self.privacy_sessions_error = None;
+        if self.privacy_fixture || !self.live || !self.connected {
+            return;
+        }
+        if self.request.send(Request::Sessions).is_ok() {
+            self.privacy_sessions_loading = true;
+        } else {
+            self.privacy_sessions_error = Some("Could not load sessions.".into());
+        }
+    }
+
+    /// The cloud-password status card (read-only; the SRP change flow is
+    /// out of scope for the first pass).
+    fn privacy_cloud_password_body(&mut self, ui: &mut Ui, theme: &crate::theme::Theme) {
+        if self.privacy_cloud_password_loading {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.weak("Loading password status…");
+            });
+        } else if let Some(error) = self.privacy_cloud_password_error.clone() {
+            ui.colored_label(theme.colors.attention_button_fg, error);
+            if ui.add(egui::Button::new("Retry")).clicked() {
+                self.retry_privacy_cloud_password();
+            }
+        } else if let Some(status) = &self.privacy_cloud_password {
+            ui.label(
+                egui::RichText::new(if status.set {
+                    "A cloud password is set."
+                } else {
+                    "No cloud password is set."
+                })
+                .strong(),
+            );
+            if let Some(hint) = &status.hint {
+                ui.label(
+                    egui::RichText::new(format!("Hint: {hint}"))
+                        .color(theme.colors.dialogs_text_fg),
+                );
+            }
+            if status.has_recovery {
+                ui.label(
+                    egui::RichText::new("A recovery email is configured.")
+                        .color(theme.colors.dialogs_text_fg),
+                );
+            }
+            if let Some(reset_date) = status.pending_reset_date {
+                let date = session_date(i64::from(reset_date));
+                ui.colored_label(
+                    theme.colors.attention_button_fg,
+                    format!("A password reset requested from another device takes effect on {date}."),
+                );
+            }
+        } else {
+            ui.weak("Could not load the cloud password status.");
+        }
+        ui.add_space(14.0);
+        ui.separator();
+        ui.add_space(8.0);
+        ui.label(
+            egui::RichText::new("Changing the cloud password is not available yet.")
+                .small()
+                .color(theme.colors.dialogs_text_fg),
+        );
+    }
+
+    fn retry_privacy_cloud_password(&mut self) {
+        self.privacy_cloud_password_error = None;
+        if self.privacy_fixture || !self.live || !self.connected {
+            return;
+        }
+        if self.request.send(Request::CloudPassword).is_ok() {
+            self.privacy_cloud_password_loading = true;
+        } else {
+            self.privacy_cloud_password_error =
+                Some("Could not load the password status.".into());
+        }
     }
 
     fn unblock_confirmation_window(&mut self, ctx: &egui::Context) {
@@ -10513,6 +11307,50 @@ impl CacheChat {
                             }
                         }
                         Err(error) => self.blocked_users_error = Some(error),
+                    }
+                }
+                Update::PrivacySetting(key, result) => {
+                    self.privacy_rules_pending
+                        .retain(|pending| *pending != key);
+                    match result {
+                        Ok(setting) => {
+                            self.privacy_rules.insert(key, setting);
+                            self.privacy_rules_error = None;
+                        }
+                        Err(error) => self.privacy_rules_error = Some(error),
+                    }
+                }
+                Update::PrivacySaved(key, result) => {
+                    self.privacy_saving = false;
+                    match result {
+                        Ok(setting) => {
+                            self.privacy_rules.insert(key, setting);
+                            self.privacy_pane = None;
+                            self.notify("Privacy rule updated");
+                        }
+                        Err(error) => self.privacy_rules_error = Some(error),
+                    }
+                }
+                Update::Sessions(result) => {
+                    self.privacy_sessions_loading = false;
+                    self.privacy_sessions_requested = true;
+                    match result {
+                        Ok(rows) => {
+                            self.privacy_sessions = rows;
+                            self.privacy_sessions_error = None;
+                        }
+                        Err(error) => self.privacy_sessions_error = Some(error),
+                    }
+                }
+                Update::CloudPassword(result) => {
+                    self.privacy_cloud_password_loading = false;
+                    self.privacy_cloud_password_requested = true;
+                    match result {
+                        Ok(status) => {
+                            self.privacy_cloud_password = Some(status);
+                            self.privacy_cloud_password_error = None;
+                        }
+                        Err(error) => self.privacy_cloud_password_error = Some(error),
                     }
                 }
                 Update::Folders(Ok(folders)) => {
@@ -15121,7 +15959,7 @@ impl CacheChat {
         } else if self.settings_general {
             "Choose how Oxigram starts on this device."
         } else if self.settings_security {
-            "Manage blocked users and when this profile locks after inactivity."
+            "Manage privacy rules, sessions, and when this profile locks after inactivity."
         } else if self.settings_notifications {
             "Choose what appears in desktop message alerts."
         } else if self.settings_data_storage {
@@ -15419,6 +16257,8 @@ impl CacheChat {
                         } else if self.settings_general {
                             self.autostart_card(ui, &theme);
                         } else if self.settings_security {
+                            self.privacy_rows_card(ui, &theme);
+                            ui.add_space(14.0);
                             egui::Frame::new()
                                 .fill(theme.colors.filter_input_inactive_bg)
                                 .stroke(egui::Stroke::new(1.0, theme.colors.border))
@@ -15836,6 +16676,7 @@ impl CacheChat {
     /// when the section closes, whether via ×, back, or a modal hand-off.
     fn reset_settings_transients(&mut self, ctx: &egui::Context) {
         self.settings_shortcuts = false;
+        self.privacy_pane = None;
         self.shortcut_capture = None;
         if self.passcode_form.is_some() {
             self.clear_passcode_management_inputs(ctx);
@@ -22300,6 +23141,7 @@ impl eframe::App for CacheChat {
         self.unblock_confirmation_window(ui.ctx());
         self.chat_context_confirmation_window(ui.ctx());
         self.folder_editor_window(ui.ctx());
+        self.privacy_window(ui.ctx());
         self.about_dialog(ui.ctx());
         if let Some((message, expires)) = self.notice.as_ref() {
             if let Some(remaining) = expires.checked_duration_since(Instant::now()) {

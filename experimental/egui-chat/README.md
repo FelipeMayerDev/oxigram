@@ -218,6 +218,17 @@ OXIGRAM_HOME="$poll_composer_root/home" XDG_DATA_HOME="$poll_composer_root/data"
 
 ![Formulário sintético de criação de enquete no composer](screenshots/poll-composer.png)
 
+Para pré-visualizar o fluxo **Novo grupo** e **Novo canal** do menu principal (gaveta de navegação), use as fixtures sintéticas. Elas abrem os formulários com valores de exemplo; a criação permanece desativada e as fixtures não se conectam à rede:
+
+```sh
+cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-new-group
+cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-new-channel
+```
+
+![Formulário sintético de novo grupo com seleção de contatos](screenshots/new-group.png)
+
+![Formulário sintético de novo canal com link público](screenshots/new-channel.png)
+
 Para abrir as configurações com esta conversa sintética, sem ler um perfil local ou usar dados do Telegram:
 
 ```sh

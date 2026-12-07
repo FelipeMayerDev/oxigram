@@ -18459,12 +18459,10 @@ impl CacheChat {
             .show(ctx, |ui| {
                 let (rect, response) =
                     ui.allocate_exact_size(viewport.size(), egui::Sense::click());
-                let alpha = (progress * 164.0).round() as u8;
-                ui.painter().rect_filled(
-                    rect,
-                    0,
-                    colors.window_shadow_fg.gamma_multiply(alpha as f32 / 255.0),
-                );
+                // Black scrim whose alpha follows the slide; the per-theme
+                // alpha lives in the `drawer_scrim_fg` token.
+                ui.painter()
+                    .rect_filled(rect, 0, colors.drawer_scrim_fg.gamma_multiply(progress));
                 if self.drawer_open && response.clicked() {
                     self.drawer_open = false;
                 }
@@ -21281,7 +21279,8 @@ impl CacheChat {
                             );
                         }
                     } else {
-                        ui.painter().rect_filled(rect, 2, colors.dialogs_bg_active);
+                        ui.painter()
+                            .rect_filled(rect, 2, colors.shared_media_placeholder_bg);
                         crate::icons::draw(
                             ui.painter(),
                             rect.center(),

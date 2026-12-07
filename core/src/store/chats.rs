@@ -246,7 +246,7 @@ pub struct InlineButton {
 pub struct Entity {
     /// "bold", "italic", "underline", "strike", "code", "pre", "spoiler",
     /// "quote", "url", "textUrl", "mention", "mentionName", "hashtag",
-    /// "email", "phone", "command".
+    /// "email", "phone", "command", "customEmoji".
     pub kind: String,
     pub offset: i32,
     pub length: i32,

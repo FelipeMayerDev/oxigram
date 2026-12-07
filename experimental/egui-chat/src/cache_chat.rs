@@ -3931,6 +3931,31 @@ fn sticker_history_fixture_data() -> (DialogRow, Vec<MessageRow>) {
     (dialog, vec![sticker])
 }
 
+/// One message carrying five distinct custom-emoji entities. With
+/// `OXIGRAM_STICKER_FIXTURE_TGS` set, each animates offline through the
+/// sticker player's fixture path; without it, the entities show their alt
+/// glyphs (the fallback this feature guarantees).
+fn custom_emoji_fixture_data() -> (DialogRow, Vec<MessageRow>) {
+    const PEER: i64 = -83;
+    const FIXTURE_NOW: i64 = 1_796_400_000;
+    let (mut dialog, _) = sticker_history_fixture_data();
+    let text = "Enviando 🚀 🔥 🎉 😎 👻 para você";
+    let mut message = fixture_message(PEER, 1, text, FIXTURE_NOW + 60);
+    message.sender_name = "Marina".into();
+    message.sender_id = Some(-84);
+    for (glyph, document) in ["🚀", "🔥", "🎉", "😎", "👻"].iter().zip(1001..=1005) {
+        let at = text.find(glyph).expect("fixture emoji glyph");
+        let mut entity = fixture_entity(text, "customEmoji", at, at + glyph.len());
+        entity.target = Some(document.to_string());
+        message.entities.push(entity);
+    }
+    dialog.title = "Referências · emoji customizados".into();
+    dialog.last_text = message.text.clone();
+    dialog.last_date = message.date;
+    dialog.last_id = message.id;
+    (dialog, vec![message])
+}
+
 fn shared_media_fixture_data() -> (DialogRow, Vec<MessageRow>) {
     let peer = -81;
     let now = std::time::SystemTime::now()
@@ -8087,6 +8112,7 @@ impl CacheChat {
         mute_durations_fixture: bool,
         audio_fixture: bool,
         sticker_history_fixture: bool,
+        custom_emoji_fixture: bool,
         folder_unread_fixture: bool,
         folder_editor_fixture: bool,
         read_state_menu_fixture: bool,
@@ -8203,6 +8229,7 @@ impl CacheChat {
             || mute_durations_fixture
             || audio_fixture
             || sticker_history_fixture
+            || custom_emoji_fixture
             || folder_unread_fixture
             || folder_editor_fixture
             || read_state_menu_fixture
@@ -8266,6 +8293,7 @@ impl CacheChat {
             || download_progress_fixture
             || voice_recording_fixture
             || sticker_fixture_without_isolated_home
+            || custom_emoji_fixture
             || proxy_settings_fixture
             || notifications_fixture
             || info_notifications_fixture
@@ -9159,6 +9187,15 @@ impl CacheChat {
                 .as_deref()
                 .and_then(|root| thumbnail(root, (peer, 1), true));
             app.pictures.finish(ctx, (peer, 1), preview);
+        } else if custom_emoji_fixture {
+            let (dialog, history) = custom_emoji_fixture_data();
+            app.peer = Some(dialog.id);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            app.filter();
+            app.more = false;
         } else if read_state_menu_fixture {
             let mut unread = pinned_fixture_data().0;
             unread.id = -81;
@@ -14225,7 +14262,7 @@ impl CacheChat {
                 refocus_editor = true;
             }
             let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
-                let (job, _, _) = crate::rich_text::build_message_job_with_theme(
+                let (job, _, _, _) = crate::rich_text::build_message_job_with_theme(
                     ui.ctx(),
                     buffer.as_str(),
                     &entities,
@@ -16304,7 +16341,7 @@ impl CacheChat {
                 // spans included; spoilers render revealed.
                 let caption_width = (screen.width() - 88.0).clamp(220.0, 640.0);
                 let (caption, caption_links) = if !row.text.trim().is_empty() {
-                    let (job, links, _) = crate::rich_text::build_message_job_with_theme(
+                    let (job, links, _, _) = crate::rich_text::build_message_job_with_theme(
                         ctx,
                         &row.text,
                         &row.entities,

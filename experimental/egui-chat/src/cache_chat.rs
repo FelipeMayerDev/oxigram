@@ -2665,6 +2665,89 @@ fn reply_preview_fixture_data() -> (DialogRow, Vec<MessageRow>) {
     (dialog, vec![reply_target, edit_target, last])
 }
 
+/// Link previews in both layouts: two large-media ones (incoming and
+/// outgoing, message text floating over the photo top) and a compact one
+/// without media, inside a small grouped conversation.
+fn link_preview_fixture_data() -> (DialogRow, Vec<MessageRow>) {
+    const PEER: i64 = -1_000_000_000_005;
+    const FIXTURE_NOW: i64 = 1_796_400_000;
+
+    let mut intro = fixture_message(PEER, 1, "Pessoal, o guia novo saiu hoje 📣", FIXTURE_NOW - 240);
+    intro.sender_id = Some(-8_801);
+    intro.sender_name = "Marina".into();
+
+    let mut large_out = fixture_message(
+        PEER,
+        2,
+        "Guardei a referência que usamos na reunião de hoje.",
+        FIXTURE_NOW - 180,
+    );
+    large_out.sender_id = Some(8_801);
+    large_out.sender_name = "Você".into();
+    large_out.outgoing = true;
+    large_out.web = Some(chats::WebPreview {
+        url: "https://docs.exemplo.dev/guia".into(),
+        site: "Documentação".into(),
+        title: "Guia de estilo da interface".into(),
+        description: "Padrões de cor, espaçamento e tipografia medidos no Telegram Desktop 7.3.2.".into(),
+        video: false,
+    });
+    large_out.image_w = 1280;
+    large_out.image_h = 720;
+
+    let mut compact = fixture_message(PEER, 3, "O resumo completo está aqui:", FIXTURE_NOW - 120);
+    compact.sender_id = Some(-8_801);
+    compact.sender_name = "Marina".into();
+    compact.web = Some(chats::WebPreview {
+        url: "https://exemplo.dev/materia".into(),
+        site: "exemplo.dev".into(),
+        title: "Rust na área de trabalho: por que o egui rende tanto".into(),
+        description: "Uma análise dos ganhos de retenção imediata na interface, da pintura direta das galeras ao custo de memória por quadro. O texto segue comparando abordagens declarativas e imediatas, com números de latência de entrada coletados em três máquinas de teste diferentes e um fecho sobre portabilidade entre Wayland e X11.".into(),
+        video: false,
+    });
+
+    let mut large_in = fixture_message(PEER, 4, "O trailer também já está no ar, corre lá!", FIXTURE_NOW - 60);
+    large_in.sender_id = Some(-8_801);
+    large_in.sender_name = "Marina".into();
+    large_in.web = Some(chats::WebPreview {
+        url: "https://youtu.be/exemplo".into(),
+        site: "YouTube".into(),
+        title: "Oxigram: demonstração do aplicativo nativo".into(),
+        description: "Conheça a versão desktop construída em Rust com egui — leve, rápida e fiel ao visual do Telegram Desktop.".into(),
+        video: true,
+    });
+    large_in.image_w = 1280;
+    large_in.image_h = 720;
+
+    let mut last = fixture_message(PEER, 5, "Depois eu comento os detalhes.", FIXTURE_NOW);
+    last.sender_id = Some(-8_801);
+    last.sender_name = "Marina".into();
+
+    let dialog = DialogRow {
+        id: PEER,
+        kind: "group".into(),
+        title: "Equipe Oxigram · demonstração".into(),
+        last_text: last.text.clone(),
+        last_date: FIXTURE_NOW,
+        last_outgoing: false,
+        last_id: last.id,
+        unread: 0,
+        read_inbox: Some(0),
+        details: Default::default(),
+        pinned: false,
+        archived: false,
+        photo_id: None,
+        read_outbox: 5,
+        unread_reactions: 0,
+        muted: false,
+        contact: false,
+        bot: false,
+        presence: None,
+        can_post: true,
+    };
+    (dialog, vec![intro, large_out, compact, large_in, last])
+}
+
 /// One conversation showing every send state: an acknowledged but unread
 /// send (single tick), a read one (double tick), a message still waiting
 /// for the server (clock) and one the session refused (failed "!").
@@ -8100,6 +8183,7 @@ impl CacheChat {
         info_presence_last_seen_fixture: bool,
         typing_preview_fixture: bool,
         reply_preview_fixture: bool,
+        link_preview_fixture: bool,
         viewer_filmstrip_fixture: bool,
         shortcut_editor_fixture: bool,
         passcode_autolock_fixture: bool,
@@ -8222,6 +8306,7 @@ impl CacheChat {
             || info_presence_fixture
             || typing_preview_fixture
             || reply_preview_fixture
+            || link_preview_fixture
             || viewer_filmstrip_fixture
             || shortcut_editor_fixture
             || passcode_autolock_fixture
@@ -8272,6 +8357,7 @@ impl CacheChat {
             || info_presence_fixture
             || typing_preview_fixture
             || reply_preview_fixture
+            || link_preview_fixture
             || connection_status_fixture
             || locale_formatting_fixture
             || shortcut_editor_fixture
@@ -9051,6 +9137,21 @@ impl CacheChat {
                     (peer, 11),
                     Some(color_image(image.to_rgba8())),
                 );
+            }
+            app.filter();
+            app.more = false;
+        } else if link_preview_fixture {
+            let (dialog, history) = link_preview_fixture_data();
+            let peer = dialog.id;
+            app.peer = Some(peer);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            for id in [2, 4] {
+                if let Ok(image) = image::load_from_memory(include_bytes!("../fixtures/preview.jpg")) {
+                    app.pictures.finish(ctx, (peer, id), Some(color_image(image.to_rgba8())));
+                }
             }
             app.filter();
             app.more = false;

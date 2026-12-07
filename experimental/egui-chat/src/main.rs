@@ -143,6 +143,7 @@ fn main() -> eframe::Result {
     let send_states_fixture = std::env::args().any(|arg| arg == "--fixture-send-states");
     let sender_avatars_fixture = std::env::args().any(|arg| arg == "--fixture-sender-avatars");
     let message_search_fixture = std::env::args().any(|arg| arg == "--fixture-message-search");
+    let link_preview_fixture = std::env::args().any(|arg| arg == "--fixture-link-preview");
     let album_voice_fixture = std::env::args().any(|arg| arg == "--fixture-album-voice");
     let group_creator_fixture = std::env::args().any(|arg| arg == "--fixture-new-group");
     let channel_creator_fixture = std::env::args().any(|arg| arg == "--fixture-new-channel");
@@ -214,6 +215,7 @@ fn main() -> eframe::Result {
         || info_presence_fixture
         || typing_preview_fixture
         || reply_preview_fixture
+        || link_preview_fixture
         || viewer_filmstrip_fixture
         || shortcut_editor_fixture
         || unread_divider_fixture
@@ -313,6 +315,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · visualizador de mídia de demonstração"
     } else if reply_preview_fixture {
         "Oxigram · egui · resposta de demonstração"
+    } else if link_preview_fixture {
+        "Oxigram · egui · prévia de link de demonstração"
     } else if voice_recording_fixture {
         "Oxigram · egui · demonstração de gravação de voz"
     } else if read_state_menu_fixture {
@@ -591,6 +595,7 @@ fn main() -> eframe::Result {
                     info_presence_last_seen_fixture,
                     typing_preview_fixture,
                     reply_preview_fixture,
+                    link_preview_fixture,
                     viewer_filmstrip_fixture,
                     shortcut_editor_fixture,
                     passcode_autolock_fixture,

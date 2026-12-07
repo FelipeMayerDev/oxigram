@@ -168,7 +168,9 @@ pub struct MessageRow {
     pub poll: Option<PollData>,
 }
 
-/// Read-only poll content supplied by Telegram for the current history page.
+/// Poll content supplied by Telegram for the current history page. The
+/// result fields refresh whenever the message is fetched again (a vote
+/// returns the fresh tallies).
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PollData {
@@ -176,6 +178,12 @@ pub struct PollData {
     pub options: Vec<PollOption>,
     pub total_voters: Option<i32>,
     pub closed: bool,
+    /// Several answers may be picked (checkboxes in official clients).
+    pub multiple_choice: bool,
+    /// A quiz: wrong picks are marked and revoting is never offered.
+    pub quiz: bool,
+    /// Telegram refuses a second vote on this poll (`revotingDisabled`).
+    pub revoting_disabled: bool,
 }
 
 /// One answer option and any result fields Telegram supplied for it.

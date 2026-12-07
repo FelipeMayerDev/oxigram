@@ -137,6 +137,7 @@ fn main() -> eframe::Result {
         .any(|arg| arg == "--fixture-settings-language");
     let selection_mode_fixture = std::env::args().any(|arg| arg == "--fixture-selection-mode");
     let send_states_fixture = std::env::args().any(|arg| arg == "--fixture-send-states");
+    let sender_avatars_fixture = std::env::args().any(|arg| arg == "--fixture-sender-avatars");
     let blocked_users_fixture = std::env::args()
         .any(|arg| arg == "--fixture-settings-blocked-users");
     let new_messages_fixture = std::env::args().any(|arg| arg == "--fixture-new-messages");
@@ -161,6 +162,7 @@ fn main() -> eframe::Result {
         || settings_sections_fixture
         || settings_language_fixture
         || selection_mode_fixture
+        || sender_avatars_fixture
         || blocked_users_fixture
         || autostart_settings_fixture
         || my_account_fixture
@@ -244,6 +246,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · seleção de mensagens de demonstração"
     } else if send_states_fixture {
         "Oxigram · egui · estados de envio de demonstração"
+    } else if sender_avatars_fixture {
+        "Oxigram · egui · avatares de remetente (demonstração)"
     } else if my_account_fixture {
         "Oxigram · egui · My Account preview"
     } else if blocked_users_fixture {
@@ -351,6 +355,8 @@ fn main() -> eframe::Result {
         "app.oxigram.egui.settings-language-preview"
     } else if selection_mode_fixture {
         "app.oxigram.egui.selection-mode-preview"
+    } else if sender_avatars_fixture {
+        "app.oxigram.egui.sender-avatars-preview"
     } else if blocked_users_fixture {
         "app.oxigram.egui.blocked-users-preview"
     } else if responsive_columns_fixture {
@@ -438,7 +444,8 @@ fn main() -> eframe::Result {
                 .with_fullscreen(
                     message_context_menu_fixture
                         || selection_mode_fixture
-                        || discussion_header_fixture,
+                        || discussion_header_fixture
+                        || sender_avatars_fixture,
                 )
                 .with_min_inner_size(if responsive_columns_fixture {
                     [360.0, 430.0]
@@ -564,6 +571,7 @@ fn main() -> eframe::Result {
                     settings_language_fixture,
                     selection_mode_fixture,
                     send_states_fixture,
+                    sender_avatars_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

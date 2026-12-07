@@ -301,6 +301,7 @@ fn scheduled_row(raw: &tl::types::Message, peer_id: i64) -> MessageRow {
                 _ => None,
             }),
         comments: 0,
+        views: 0,
         entities: entities(raw.entities.as_deref().unwrap_or_default()),
         web: None,
         buttons: Vec::new(),
@@ -767,6 +768,7 @@ fn scheduled_message_row(
         reactions: Vec::new(),
         reply_to_id: reply_to,
         comments: 0,
+        views: 0,
         entities: Vec::new(),
         web: None,
         buttons: Vec::new(),
@@ -993,6 +995,37 @@ pub async fn messages_by_id(
         let found = handles.client.get_messages_by_id(peer, chunk).await?;
         for (id, message) in chunk.iter().zip(found) {
             out.push((*id, message.map(|m| message_row(&m, peer_id))));
+        }
+    }
+    Ok(out)
+}
+
+/// View counters of channel posts (`messages.getMessagesViews`), one entry
+/// per requested id in the same order, 0 when Telegram omits the count.
+/// `increment: true` counts this account as a viewer of the requested posts,
+/// as official clients do for the posts on screen.
+pub async fn message_views(
+    tg: &Telegram,
+    peer_id: i64,
+    ids: &[i32],
+) -> Result<Vec<(i32, i32)>, UiError> {
+    let handles = tg.handles().await?;
+    let peer = resolve_peer(&handles, peer_id).await?;
+    let mut out = Vec::with_capacity(ids.len());
+    // Telegram takes up to 100 IDs per request, like `messages_by_id`.
+    for chunk in ids.chunks(100) {
+        let views = handles
+            .client
+            .invoke(&tl::functions::messages::GetMessagesViews {
+                peer: (&peer).into(),
+                id: chunk.to_vec(),
+                increment: true,
+            })
+            .await?;
+        let tl::enums::messages::MessageViews::Views(views) = views;
+        for (id, entry) in chunk.iter().zip(views.views) {
+            let tl::enums::MessageViews::Views(entry) = entry;
+            out.push((*id, entry.views.unwrap_or(0)));
         }
     }
     Ok(out)
@@ -2290,6 +2323,12 @@ pub fn message_row(message: &Message, peer_id: i64) -> MessageRow {
                 Some(tl::enums::MessageReplies::Replies(replies)) if replies.comments || !raw.post => replies.replies,
                 _ => 0,
             },
+            _ => 0,
+        },
+        // Channel posts ride the view counter on the message itself, so a
+        // fresh history page already carries current counts.
+        views: match &message.raw {
+            tl::enums::Message::Message(raw) => raw.views.unwrap_or(0),
             _ => 0,
         },
         poll: media::poll_data(message),

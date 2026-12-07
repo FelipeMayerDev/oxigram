@@ -324,7 +324,8 @@ pub fn wallpaper_texture(ctx: &Context, index: u8) -> TextureHandle {
 }
 
 /// Draws the history background: solid tones always, patterns only while the
-/// wallpaper toggle is on, dimmed toward `history_bg` so bubbles stay readable.
+/// wallpaper toggle is on, dimmed by the theme's translucent scrim so bubbles
+/// stay readable over the tiled shapes.
 pub fn wallpaper(ui: &Ui, texture: Option<&TextureHandle>, pattern: bool) {
     let theme = theme::current(ui.ctx());
     let area = ui.max_rect();
@@ -343,11 +344,7 @@ pub fn wallpaper(ui: &Ui, texture: Option<&TextureHandle>, pattern: bool) {
     };
     painter.image(texture.id(), area, uv, Color32::WHITE);
     if pattern {
-        painter.rect_filled(
-            area,
-            0,
-            theme.colors.history_bg.gamma_multiply(theme::WALLPAPER_SCRIM),
-        );
+        painter.rect_filled(area, 0, theme.colors.wallpaper_scrim_fg);
     }
 }
 

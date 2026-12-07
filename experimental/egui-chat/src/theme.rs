@@ -9,9 +9,6 @@ pub const INTERFACE_SCALES: [u32; 12] = [75, 85, 93, 100, 112, 125, 150, 175, 20
 
 /// Chat background tile size in points (360 px asset @2x).
 pub const WALLPAPER_TILE: f32 = 180.0;
-/// Scrim over pattern wallpapers (gamma factor on `history_bg`), keeping bubbles
-/// readable over the tiled shapes.
-pub const WALLPAPER_SCRIM: f32 = 0.30;
 
 fn user_interface_scale_id() -> Id {
     Id::unique("oxigram-user-interface-scale")
@@ -418,6 +415,26 @@ pub struct Palette {
     /// theme's white columns, so both themes can share this one value.
     #[serde(deserialize_with = "color")]
     pub shell_shadow_fg: Color32,
+    /// Translucent scrim over pattern wallpapers, keeping bubbles readable
+    /// over the tiled shapes; egui-only. Replaces the former
+    /// `history_bg.gamma_multiply(0.30)`, which derived the veil from
+    /// `history_bg` and turned gray on the day theme's white background.
+    /// The night value is exactly what that path rendered (#0E1621 × 0.30,
+    /// alpha #4D) so night pixels don't shift; day dims toward the neutral
+    /// black veil tdesktop layers over its day patterns.
+    #[serde(deserialize_with = "color")]
+    pub wallpaper_scrim_fg: Color32,
+    /// Black scrim behind the open navigation drawer; egui-only (`layerBg`).
+    /// Night keeps the alpha this drawer always rendered (164/255); day takes
+    /// the canonical 50 % (#0000007F).
+    #[serde(deserialize_with = "color")]
+    pub drawer_scrim_fg: Color32,
+    /// Placeholder tile behind not-yet-loaded shared-media thumbnails in the
+    /// info panel; egui-only. Night reuses the selected-row blue the grid
+    /// always painted; day needs a muted gray — the loud selected-row blue
+    /// (#4388F5) reads as a full-width selection on white.
+    #[serde(deserialize_with = "color")]
+    pub shared_media_placeholder_bg: Color32,
 }
 
 impl Default for Palette {
@@ -807,6 +824,9 @@ pub const DEFAULT_THEME: Theme = Theme {
         msg_waveform_out_active_fg: Color32::from_rgb(0x83, 0xCA, 0xFF),
         msg_waveform_out_inactive_fg: Color32::from_rgba_unmultiplied_const(0xE4, 0xEC, 0xF2, 0x4C),
         shell_shadow_fg: Color32::from_rgba_unmultiplied_const(0x00, 0x00, 0x00, 0x4D),
+        wallpaper_scrim_fg: Color32::from_rgba_unmultiplied_const(0x04, 0x07, 0x0A, 0x4D),
+        drawer_scrim_fg: Color32::from_rgba_unmultiplied_const(0x00, 0x00, 0x00, 0xA4),
+        shared_media_placeholder_bg: Color32::from_rgb(0x2B, 0x52, 0x78),
     },
     metrics: Metrics {
         top_bar_height: 54.0,
@@ -1036,6 +1056,13 @@ pub const LIGHT_THEME: Theme = Theme {
         msg_waveform_out_inactive_fg: Color32::from_rgba_unmultiplied_const(0xFF, 0xFF, 0xFF, 0x4D),
         // Shared translucent shadow: see the field docs on the night palette.
         shell_shadow_fg: DEFAULT_THEME.colors.shell_shadow_fg,
+        // Day wallpaper veil: neutral black at 18 % (see the field doc).
+        wallpaper_scrim_fg: Color32::from_rgba_unmultiplied_const(0x00, 0x00, 0x00, 0x2E),
+        // tdesktop day `layerBg`: 50 % black behind the open drawer.
+        drawer_scrim_fg: Color32::from_rgba_unmultiplied_const(0x00, 0x00, 0x00, 0x7F),
+        // Muted placeholder tile: the day row-hover gray, not the loud
+        // selected-row blue (see the field doc).
+        shared_media_placeholder_bg: Color32::from_rgb(0xF1, 0xF1, 0xF1),
     },
     metrics: DEFAULT_THEME.metrics,
     typography: DEFAULT_THEME.typography,

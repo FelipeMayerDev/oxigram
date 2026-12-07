@@ -282,6 +282,7 @@ fn scheduled_row(raw: &tl::types::Message, peer_id: i64) -> MessageRow {
         special_media: None,
         outgoing: raw.out,
         edited: false,
+        send_state: cache::SendState::Sent,
         image_w: 0,
         image_h: 0,
         file_name,
@@ -689,6 +690,7 @@ fn scheduled_message_row(
         special_media: None,
         outgoing: true,
         edited: false,
+        send_state: cache::SendState::Sent,
         image_w: 0,
         image_h: 0,
         file_name: String::new(),
@@ -2191,6 +2193,7 @@ pub fn message_row(message: &Message, peer_id: i64) -> MessageRow {
         // Telegram also stamps an edit date for changes it marks hidden
         // (reactions, for one); official clients do not say "edited" then.
         edited: message.edit_date().is_some() && !message.edit_hide(),
+        send_state: cache::SendState::Sent,
         image_w,
         image_h,
         file_name: info.file_name,

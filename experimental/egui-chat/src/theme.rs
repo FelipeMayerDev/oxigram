@@ -389,6 +389,9 @@ pub struct Palette {
     /// #F5F5F5 — `topBarFg`; the "N of M selected" count label.
     #[serde(deserialize_with = "color")]
     pub selection_bar_fg: Color32,
+    /// #EC3942 — `msgServiceBadFg`; the failed-send "!" mark.
+    #[serde(deserialize_with = "color")]
+    pub send_failed_fg: Color32,
 }
 
 impl Default for Palette {
@@ -770,6 +773,7 @@ pub const DEFAULT_THEME: Theme = Theme {
         media_viewer_bar_bg: Color32::from_rgba_unmultiplied_const(0x00, 0x00, 0x00, 0x66),
         selection_bar_bg: Color32::from_rgb(0x17, 0x21, 0x2B),
         selection_bar_fg: Color32::from_rgb(0xF5, 0xF5, 0xF5),
+        send_failed_fg: Color32::from_rgb(0xEC, 0x39, 0x42),
     },
     metrics: Metrics {
         top_bar_height: 54.0,

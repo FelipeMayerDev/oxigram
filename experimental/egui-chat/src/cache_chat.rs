@@ -1287,6 +1287,13 @@ enum Request {
         peer: i64,
         id: i32,
     },
+    /// Casts or re-casts a poll vote (`chats::poll_vote`); the positions
+    /// index `PollData::options`, an empty list retracts the vote.
+    PollVote {
+        peer: i64,
+        id: i32,
+        options: Vec<usize>,
+    },
 }
 
 struct PollComposer {
@@ -1537,6 +1544,8 @@ enum Update {
         id: i32,
         result: Result<MessageRow, String>,
     },
+    /// The voted poll message with the results as Telegram reports them now.
+    PollResults(Result<MessageRow, String>),
 }
 
 #[derive(Clone)]
@@ -2340,6 +2349,9 @@ fn poll_fixture_data() -> (DialogRow, Vec<MessageRow>) {
         ],
         total_voters: Some(16),
         closed: false,
+        multiple_choice: false,
+        quiz: false,
+        revoting_disabled: false,
     });
 
     let dialog = DialogRow {
@@ -3748,7 +3760,8 @@ fn worker(
                 | Request::SetProxy(_)
                 | Request::SignOut
                 | Request::Discussion { .. }
-                | Request::DiscussionRoot { .. } => continue,
+                | Request::DiscussionRoot { .. }
+                | Request::PollVote { .. } => continue,
                 Request::Image { key, original } => Update::Image(
                     key,
                     profile
@@ -4793,6 +4806,15 @@ fn online_worker(
                                 })
                         });
                     sink.publish(Update::DiscussionRoot { peer, id, result });
+                });
+            }
+            Request::PollVote { peer, id, options } => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let result =
+                        online::poll_vote(&telegram, peer, id, &options).await.map_err(live_error);
+                    sink.publish(Update::PollResults(result));
                 });
             }
             Request::SharedMedia {
@@ -6778,6 +6800,7 @@ pub struct CacheChat {
     read_state_menu_fixture: bool,
     chat_context_actions_fixture: bool,
     message_context_menu_fixture: bool,
+    reaction_picker_fixture: bool,
     chat_confirmation_fixture: bool,
     chat_context_menu_preview_pending: bool,
     composer_focus_pending: bool,
@@ -7217,6 +7240,7 @@ impl CacheChat {
         attachment_queue_fixture: bool,
         chat_context_actions_fixture: bool,
         message_context_menu_fixture: bool,
+        reaction_picker_fixture: bool,
         chat_confirmation_fixture: bool,
         history_scrollbar_fixture: bool,
         login_qr_fixture: bool,
@@ -7304,6 +7328,7 @@ impl CacheChat {
             || read_state_menu_fixture
             || chat_context_actions_fixture
             || message_context_menu_fixture
+            || reaction_picker_fixture
             || chat_confirmation_fixture
             || blocked_users_fixture
             || passcode_lock_fixture
@@ -7517,6 +7542,7 @@ impl CacheChat {
             read_state_menu_fixture,
             chat_context_actions_fixture,
             message_context_menu_fixture,
+            reaction_picker_fixture,
             chat_confirmation_fixture,
             chat_context_menu_preview_pending: chat_context_actions_fixture,
             composer_focus_pending: autocomplete_fixture || composer_counter_fixture,
@@ -7953,6 +7979,35 @@ impl CacheChat {
                     },
                 );
             }
+            app.filter();
+            app.more = false;
+        } else if reaction_picker_fixture {
+            // Reaction picker preview: the context-menu channel carrying the
+            // full default reaction set, menu open with the grid expanded.
+            const PEER: i64 = -1_000_000_000_002;
+            let (mut dialog, mut history) = reply_preview_fixture_data();
+            dialog.id = PEER;
+            dialog.kind = "channel".into();
+            dialog.title = "Canal sintético · demonstração".into();
+            for message in &mut history {
+                message.peer_id = PEER;
+            }
+            let peer = dialog.id;
+            app.peer = Some(peer);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            if let Ok(image) = image::load_from_memory(include_bytes!("../fixtures/preview.jpg")) {
+                app.pictures.finish(ctx, (peer, 11), Some(color_image(image.to_rgba8())));
+            }
+            app.photo_reactions.insert(
+                peer,
+                ["❤", "🔥", "🗿", "😎", "👻", "👍", "👎", "😢", "😱", "😂", "🎉", "💯", "🙏", "👏", "😊"]
+                    .into_iter()
+                    .map(str::to_owned)
+                    .collect(),
+            );
             app.filter();
             app.more = false;
         } else if message_context_menu_fixture {
@@ -10418,6 +10473,10 @@ impl CacheChat {
                         }
                     }
                 }
+                Update::PollResults(result) => match result {
+                    Ok(row) => self.upsert(row),
+                    Err(error) => self.error = Some(error),
+                },
                 Update::Event(events) => {
                     for event in events {
                         self.event(event);
@@ -19820,6 +19879,16 @@ impl CacheChat {
                         _ => {}
                     }
                 }
+                if let Some(options) = &output.poll_vote
+                    && self.connected
+                    && self.selection.is_empty()
+                {
+                    let _ = self.request.send(Request::PollVote {
+                        peer: key.0,
+                        id: key.1,
+                        options: options.clone(),
+                    });
+                }
                 #[cfg(target_os = "linux")]
                 if row.kind == "gif" && let Some(rect) = output.video_controls_rect {
                     let playing = self.playing.as_ref().filter(|(playing, _)| *playing == key);
@@ -19980,8 +20049,12 @@ impl CacheChat {
                 {
                     self.media_viewer = Some(key);
                 }
-                if self.connected || self.message_context_menu_fixture {
-                    let preview_context_menu = self.message_context_menu_fixture && row.id == 12;
+                if self.connected
+                    || self.message_context_menu_fixture
+                    || self.reaction_picker_fixture
+                {
+                    let preview_context_menu = row.id == 12
+                        && (self.message_context_menu_fixture || self.reaction_picker_fixture);
                     // Channels and supergroups only ever delete for everyone.
                     let channel = channel_peer(row.peer_id);
                     let options = photo_menu::Options {
@@ -20012,6 +20085,7 @@ impl CacheChat {
                         } else {
                             row.outgoing
                         },
+                        expand_reactions: self.reaction_picker_fixture,
                         reactions: self
                             .photo_reactions
                             .get(&row.peer_id)

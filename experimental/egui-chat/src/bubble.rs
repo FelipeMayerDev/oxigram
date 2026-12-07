@@ -92,6 +92,9 @@ pub struct PaintOutput {
     pub selection_checkbox: Option<Rect>,
     /// Screen rect of the failed-send "!" badge; clicking it retries the send.
     pub retry_rect: Option<Rect>,
+    /// The poll answer positions to vote, set for the frame the user clicks
+    /// an option (an empty list retracts the vote).
+    pub poll_vote: Option<Vec<usize>>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -194,28 +197,51 @@ impl DocumentCard {
 struct PollCard {
     heading: Arc<Galley>,
     question: Arc<Galley>,
-    total_voters: Option<Arc<Galley>>,
     options: Vec<PollOptionCard>,
     width: f32,
     height: f32,
+    /// tdesktop interaction model: closed polls and quizzes render
+    /// read-only, regular polls vote straight away on a click, and
+    /// multiple-choice ones collect checkboxes behind a submit button.
+    multiple_choice: bool,
+    /// A click may cast or re-cast a vote (Telegram's `revotingDisabled`
+    /// blocks a second vote).
+    votable: bool,
+    submit: Option<Arc<Galley>>,
+    footer: Option<Arc<Galley>>,
 }
 
 #[derive(Clone)]
 struct PollOptionCard {
     label: Arc<Galley>,
     result: Option<Arc<Galley>>,
+    percent: Option<Arc<Galley>>,
     fraction: Option<f32>,
     chosen: bool,
     correct: bool,
     height: f32,
+    /// Width the bar needs to reach past the row text, so a small share
+    /// still tints the whole line (see the paint code).
+    text_cover: f32,
 }
 
 impl PollCard {
     fn measure(ui: &Ui, poll: &chats::PollData, available: f32, theme: Theme) -> Self {
         let width = available.min(360.0).max(120.0);
         let content_width = (width - 24.0).max(72.0);
+        let voted = poll
+            .options
+            .iter()
+            .any(|option| option.result.as_ref().is_some_and(|result| result.chosen));
+        let votable = !poll.closed && (!voted || !poll.revoting_disabled);
         let heading = ui.painter().layout_no_wrap(
-            if poll.closed { "ENQUETE ENCERRADA" } else { "ENQUETE" }.to_owned(),
+            match (poll.quiz, poll.closed) {
+                (true, true) => "QUIZ ENCERRADO",
+                (true, false) => "QUIZ",
+                (false, true) => "ENQUETE ENCERRADA",
+                (false, false) => "ENQUETE",
+            }
+            .to_owned(),
             appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION_STRONG),
             theme.colors.window_active_text_fg,
         );
@@ -225,13 +251,6 @@ impl PollCard {
             theme.colors.window_fg,
             content_width,
         );
-        let total_voters = poll.total_voters.map(|count| {
-            ui.painter().layout_no_wrap(
-                format!("{} votos", rich_text::format_compact_count(count)),
-                appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
-                theme.colors.dialogs_text_fg,
-            )
-        });
         let options = poll
             .options
             .iter()
@@ -239,59 +258,127 @@ impl PollCard {
                 let label = ui.painter().layout(
                     option.text.clone(),
                     appearance::themed_font(ui.ctx(), appearance::STYLE_BODY),
-                    theme.colors.window_fg,
-                    content_width,
+                    Color32::PLACEHOLDER,
+                    if votable { content_width - 26.0 } else { content_width }.max(40.0),
                 );
                 let meaningful_result = option.result.as_ref().filter(|result| {
                     result.voters.is_some() || result.chosen || result.correct
                 });
-                let result = meaningful_result.map(|result| {
-                    let mut parts = Vec::new();
-                    if let Some(voters) = result.voters {
-                        let mut label = format!("{} votos", rich_text::format_compact_count(voters));
-                        if let Some(total) = poll.total_voters.filter(|total| *total > 0) {
-                            let percent = ((i64::from(voters.max(0)) * 100 + i64::from(total) / 2)
-                                / i64::from(total))
-                                .clamp(0, 100);
-                            label.push_str(&format!(" · {percent}%"));
+                // Result galleys stay in the placeholder color: paint tints
+                // them white once the share bar covers the line.
+                let (result, percent, fraction) = meaningful_result
+                    .map(|result| {
+                        let mut parts = Vec::new();
+                        if let Some(voters) = result.voters {
+                            parts.push(format!(
+                                "{} votos",
+                                rich_text::format_compact_count(voters)
+                            ));
                         }
-                        parts.push(label);
-                    }
-                    if result.chosen {
-                        parts.push("Sua resposta".to_owned());
-                    }
-                    if result.correct {
-                        parts.push("Correta".to_owned());
-                    }
-                    ui.painter().layout_no_wrap(
-                        parts.join(" · "),
-                        appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
-                        if result.correct { theme.colors.window_active_text_fg } else { theme.colors.dialogs_text_fg },
-                    )
-                });
-                let fraction = option.result.as_ref().and_then(|result| {
-                    let voters = result.voters?;
-                    let total = poll.total_voters.filter(|total| *total > 0)?;
-                    Some((voters.max(0) as f32 / total as f32).clamp(0.0, 1.0))
-                });
-                let height = label.size().y
-                    + result.as_ref().map_or(0.0, |result| result.size().y + 5.0 + 5.0)
-                    + if fraction.is_some() { 5.0 } else { 0.0 };
+                        if result.chosen {
+                            parts.push("Sua resposta".to_owned());
+                        }
+                        if result.correct {
+                            parts.push("Correta".to_owned());
+                        }
+                        let line = (!parts.is_empty()).then(|| {
+                            ui.painter().layout_no_wrap(
+                                parts.join(" · "),
+                                appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
+                                Color32::PLACEHOLDER,
+                            )
+                        });
+                        let percent = result
+                            .voters
+                            .zip(poll.total_voters)
+                            .filter(|(_, total)| *total > 0)
+                            .map(|(voters, total)| {
+                                let percent = ((i64::from(voters.max(0)) * 100
+                                    + i64::from(total) / 2)
+                                    / i64::from(total))
+                                    .clamp(0, 100);
+                                ui.painter().layout_no_wrap(
+                                    format!("{percent}%"),
+                                    appearance::themed_font(
+                                        ui.ctx(),
+                                        appearance::STYLE_CAPTION_STRONG,
+                                    ),
+                                    Color32::PLACEHOLDER,
+                                )
+                            });
+                        let fraction = result.voters.zip(poll.total_voters).and_then(
+                            |(voters, total)| {
+                                (total > 0).then(|| {
+                                    (voters.max(0) as f32 / total as f32).clamp(0.0, 1.0)
+                                })
+                            },
+                        );
+                        (line, percent, fraction)
+                    })
+                    .unwrap_or((None, None, None));
+                let pad = if fraction.is_some() { 5.0 } else { 0.0 };
+                let content_height = label
+                    .size()
+                    .y
+                    .max(if votable { 18.0 } else { 0.0 })
+                    + result.as_ref().map_or(0.0, |result| 4.0 + result.size().y);
+                let text_cover = (if votable { 26.0 } else { 0.0 })
+                    + label
+                        .size()
+                        .x
+                        .max(result.as_ref().map_or(0.0, |result| result.size().x))
+                    + 12.0;
                 PollOptionCard {
+                    text_cover: text_cover.min(content_width),
                     label,
                     result,
+                    percent,
                     fraction,
                     chosen: option.result.as_ref().is_some_and(|result| result.chosen),
                     correct: option.result.as_ref().is_some_and(|result| result.correct),
-                    height,
+                    height: content_height + pad * 2.0,
                 }
             })
             .collect::<Vec<_>>();
         let options_height = options.iter().map(|option| option.height + 8.0).sum::<f32>();
+        let submit = (votable && poll.multiple_choice).then(|| {
+            ui.painter().layout_no_wrap(
+                "Enviar".to_owned(),
+                appearance::themed_font(ui.ctx(), appearance::STYLE_BUTTON),
+                Color32::WHITE,
+            )
+        });
+        let footer = poll.total_voters.map(|count| {
+            let label = if poll.closed {
+                format!(
+                    "Resultados finais · {} votos",
+                    rich_text::format_compact_count(count)
+                )
+            } else {
+                format!("{} votos", rich_text::format_compact_count(count))
+            };
+            ui.painter().layout_no_wrap(
+                label,
+                appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
+                theme.colors.dialogs_text_fg,
+            )
+        });
         let height = 10.0 + heading.size().y + 7.0 + question.size().y + 10.0
             + options_height
+            + submit.as_ref().map_or(0.0, |_| 6.0 + 30.0)
+            + footer.as_ref().map_or(0.0, |footer| 9.0 + footer.size().y)
             - if options.is_empty() { 8.0 } else { 0.0 };
-        Self { heading, question, total_voters, options, width, height }
+        Self {
+            heading,
+            question,
+            options,
+            width,
+            height,
+            multiple_choice: poll.multiple_choice,
+            votable,
+            submit,
+            footer,
+        }
     }
 }
 
@@ -1511,6 +1598,7 @@ impl Bubble {
                 // Service pills are status text, not messages to select.
                 selection_checkbox: None,
                 retry_rect: None,
+                poll_vote: None,
             };
         }
 
@@ -1591,6 +1679,7 @@ impl Bubble {
         let mut audio_speed_rect = None;
         let mut copy_code = Vec::new();
         let mut retry_rect = None;
+        let mut poll_vote = None;
 
         if self.standalone_media {
             media_rect = Some(rect);
@@ -1893,49 +1982,201 @@ impl Bubble {
                 let content_width = (card_rect.width() - 24.0).max(40.0);
                 let mut card_y = card_rect.top() + 10.0;
                 p.galley(pos2(content_x, card_y), card.heading.clone(), colors.window_active_text_fg);
-                if let Some(total) = &card.total_voters {
-                    p.galley(
-                        pos2(card_rect.right() - 12.0 - total.size().x, card_y),
-                        total.clone(),
-                        colors.dialogs_text_fg,
-                    );
-                }
                 card_y += card.heading.size().y + 7.0;
                 p.galley(pos2(content_x, card_y), card.question.clone(), colors.window_fg);
                 card_y += card.question.size().y + 10.0;
-                for option in &card.options {
-                    let label_color = if option.chosen || option.correct {
+                // The user's own choice rides the poll peer's color, like
+                // tdesktop's chosen poll bar.
+                let accent = appearance::peer_name_color(&colors, row.sender_id.unwrap_or_default());
+                let indent = if card.votable { 26.0 } else { 0.0 };
+                let actual: Vec<usize> = card
+                    .options
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, option)| option.chosen)
+                    .map(|(index, _)| index)
+                    .collect();
+                let pending_id = ui.scope_id().with((row.peer_id, row.id, "poll-pending"));
+                let pending = ui
+                    .data(|data| data.get_temp::<(Vec<usize>, Vec<usize>)>(pending_id))
+                    .filter(|(base, _)| *base == actual);
+                let checked = |index: usize| {
+                    pending.as_ref().map_or(actual.contains(&index), |(_, chosen)| {
+                        chosen.contains(&index)
+                    })
+                };
+                for (index, option) in card.options.iter().enumerate() {
+                    let row_rect = Rect::from_min_size(
+                        pos2(content_x, card_y),
+                        vec2(content_width, option.height),
+                    );
+                    let pad = if option.fraction.is_some() { 5.0 } else { 0.0 };
+                    let block_top = row_rect.top() + pad;
+                    let mut bar_tint = None;
+                    let mut bar_covers_percent = false;
+                    if card.votable && !selecting {
+                        let response = ui.interact(
+                            row_rect,
+                            ui.scope_id().with((row.peer_id, row.id, "poll-option", index)),
+                            egui::Sense::click(),
+                        );
+                        if response.hovered() {
+                            p.rect_filled(row_rect, 6, colors.window_fg.gamma_multiply(0.06));
+                        }
+                        if response.clicked() {
+                            poll_vote = if card.multiple_choice {
+                                // Checkboxes collect locally until Enviar.
+                                let mut chosen = pending
+                                    .as_ref()
+                                    .map_or_else(|| actual.clone(), |(_, chosen)| chosen.clone());
+                                if checked(index) {
+                                    chosen.retain(|item| *item != index);
+                                } else if !chosen.contains(&index) {
+                                    chosen.push(index);
+                                }
+                                chosen.sort();
+                                ui.data_mut(|data| {
+                                    data.insert_temp(pending_id, (actual.clone(), chosen.clone()))
+                                });
+                                None
+                            } else if option.chosen {
+                                // A second click on the chosen answer retracts it.
+                                Some(Vec::new())
+                            } else {
+                                Some(vec![index])
+                            };
+                        }
+                    }
+                    if let Some(fraction) = option.fraction {
+                        // The chosen bar always reaches past its text, so the
+                        // white-on-accent tint stays readable.
+                        let width = (content_width * fraction)
+                            .round()
+                            .max(if option.chosen { option.text_cover } else { 0.0 })
+                            .min(content_width);
+                        let bar = Rect::from_min_size(row_rect.min, vec2(width, row_rect.height()));
+                        if option.chosen {
+                            p.rect_filled(bar, 6, accent);
+                        } else {
+                            p.rect_filled(bar, 6, colors.window_fg.gamma_multiply(0.12));
+                        }
+                        let covered = option.chosen
+                            && width >= indent + option.label.size().x.max(
+                                option.result.as_ref().map_or(0.0, |result| result.size().x),
+                            );
+                        bar_tint = covered.then_some(Color32::WHITE);
+                        bar_covers_percent = option.chosen
+                            && width
+                                >= content_width
+                                    - option.percent.as_ref().map_or(0.0, |p| p.size().x);
+                    }
+                    if card.votable {
+                        let center = pos2(
+                            content_x + 10.0,
+                            block_top + option.label.size().y.max(16.0) * 0.5,
+                        );
+                        let marked = option.chosen || (card.multiple_choice && checked(index));
+                        if card.multiple_choice {
+                            let square = Rect::from_center_size(center, vec2(16.0, 16.0));
+                            if marked {
+                                p.rect_filled(square, 4, accent);
+                                let mark = [
+                                    pos2(center.x - 3.5, center.y + 0.5),
+                                    pos2(center.x - 1.0, center.y + 3.0),
+                                    pos2(center.x + 4.0, center.y - 3.0),
+                                ];
+                                p.add(Shape::line(
+                                    mark.to_vec(),
+                                    Stroke::new(1.8, Color32::WHITE),
+                                ));
+                            } else {
+                                p.rect_stroke(
+                                    square,
+                                    4,
+                                    Stroke::new(1.5, colors.dialogs_text_fg),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                        } else {
+                            p.circle_stroke(center, 7.0, Stroke::new(1.5, colors.dialogs_text_fg));
+                            if marked {
+                                p.circle_filled(center, 3.5, accent);
+                            }
+                        }
+                    }
+                    let on_bar = bar_tint.is_some();
+                    let label_color = if let Some(tint) = bar_tint {
+                        tint
+                    } else if option.chosen || option.correct {
                         colors.window_active_text_fg
                     } else {
                         colors.window_fg
                     };
-                    p.galley(pos2(content_x, card_y), option.label.clone(), label_color);
-                    card_y += option.label.size().y;
-                    if let Some(result) = &option.result {
-                        p.galley(pos2(content_x, card_y + 4.0), result.clone(), colors.dialogs_text_fg);
-                        card_y += result.size().y + 5.0;
-                        if let Some(fraction) = option.fraction {
-                            let bar = Rect::from_min_size(
-                                pos2(content_x, card_y),
-                                vec2(content_width, 4.0),
-                            );
-                            p.rect_filled(bar, 2, colors.window_fg.gamma_multiply(0.12));
-                            p.rect_filled(
-                                Rect::from_min_size(
-                                    bar.min,
-                                    vec2(bar.width() * fraction, bar.height()),
-                                ),
-                                2,
-                                if option.chosen || option.correct {
-                                    colors.window_active_text_fg
-                                } else {
-                                    colors.dialogs_unread_bg
-                                },
-                            );
-                            card_y += 5.0;
-                        }
+                    p.galley(
+                        pos2(content_x + indent, block_top),
+                        option.label.clone(),
+                        label_color,
+                    );
+                    if let Some(percent) = &option.percent {
+                        let percent_y =
+                            block_top + option.label.size().y.max(16.0) * 0.5 - percent.size().y * 0.5;
+                        let percent_color = if bar_covers_percent {
+                            Color32::WHITE
+                        } else {
+                            colors.dialogs_text_fg
+                        };
+                        p.galley(
+                            pos2(row_rect.right() - percent.size().x, percent_y),
+                            percent.clone(),
+                            percent_color,
+                        );
                     }
-                    card_y += 8.0;
+                    if let Some(result) = &option.result {
+                        p.galley(
+                            pos2(content_x + indent, block_top + option.label.size().y + 4.0),
+                            result.clone(),
+                            if on_bar { Color32::WHITE } else { colors.dialogs_text_fg },
+                        );
+                    }
+                    card_y += option.height + 8.0;
+                }
+                if let Some(submit) = &card.submit {
+                    let button = Rect::from_min_size(
+                        pos2(content_x, card_y + 6.0),
+                        vec2(content_width, 30.0),
+                    );
+                    let armed = pending.as_ref().is_some_and(|(_, chosen)| !chosen.is_empty());
+                    let response = (!selecting).then(|| {
+                        ui.interact(
+                            button,
+                            ui.scope_id().with((row.peer_id, row.id, "poll-submit")),
+                            egui::Sense::click(),
+                        )
+                    });
+                    let hovered = response.as_ref().is_some_and(|response| response.hovered());
+                    let fill = if armed {
+                        if hovered { accent.gamma_multiply(0.8) } else { accent }
+                    } else if hovered {
+                        colors.window_fg.gamma_multiply(0.08)
+                    } else {
+                        colors.window_fg.gamma_multiply(0.12)
+                    };
+                    p.rect_filled(button, 8, fill);
+                    p.galley(
+                        pos2(
+                            button.center().x - submit.size().x * 0.5,
+                            button.center().y - submit.size().y * 0.5,
+                        ),
+                        submit.clone(),
+                        if armed { Color32::WHITE } else { colors.dialogs_text_fg },
+                    );
+                    if armed && response.is_some_and(|response| response.clicked()) {
+                        poll_vote = pending.map(|(_, chosen)| chosen);
+                    }
+                    card_y += 36.0;
+                }
+                if let Some(footer) = &card.footer {
+                    p.galley(pos2(content_x, card_y + 9.0), footer.clone(), colors.dialogs_text_fg);
                 }
                 y += card.height + if self.body.is_some() { 6.0 } else { 4.0 };
             }
@@ -2147,6 +2388,7 @@ impl Bubble {
             copy_code,
             selection_checkbox,
             retry_rect,
+            poll_vote,
         }
     }
 }

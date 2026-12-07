@@ -199,6 +199,9 @@ pub fn poll_data(message: &Message) -> Option<PollData> {
         options,
         total_voters: poll.raw_results.total_voters,
         closed: poll.raw.closed,
+        multiple_choice: poll.raw.multiple_choice,
+        quiz: poll.raw.quiz,
+        revoting_disabled: poll.raw.revoting_disabled,
     })
 }
 

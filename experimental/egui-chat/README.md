@@ -144,6 +144,16 @@ OXIGRAM_HOME="$message_menu_sandbox/home" XDG_DATA_HOME="$message_menu_sandbox/d
 
 ![Menu sintético de contexto de mensagem](screenshots/message-context-menu.png)
 
+Para conferir o seletor completo de reações do menu de mensagem — a linha rápida e a grade expandida com o conjunto padrão do servidor — use a fixture sintética com diretórios locais isolados (o clique segue desativado na pré-visualização):
+
+```sh
+reaction_picker_sandbox=$(mktemp -d)
+mkdir -p "$reaction_picker_sandbox/home" "$reaction_picker_sandbox/data" "$reaction_picker_sandbox/config"
+OXIGRAM_HOME="$reaction_picker_sandbox/home" XDG_DATA_HOME="$reaction_picker_sandbox/data" XDG_CONFIG_HOME="$reaction_picker_sandbox/config" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-reaction-picker
+```
+
+![Seletor sintético de reações com a grade expandida](screenshots/message-reaction-picker.png)
+
 Para conferir a caixa reutilizável de confirmação de limpeza do histórico sem abrir um perfil ou conectar ao Telegram, rode a fixture sintética em diretórios isolados. O botão de confirmação fica desativado e nenhuma conversa real pode ser alterada:
 
 ```sh

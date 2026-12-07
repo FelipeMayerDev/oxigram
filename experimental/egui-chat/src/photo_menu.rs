@@ -55,6 +55,9 @@ pub struct Options<'a> {
     pub delete: bool,
     /// Delete for everyone is allowed (own messages outside channels).
     pub delete_everyone: bool,
+    /// Previews open with the reaction grid expanded, so screenshots show
+    /// the full picker instead of the quick row alone.
+    pub expand_reactions: bool,
     pub reactions: &'a [String],
     pub mine: &'a [oxigram_core::store::chats::Reaction],
 }
@@ -82,13 +85,18 @@ pub fn show(response: &Response, options: Options<'_>, force_open: bool) -> Opti
     let popup = egui::Popup::context_menu(response);
     let popup = if force_open {
         // Previews (`--fixture-message-context-menu`) open with the copy
-        // submenu expanded, so screenshots show the grouping. A one-shot
+        // submenu expanded, so screenshots show the grouping. The reaction
+        // picker preview expands the reaction grid instead. A one-shot
         // marker keeps later frames from reopening it once closed.
         let seeded_id = response.id.with("preview_seeded");
         response.ctx.data_mut(|data| {
             if data.get_temp::<bool>(seeded_id).is_none() {
                 data.insert_temp(seeded_id, true);
-                data.insert_temp(open_group_id, Group::Copy);
+                if options.expand_reactions {
+                    data.insert_temp(expanded_id, true);
+                } else {
+                    data.insert_temp(open_group_id, Group::Copy);
+                }
             }
         });
         popup.open(true).anchor(response)
@@ -343,6 +351,10 @@ fn submenu(
     action
 }
 
+/// The reaction picker: a quick row for the first reactions, expanded by the
+/// "Mais reações" toggle into a full grid of the set the chat serves (the
+/// complete default list wherever reactions are unrestricted), styled like
+/// tdesktop's "More reactions" panel.
 fn reactions(
     ui: &mut Ui,
     expanded_id: egui::Id,
@@ -392,9 +404,11 @@ fn reactions(
             });
             if expanded && has_more {
                 egui::ScrollArea::vertical()
-                    .max_height(144.0)
+                    .max_height(240.0)
                     .show(ui, |ui| {
-                        for row in allowed[visible..].chunks(columns) {
+                        // The whole set, quick reactions included, so the
+                        // grid is the full picker.
+                        for row in allowed.chunks(columns) {
                             ui.horizontal(|ui| {
                                 for emoji in row {
                                     if let Some(picked) =
@@ -594,6 +608,7 @@ mod tests {
                                 copy_formatted: false,
                                 delete: true,
                                 delete_everyone: true,
+                                expand_reactions: false,
                                 reactions: &[],
                                 mine: &[],
                             },
@@ -673,6 +688,7 @@ mod tests {
                             copy_formatted: false,
                             delete: false,
                             delete_everyone: false,
+                            expand_reactions: false,
                             reactions: &[],
                             mine: &[],
                         },

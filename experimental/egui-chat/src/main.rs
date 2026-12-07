@@ -64,6 +64,8 @@ fn main() -> eframe::Result {
         .any(|arg| arg == "--fixture-chat-context-actions");
     let message_context_menu_fixture = std::env::args()
         .any(|arg| arg == "--fixture-message-context-menu");
+    let reaction_picker_fixture = std::env::args()
+        .any(|arg| arg == "--fixture-reaction-picker");
     let chat_confirmation_fixture = std::env::args()
         .any(|arg| arg == "--fixture-chat-confirmation");
     let passcode_lock_fixture = std::env::args().any(|arg| arg == "--fixture-passcode-lock");
@@ -185,6 +187,7 @@ fn main() -> eframe::Result {
         || read_state_menu_fixture
         || chat_context_actions_fixture
         || message_context_menu_fixture
+        || reaction_picker_fixture
         || chat_confirmation_fixture
         || passcode_lock_fixture
         || passcode_autolock_fixture
@@ -290,6 +293,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · status de leitura de demonstração"
     } else if chat_context_actions_fixture {
         "Oxigram · egui · ações de conversa de demonstração"
+    } else if reaction_picker_fixture {
+        "Oxigram · egui · seletor de reações sintético"
     } else if message_context_menu_fixture {
         "Oxigram · egui · menu de mensagem sintética"
     } else if chat_confirmation_fixture {
@@ -396,6 +401,8 @@ fn main() -> eframe::Result {
         "app.oxigram.egui.send-states-preview"
     } else if chat_context_actions_fixture {
         "app.oxigram.egui.chat-context-actions-preview"
+    } else if reaction_picker_fixture {
+        "app.oxigram.egui.reaction-picker-preview"
     } else if message_context_menu_fixture {
         "app.oxigram.egui.message-context-menu-preview"
     } else if chat_confirmation_fixture {
@@ -443,6 +450,7 @@ fn main() -> eframe::Result {
                 })
                 .with_fullscreen(
                     message_context_menu_fixture
+                        || reaction_picker_fixture
                         || selection_mode_fixture
                         || discussion_header_fixture
                         || sender_avatars_fixture,
@@ -472,6 +480,7 @@ fn main() -> eframe::Result {
                     || passcode_settings_fixture
                     || responsive_columns_fixture
                     || message_context_menu_fixture
+                    || reaction_picker_fixture
                 {
                     layout::Preferences::default()
                 } else if autostart_settings_fixture
@@ -550,6 +559,7 @@ fn main() -> eframe::Result {
                     attachment_queue_fixture,
                     chat_context_actions_fixture,
                     message_context_menu_fixture,
+                    reaction_picker_fixture,
                     chat_confirmation_fixture,
                     history_scrollbar_fixture,
                     login_qr_fixture,

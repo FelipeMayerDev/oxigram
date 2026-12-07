@@ -668,6 +668,70 @@ pub async fn send_poll(
     save_sent_message(&handles, peer_id, reply_to, sent)
 }
 
+/// Votes in the poll of `message_id`, picking the answers at the positions
+/// in `options` (indexes into `PollData::options`); an empty slice retracts
+/// the vote when the poll allows revoting. Telegram refuses votes on closed
+/// polls and on polls with `revoting_disabled` after the first vote. Returns
+/// the message row with the results as Telegram now reports them.
+pub async fn poll_vote(
+    tg: &Telegram,
+    peer_id: i64,
+    message_id: i32,
+    options: &[usize],
+) -> Result<MessageRow, UiError> {
+    let handles = tg.handles().await?;
+    let peer = resolve_peer(&handles, peer_id).await?;
+    let message = handles
+        .client
+        .get_messages_by_id(peer, &[message_id])
+        .await?
+        .into_iter()
+        .next()
+        .flatten()
+        .ok_or_else(|| UiError::new("MESSAGE_INVALID", "the poll is not available"))?;
+    let Some(grammers_client::media::Media::Poll(poll)) = message.media() else {
+        return Err(UiError::new("POLL_INVALID", "the message has no poll"));
+    };
+    if poll.raw.closed {
+        return Err(UiError::new("POLL_CLOSED", "the poll is closed"));
+    }
+    // The wire answers are opaque bytes; positions index the same answers
+    // `media::poll_data` keeps (`PollAnswer::Answer` only).
+    let answers = poll
+        .raw
+        .answers
+        .iter()
+        .filter_map(|answer| match answer {
+            tl::enums::PollAnswer::Answer(answer) => Some(answer.option.clone()),
+            tl::enums::PollAnswer::InputPollAnswer(_) => None,
+        })
+        .collect::<Vec<_>>();
+    let picked = options
+        .iter()
+        .filter(|index| **index < answers.len())
+        .map(|index| answers[*index].clone())
+        .collect::<Vec<_>>();
+    handles
+        .client
+        .invoke(&tl::functions::messages::SendVote {
+            peer: (&peer).into(),
+            msg_id: message_id,
+            options: picked,
+        })
+        .await?;
+    // The vote only returns `updateMessagePoll`; fetch the message again so
+    // the row carries the fresh tallies.
+    let fresh = handles
+        .client
+        .get_messages_by_id(peer, &[message_id])
+        .await?
+        .into_iter()
+        .next()
+        .flatten()
+        .ok_or_else(|| UiError::new("SEND_FAILED", "Telegram did not return the poll"))?;
+    Ok(message_row(&fresh, peer_id))
+}
+
 fn scheduled_message_row(
     id: i32,
     peer_id: i64,

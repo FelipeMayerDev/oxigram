@@ -964,6 +964,7 @@ mod tests {
             buttons: Vec::new(),
             poll: None,
             comments: 0,
+            views: 0,
             grouped_id: None,
             reactions: Vec::new(),
             reply_to_id: None,

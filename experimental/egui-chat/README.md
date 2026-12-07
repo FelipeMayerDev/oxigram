@@ -90,6 +90,10 @@ Para conferir a variante de canal, crie outro diretório temporário e troque a 
 
 ![Eventos de serviço sintéticos centralizados no histórico](screenshots/service-message-cards.png)
 
+Os posts regulares dessa variante de canal trazem o contador de visualizações no rodapé da bolha (olho + contagem compacta, como no tdesktop). No modo conectado, a contagem vem na própria página de histórico e é revalidada por um `messages.getMessagesViews` em lote a cada página carregada:
+
+![Contadores de visualização nos posts do canal](screenshots/message-views-counter.png)
+
 ```sh
 cargo run --release --locked --manifest-path experimental/egui-chat/Cargo.toml -- --cache
 ```

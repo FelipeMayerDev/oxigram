@@ -3744,6 +3744,7 @@ fn fixture_message(peer: i64, id: i32, text: &str, date: i64) -> MessageRow {
         reactions: Vec::new(),
         reply_to_id: (id == 14).then_some(11),
         comments: 0,
+        views: 0,
         entities: Vec::new(),
         web: None,
         buttons: Vec::new(),
@@ -3804,8 +3805,22 @@ fn service_messages_fixture_data(channel: bool) -> (DialogRow, Vec<MessageRow>) 
             row
         })
         .collect::<Vec<_>>();
+    // The channel variant also carries regular posts whose rows bring the
+    // view counters the bubble meta renders (eye + count).
+    let mut history = history;
+    if channel {
+        for (id, views, text) in [
+            (4, 12_418, "Oxigram 2.4 disponível para todos: visualizador de mídia em tela cheia."),
+            (5, 8_063, "A busca global agora cobre também as conversas arquivadas."),
+            (6, 1_247, "O contador de visualizações entrou no ar."),
+        ] {
+            let mut row = fixture_message(peer, id, text, FIXTURE_NOW + i64::from(id - 3) * 300);
+            row.views = views;
+            history.push(row);
+        }
+    }
     dialog.last_text = history.last().map_or_else(String::new, |row| row.text.clone());
-    dialog.last_date = FIXTURE_NOW;
+    dialog.last_date = history.last().map_or(FIXTURE_NOW, |row| row.date);
     dialog.last_outgoing = history.last().is_some_and(|row| row.outgoing);
     dialog.last_id = history.last().map_or(0, |row| row.id);
     (dialog, history)
@@ -4823,6 +4838,31 @@ fn online_worker(
                 before,
                 rows: runtime
                     .block_on(online::history(&telegram, peer, before, PAGE_SIZE))
+                    .map(|mut rows| {
+                        // Channel posts land with their counters; the batched
+                        // views fetch (one call per 100 ids) refreshes them
+                        // and counts this account as a viewer, as tdesktop
+                        // does for the posts on screen.
+                        let ids = rows
+                            .iter()
+                            .filter(|row| row.views > 0)
+                            .map(|row| row.id)
+                            .collect::<Vec<_>>();
+                        if !ids.is_empty() {
+                            if let Ok(views) =
+                                runtime.block_on(online::message_views(&telegram, peer, &ids))
+                            {
+                                for row in &mut rows {
+                                    if let Some((_, count)) =
+                                        views.iter().find(|(id, _)| *id == row.id)
+                                    {
+                                        row.views = *count;
+                                    }
+                                }
+                            }
+                        }
+                        rows
+                    })
                     .map_err(live_error),
             }),
             Request::Send {
@@ -12525,6 +12565,7 @@ impl CacheChat {
             reactions: Vec::new(),
             reply_to_id: reply,
             comments: 0,
+            views: 0,
             entities: Vec::new(),
             web: None,
             buttons: Vec::new(),

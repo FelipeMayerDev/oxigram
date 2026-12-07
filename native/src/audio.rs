@@ -851,6 +851,7 @@ fn publish() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oxigram_core::store::chats::SendState;
 
     #[test]
     fn unpacks_five_bit_values() {
@@ -951,6 +952,7 @@ mod tests {
             special_media: None,
             outgoing: false,
             edited: false,
+            send_state: SendState::Sent,
             image_w: 0,
             image_h: 0,
             file_name: String::new(),
@@ -960,6 +962,7 @@ mod tests {
             waveform: Vec::new(),
             track: String::new(),
             buttons: Vec::new(),
+            poll: None,
             comments: 0,
             grouped_id: None,
             reactions: Vec::new(),

@@ -100,7 +100,8 @@ pub trait Notifier: Send + Sync {
     /// The main window is focused and not minimized.
     fn looking(&self) -> bool;
     /// `avatar`: the chat's peer ID and profile photo ID, when it has one.
-    fn show(&self, title: String, body: String, avatar: Option<(i64, String)>);
+    /// `sound` asks the desktop daemon to play the new-message sound.
+    fn show(&self, title: String, body: String, avatar: Option<(i64, String)>, sound: bool);
 }
 
 /// User-facing controls for desktop notifications. The core applies these
@@ -108,8 +109,15 @@ pub trait Notifier: Send + Sync {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NotificationPreferences {
     pub enabled: bool,
+    /// Alerts for one-on-one chats.
+    pub private_chats: bool,
+    /// Alerts for group messages.
+    pub groups: bool,
+    /// Alerts for channel posts.
+    pub channels: bool,
     pub show_sender: bool,
     pub show_preview: bool,
+    pub sound: bool,
     pub include_muted: bool,
 }
 
@@ -117,8 +125,12 @@ impl Default for NotificationPreferences {
     fn default() -> Self {
         Self {
             enabled: true,
+            private_chats: true,
+            groups: true,
+            channels: true,
             show_sender: true,
             show_preview: true,
+            sound: true,
             include_muted: false,
         }
     }
@@ -168,6 +180,17 @@ impl UiSink {
         if !preferences.enabled {
             return;
         }
+        // Per-event kind, as in tdesktop's notifications settings. The cache
+        // keeps one `kind` string per dialog, so a megagroup arrives here as
+        // "channel" too — the same compromise the dialog list makes.
+        let per_event = match peer.kind.as_str() {
+            "channel" => preferences.channels,
+            "group" => preferences.groups,
+            _ => preferences.private_chats,
+        };
+        if !per_event {
+            return;
+        }
         let Some(notifier) = self.notifier.get() else { return };
         let active = self.active_chat.load(std::sync::atomic::Ordering::Relaxed);
         if active == message.peer_id && notifier.looking() {
@@ -213,7 +236,12 @@ impl UiSink {
         };
         // The chat's picture (a group's own, as in Telegram Desktop).
         let photo = peer.photo_id.clone().or(listed_photo);
-        notifier.show(title, body, photo.map(|photo| (message.peer_id, photo)));
+        notifier.show(
+            title,
+            body,
+            photo.map(|photo| (message.peer_id, photo)),
+            preferences.sound,
+        );
     }
 
     /// Tells the user about an incoming call. Oxigram cannot carry the audio,
@@ -237,7 +265,12 @@ impl UiSink {
         } else {
             name
         };
-        notifier.show(title, tr!("Answer it in the Telegram app: calls are not supported yet"), None);
+        notifier.show(
+            title,
+            tr!("Answer it in the Telegram app: calls are not supported yet"),
+            None,
+            preferences.sound,
+        );
     }
 
     pub fn attach(&self, sink: Box<dyn EventSink>) {

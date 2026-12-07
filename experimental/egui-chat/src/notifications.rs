@@ -31,18 +31,21 @@ impl Notifier for DesktopNotifier {
         self.context.input(|input| input.focused)
     }
 
-    fn show(&self, title: String, body: String, _avatar: Option<(i64, String)>) {
+    fn show(&self, title: String, body: String, _avatar: Option<(i64, String)>, sound: bool) {
         if mute_all() {
             return;
         }
         // D-Bus and the native notification APIs may block while showing a
         // toast, so keep the update-stream task free to receive new messages.
         std::thread::spawn(move || {
-            let _ = notify_rust::Notification::new()
-                .appname("Oxigram")
-                .summary(&title)
-                .body(&body)
-                .show();
+            let mut notification = notify_rust::Notification::new();
+            notification.appname("Oxigram").summary(&title).body(&body);
+            // The freedesktop new-message sound; daemons without it fall
+            // back to their own default when the hint names a missing file.
+            if sound {
+                notification.sound_name("message-new-instant");
+            }
+            let _ = notification.show();
         });
     }
 }

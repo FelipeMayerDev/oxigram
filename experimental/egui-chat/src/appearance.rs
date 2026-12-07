@@ -1,3 +1,7 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
 use eframe::egui::{
     self, Align2, Color32, ColorImage, Context, CornerRadius, FontFamily, FontId, Painter, Pos2,
     Rect, Response, Shape, Stroke, TextStyle, TextureHandle, TextureOptions, Ui, pos2, vec2,
@@ -134,7 +138,73 @@ pub fn apply_theme(ctx: &Context, theme: Theme) {
         scroll.handle_min_length = 28.0;
         scroll.foreground_color = false;
         style.spacing.scroll = scroll;
+        // Round caps like tdesktop come for free: epaint clamps the corner
+        // radius to half the bar width, so the 10 pt handle bends fully.
     });
+    install_scrollbar_idle_hide(ctx);
+}
+
+/// tdesktop's `defaultScrollArea`: the bar shows while scrolling and is gone
+/// about a second after the last scroll. egui keeps the rail visible for as
+/// long as the pointer hovers the area, so the hover-driven opacities are
+/// retimed here at the end of every pass from the last scroll activity.
+const SCROLLBAR_HIDE_AFTER: Duration = Duration::from_millis(1000);
+/// Fade speeds in seconds: a quick fade-in, a slower fade-out.
+const SCROLLBAR_FADE_IN: f32 = 0.12;
+const SCROLLBAR_FADE_OUT: f32 = 0.30;
+/// egui's `ScrollStyle::floating()` opacities while the area is hovered.
+const SCROLLBAR_HANDLE_OPACITY: f32 = 0.6;
+const SCROLLBAR_BACKGROUND_OPACITY: f32 = 0.4;
+
+struct ScrollbarIdleState {
+    fade: f32,
+    last_tick: Option<Instant>,
+}
+
+static SCROLLBAR_IDLE_STATE: Mutex<Option<ScrollbarIdleState>> = Mutex::new(None);
+static SCROLLBAR_IDLE_INSTALLED: AtomicBool = AtomicBool::new(false);
+
+fn install_scrollbar_idle_hide(ctx: &Context) {
+    if SCROLLBAR_IDLE_INSTALLED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let callback: std::sync::Arc<dyn Fn(&mut Ui) + Send + Sync> =
+        std::sync::Arc::new(|ui: &mut Ui| {
+            let ctx = ui.ctx().clone();
+            let scrolling = ctx.input(|input| {
+                input.time_since_last_scroll() <= SCROLLBAR_HIDE_AFTER.as_secs_f32()
+            }) || ctx.dragged_id().is_some();
+            let now = Instant::now();
+            let Ok(mut slot) = SCROLLBAR_IDLE_STATE.lock() else {
+                return;
+            };
+            let state = slot.get_or_insert(ScrollbarIdleState {
+                fade: 0.0,
+                last_tick: None,
+            });
+            let target = if scrolling { 1.0 } else { 0.0 };
+            let dt = state
+                .last_tick
+                .map_or(0.0, |tick| now.duration_since(tick).as_secs_f32());
+            state.last_tick = Some(now);
+            let speed = dt / if scrolling { SCROLLBAR_FADE_IN } else { SCROLLBAR_FADE_OUT };
+            state.fade = if state.fade < target {
+                (state.fade + speed).min(target)
+            } else {
+                (state.fade - speed).max(target)
+            };
+            let fade = state.fade;
+            ctx.all_styles_mut(|style| {
+                style.spacing.scroll.active_handle_opacity = SCROLLBAR_HANDLE_OPACITY * fade;
+                style.spacing.scroll.active_background_opacity =
+                    SCROLLBAR_BACKGROUND_OPACITY * fade;
+            });
+            if fade != target {
+                // Keep fading while nothing else repaints the window.
+                ctx.request_repaint_after(Duration::from_millis(16));
+            }
+        });
+    ctx.on_end_pass("scrollbar-idle-hide", callback);
 }
 
 pub fn on_hover_text(response: Response, text: impl Into<egui::WidgetText>) -> Response {

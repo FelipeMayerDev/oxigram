@@ -14,6 +14,16 @@ use crate::{appearance::Icon, icons};
 
 pub const UNREAD_DIVIDER_HEIGHT: f32 = 30.0;
 
+/// tdesktop large link-preview geometry: the photo fills the bubble width,
+/// clamped to a landscape-friendly band, and the message text floats over its
+/// top edge in a bubble-coloured box (`PREVIEW_FLOAT_*` paddings).
+const PREVIEW_MEDIA_MIN_H: f32 = 120.0;
+const PREVIEW_MEDIA_MAX_H: f32 = 360.0;
+const PREVIEW_FLOAT_PAD_X: f32 = 10.0;
+const PREVIEW_FLOAT_PAD_Y: f32 = 4.0;
+/// Gap between the photo top edge and the floating caption box.
+const PREVIEW_FLOAT_MARGIN: f32 = 4.0;
+
 #[derive(Clone)]
 pub struct Bubble {
     pub width: f32,
@@ -38,6 +48,9 @@ pub struct Bubble {
     spoiler_hidden: bool,
     pub has_spoiler: bool,
     preview: Vec<Arc<Galley>>,
+    /// tdesktop's large layout: the preview carries a picture, so the media
+    /// fills the block and the message text floats over its top edge.
+    preview_large: bool,
     comments: Option<Arc<Galley>>,
     /// Channel-post view counter text, laid out next to the eye glyph in the
     /// meta line (tdesktop's views count).
@@ -1295,6 +1308,7 @@ impl Bubble {
                 search_marks: Vec::new(),
                 spoiler_hidden: false,
                 preview: Vec::new(),
+                preview_large: false,
                 voice_message: None,
                 reactions: Vec::new(),
                 meta: empty_meta,
@@ -1416,12 +1430,21 @@ impl Bubble {
         let has_media = is_sticker
             || (row.image_w > 0 && row.image_h > 0)
             || (row.playable && matches!(row.kind.as_str(), "gif" | "video"));
+        // A link preview with a picture renders tdesktop's large layout: the
+        // media fills the block and the message text floats over its top.
+        let preview_large = row.web.is_some() && row.image_w > 0 && row.image_h > 0;
         let special_media_card = SpecialMediaCard::measure(ui, row, inner, theme);
 
         let mut links = Vec::new();
         let mut has_spoiler = false;
         let mut marks = Vec::new();
         let mut search_marks = Vec::new();
+        // The floating caption box over a large preview insets the text.
+        let body_inner = if preview_large {
+            (inner - PREVIEW_FLOAT_PAD_X * 2.0).max(80.0)
+        } else {
+            inner
+        };
         let body = if !row.text.is_empty() {
             let message_scale = message_scale
                 * if large_emoji && rich_text::is_emoji_only(&row.text) {
@@ -1435,13 +1458,13 @@ impl Bubble {
                 &row.entities,
                 row.outgoing,
                 revealed_spoiler,
-                inner,
+                body_inner,
                 colors,
                 message_scale,
             );
             links = found_links;
             has_spoiler = spoiler;
-            marks = rich_text::marked_spans(&row.text, &row.entities, row.outgoing, inner, colors);
+            marks = rich_text::marked_spans(&row.text, &row.entities, row.outgoing, body_inner, colors);
             if let Some(search) = search {
                 // Ranges live in the job's own bytes, which carry block padding
                 // the message text does not; occurrence ordinals still line up.
@@ -1478,6 +1501,18 @@ impl Bubble {
             .as_ref()
             .map(|poll| PollCard::measure(ui, poll, inner, theme));
 
+        // tdesktop proportions: one site line, up to two title lines and up to
+        // four description lines; the site name rides the peer accent.
+        let preview_accent = if row.outgoing {
+            colors.history_link_out_fg
+        } else {
+            appearance::peer_name_color(&colors, row.sender_id.unwrap_or(row.peer_id))
+        };
+        let preview_width = if preview_large {
+            inner
+        } else {
+            (inner - 14.0).max(40.0)
+        };
         let preview = row
             .web
             .iter()
@@ -1486,24 +1521,29 @@ impl Bubble {
                     (
                         &web.site,
                         appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION_STRONG),
-                        if row.outgoing { colors.history_link_out_fg } else { colors.history_link_in_fg },
+                        preview_accent,
+                        1usize,
                     ),
                     (
                         &web.title,
                         appearance::themed_font(ui.ctx(), appearance::STYLE_BODY_STRONG),
                         foreground,
+                        2,
                     ),
                     (
                         &web.description,
                         appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
                         foreground,
+                        4,
                     ),
                 ]
             })
-            .filter(|(label, _, _)| !label.is_empty())
-            .map(|(label, font, color)| {
+            .filter(|(label, _, _, _)| !label.is_empty())
+            .map(|(label, font, color, max_rows)| {
                 let text: String = label.chars().take(180).collect();
-                layout_plain(&text, font, color, (inner - 14.0).max(40.0))
+                let mut job = LayoutJob::simple(text, font, color, preview_width);
+                job.wrap.max_rows = max_rows;
+                ui.painter().layout_job(job)
             })
             .collect::<Vec<_>>();
 
@@ -1722,16 +1762,26 @@ impl Bubble {
                 })
                 .min(220.0)
                 .max(80.0)
+            } else if preview_large {
+                // Large layout: the photo fills the bubble width at its own
+                // ratio, kept tall enough to hold the floating caption box.
+                let ratio = row.image_h as f32 / row.image_w as f32;
+                let caption_h = body.as_ref().map_or(0.0, |b| {
+                    b.size().y + PREVIEW_FLOAT_PAD_Y * 2.0 + PREVIEW_FLOAT_MARGIN * 2.0
+                });
+                (width * ratio)
+                    .clamp(PREVIEW_MEDIA_MIN_H, PREVIEW_MEDIA_MAX_H)
+                    .max(caption_h)
+                    .min(PREVIEW_MEDIA_MAX_H)
+                    .round()
             } else {
-                let ratio = if row.web.is_some() || row.image_w <= 0 {
-                    9.0 / 16.0
-                } else {
+                let ratio = if row.image_w > 0 && row.image_h > 0 {
                     row.image_h as f32 / row.image_w as f32
+                } else {
+                    9.0 / 16.0
                 };
                 let media_w = if standalone_media {
                     width
-                } else if row.web.is_some() {
-                    (width - pad_x * 2.0 - 12.0).max(80.0)
                 } else {
                     (width - pad_x * 2.0).max(80.0)
                 };
@@ -1786,9 +1836,13 @@ impl Bubble {
                 h += voice.height() + 4.0;
             }
             if !preview.is_empty() {
-                h += preview.iter().map(|g| g.size().y + 2.0).sum::<f32>() + 12.0;
-                if media > 0.0 {
-                    h += media + 6.0;
+                let lines_h = preview.iter().map(|g| g.size().y + 2.0).sum::<f32>();
+                if preview_large {
+                    // Photo block, a gap, then the site/title/description
+                    // lines; the caption box rides inside the photo height.
+                    h += media + 8.0 + lines_h + 8.0;
+                } else {
+                    h += lines_h + 12.0;
                 }
             }
             if reactions_height > 0.0 {
@@ -1834,6 +1888,7 @@ impl Bubble {
             search_marks,
             spoiler_hidden: has_spoiler && !revealed_spoiler,
             preview,
+            preview_large,
             voice_message,
             reactions,
             meta,
@@ -2508,8 +2563,59 @@ impl Bubble {
                 y += card_height + if self.body.is_some() { 6.0 } else { 4.0 };
             }
 
+            // Large link-preview layout (tdesktop): the photo fills the whole
+            // bubble width and the message text floats over its top edge in a
+            // bubble-coloured box. Preview rows never carry cards, so this
+            // runs right where the caption paints.
+            let mut float_box = None;
+            if is_preview && self.preview_large {
+                let media_area =
+                    Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), self.media));
+                let preview_at_top = self.sender.is_none()
+                    && self.reply_name.is_none()
+                    && self.document_card.is_none()
+                    && self.special_media_card.is_none()
+                    && self.poll_card.is_none()
+                    && self.voice_message.is_none();
+                let media_corners = if preview_at_top {
+                    CornerRadius { nw: corners.nw, ne: corners.ne, sw: 0, se: 0 }
+                } else {
+                    CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }
+                };
+                paint_media_box(ui, media_area, row, image, media_corners, theme);
+                media_rect = Some(media_area);
+                float_box = self.body.as_ref().map(|caption| {
+                    Rect::from_min_size(
+                        pos2(
+                            rect.left() + self.pad_x,
+                            y + PREVIEW_FLOAT_MARGIN,
+                        ),
+                        vec2(
+                            rect.width() - self.pad_x * 2.0,
+                            caption.size().y + PREVIEW_FLOAT_PAD_Y * 2.0,
+                        ),
+                    )
+                });
+                if let Some(box_rect) = float_box {
+                    p.rect_filled(
+                        box_rect,
+                        8,
+                        if row.outgoing { colors.msg_out_bg } else { colors.msg_in_bg },
+                    );
+                }
+                y += self.media + 8.0;
+            }
+
             if let Some(body) = &self.body {
-                let origin = pos2(inner_x, y);
+                let origin = float_box.map_or_else(
+                    || pos2(inner_x, y),
+                    |box_rect| {
+                        pos2(
+                            box_rect.left() + PREVIEW_FLOAT_PAD_X,
+                            box_rect.top() + PREVIEW_FLOAT_PAD_Y,
+                        )
+                    },
+                );
                 let marks = mark_rects(body, &self.marks, origin);
                 let (code_bg, spoiler_bg, bar_color, block_bg, mono_fg) = if row.outgoing {
                     (colors.code_out_bg, colors.spoiler_out_bg, colors.msg_out_reply_bar_color, colors.reply_out_bg, colors.msg_out_mono_fg)
@@ -2570,7 +2676,10 @@ impl Bubble {
                         _ => {}
                     }
                 }
-                y += body.size().y + 2.0;
+                // The large preview already advanced past photo + gap above.
+                if float_box.is_none() {
+                    y += body.size().y + 2.0;
+                }
             }
 
             if let Some(voice) = &self.voice_message {
@@ -2816,35 +2925,34 @@ impl Bubble {
             }
 
             if is_preview {
-                let ph = self.preview.iter().map(|l| l.size().y + 2.0).sum::<f32>()
-                    + 10.0
-                    + if self.media > 0.0 { self.media + 6.0 } else { 0.0 };
-                let area = Rect::from_min_size(pos2(inner_x, y), vec2(inner_w, ph));
-                let p_bg = if row.outgoing {
-                    colors.reply_out_bg
+                if self.preview_large {
+                    // Site/title/description below the photo (tdesktop).
+                    for line in &self.preview {
+                        p.galley(pos2(inner_x, y), line.clone(), colors.window_fg);
+                        y += line.size().y + 2.0;
+                    }
+                    y += 8.0;
                 } else {
-                    colors.reply_in_bg
-                };
-                p.rect_filled(area, 6, p_bg);
-                p.rect_filled(
-                    Rect::from_min_size(area.min, vec2(2.5, ph)),
-                    2,
-                    if row.outgoing { colors.msg_out_reply_bar_color } else { colors.msg_in_reply_bar_color },
-                );
-                let mut py = y + 4.0;
-                for line in &self.preview {
-                    p.galley(pos2(inner_x + 9.0, py), line.clone(), colors.window_fg);
-                    py += line.size().y + 2.0;
-                }
-                if self.media > 0.0 && album_media.is_none() {
-                    let m_area = Rect::from_min_size(
-                        pos2(inner_x + 9.0, py + 2.0),
-                        vec2((inner_w - 13.0).max(40.0), self.media),
+                    let ph = self.preview.iter().map(|l| l.size().y + 2.0).sum::<f32>() + 10.0;
+                    let area = Rect::from_min_size(pos2(inner_x, y), vec2(inner_w, ph));
+                    let p_bg = if row.outgoing {
+                        colors.reply_out_bg
+                    } else {
+                        colors.reply_in_bg
+                    };
+                    p.rect_filled(area, 6, p_bg);
+                    p.rect_filled(
+                        Rect::from_min_size(area.min, vec2(2.5, ph)),
+                        2,
+                        if row.outgoing { colors.msg_out_reply_bar_color } else { colors.msg_in_reply_bar_color },
                     );
-                    paint_media_box(ui, m_area, row, image, CornerRadius::same(8), theme);
-                    media_rect = Some(m_area);
+                    let mut py = y + 4.0;
+                    for line in &self.preview {
+                        p.galley(pos2(inner_x + 9.0, py), line.clone(), colors.window_fg);
+                        py += line.size().y + 2.0;
+                    }
+                    y += ph + 3.0;
                 }
-                y += ph + 3.0;
             }
 
             if !self.reactions.is_empty() {

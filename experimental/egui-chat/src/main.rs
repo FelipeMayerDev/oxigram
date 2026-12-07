@@ -143,6 +143,10 @@ fn main() -> eframe::Result {
     let message_search_fixture = std::env::args().any(|arg| arg == "--fixture-message-search");
     let blocked_users_fixture = std::env::args()
         .any(|arg| arg == "--fixture-settings-blocked-users");
+    let privacy_settings_fixture =
+        std::env::args().any(|arg| arg == "--fixture-settings-privacy");
+    let privacy_editor_fixture =
+        std::env::args().any(|arg| arg == "--fixture-privacy-rule-editor");
     let new_messages_fixture = std::env::args().any(|arg| arg == "--fixture-new-messages");
     let history_date_pill_fixture = std::env::args()
         .any(|arg| arg == "--fixture-history-date-pill");
@@ -164,6 +168,8 @@ fn main() -> eframe::Result {
         || settings_fixture
         || settings_sections_fixture
         || settings_language_fixture
+        || privacy_settings_fixture
+        || privacy_editor_fixture
         || selection_mode_fixture
         || sender_avatars_fixture
         || message_search_fixture
@@ -368,6 +374,10 @@ fn main() -> eframe::Result {
         "app.oxigram.egui.sender-avatars-preview"
     } else if blocked_users_fixture {
         "app.oxigram.egui.blocked-users-preview"
+    } else if privacy_editor_fixture {
+        "app.oxigram.egui.privacy-rule-editor-preview"
+    } else if privacy_settings_fixture {
+        "app.oxigram.egui.settings-privacy-preview"
     } else if responsive_columns_fixture {
         match responsive_columns_variant {
             Some("small") => "app.oxigram.egui.responsive-columns-small-preview",
@@ -525,6 +535,8 @@ fn main() -> eframe::Result {
                     poll_composer_fixture,
                     settings_fixture,
                     blocked_users_fixture,
+                    privacy_settings_fixture,
+                    privacy_editor_fixture,
                     autostart_settings_fixture,
                     new_messages_fixture,
                     history_date_pill_fixture,

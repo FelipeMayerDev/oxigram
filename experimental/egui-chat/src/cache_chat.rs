@@ -14,6 +14,7 @@ use oxigram_core::chats::Folder;
 use oxigram_core::store::chats::{self, DialogRow, MessageRow};
 use oxigram_core::{
     actions, chats as online,
+    groups,
     privacy,
     proxy::ProxyConfig,
     tg::{Telegram, UiState},
@@ -1430,6 +1431,21 @@ enum Request {
         id: i32,
         options: Vec<usize>,
     },
+    /// Creates a basic group with the chosen contacts
+    /// (`groups::create_group`); members are dialog IDs, as the contacts
+    /// list reports them.
+    CreateGroup {
+        title: String,
+        members: Vec<i64>,
+    },
+    /// Creates a channel (`groups::create_channel`); a public one also
+    /// claims `username` right after creation.
+    CreateChannel {
+        title: String,
+        description: String,
+        public: bool,
+        username: Option<String>,
+    },
 }
 
 struct PollComposer {
@@ -1495,6 +1511,115 @@ impl PollComposer {
         }
         None
     }
+}
+
+/// The drawer's "Novo grupo" wizard: group name plus a multi-select over
+/// the contacts, tdesktop's AddNewMembersBox first pass.
+struct GroupCreator {
+    title: String,
+    query: String,
+    /// Selected contacts, by dialog ID.
+    selected: HashSet<i64>,
+    waiting: bool,
+    error: Option<String>,
+}
+
+impl GroupCreator {
+    fn new() -> Self {
+        Self {
+            title: String::new(),
+            query: String::new(),
+            selected: HashSet::new(),
+            waiting: false,
+            error: None,
+        }
+    }
+
+    fn fixture() -> Self {
+        Self {
+            title: "Equipe Oxigram".into(),
+            query: String::new(),
+            selected: HashSet::from([9_000_000_001, 9_000_000_003, 9_000_000_007]),
+            waiting: false,
+            error: None,
+        }
+    }
+
+    fn validation_error(&self) -> Option<&'static str> {
+        if self.title.trim().is_empty() {
+            return Some("Escreva um nome para o grupo.");
+        }
+        if self.title.trim().chars().count() > 128 {
+            return Some("O nome pode ter até 128 caracteres.");
+        }
+        None
+    }
+}
+
+/// The drawer's "Novo canal" wizard: title, description and the public /
+/// private choice, tdesktop's CreateChannelBox first pass.
+struct ChannelCreator {
+    title: String,
+    description: String,
+    public: bool,
+    username: String,
+    waiting: bool,
+    error: Option<String>,
+}
+
+impl ChannelCreator {
+    fn new() -> Self {
+        Self {
+            title: String::new(),
+            description: String::new(),
+            public: true,
+            username: String::new(),
+            waiting: false,
+            error: None,
+        }
+    }
+
+    fn fixture() -> Self {
+        Self {
+            title: "Novidades Oxigram".into(),
+            description: "Novidades e avisos oficiais do Oxigram.".into(),
+            public: true,
+            username: "oxigram_news".into(),
+            waiting: false,
+            error: None,
+        }
+    }
+
+    /// tdesktop's rules: 5-32 characters, letters, digits and underscores,
+    /// case-insensitively unique on Telegram (checked by the server).
+    fn validation_error(&self) -> Option<&'static str> {
+        if self.title.trim().is_empty() {
+            return Some("Escreva um nome para o canal.");
+        }
+        if self.title.trim().chars().count() > 128 {
+            return Some("O nome pode ter até 128 caracteres.");
+        }
+        if self.public {
+            let username = normalize_username(&self.username);
+            if username.is_empty() {
+                return Some("Escolha um link público, ou torne o canal privado.");
+            }
+            let ok = (5..=32).contains(&username.chars().count())
+                && username.chars().next().is_some_and(|char| char.is_ascii_alphabetic())
+                && username
+                    .chars()
+                    .all(|char| char.is_ascii_alphanumeric() || char == '_');
+            if !ok {
+                return Some("O link pode ter de 5 a 32 caracteres: letras, números e _.");
+            }
+        }
+        None
+    }
+}
+
+/// Drops decoration from the link field: leading @, spaces and case.
+fn normalize_username(username: &str) -> String {
+    username.trim().trim_start_matches('@').to_lowercase()
 }
 
 struct ScheduleDialog {
@@ -1866,6 +1991,10 @@ enum Update {
     },
     /// The voted poll message with the results as Telegram reports them now.
     PollResults(Result<MessageRow, String>),
+    /// The dialog ID of the basic group Telegram created.
+    GroupCreated(Result<i64, String>),
+    /// The dialog ID of the channel Telegram created.
+    ChannelCreated(Result<i64, String>),
 }
 
 #[derive(Clone)]
@@ -3615,6 +3744,7 @@ fn fixture_message(peer: i64, id: i32, text: &str, date: i64) -> MessageRow {
         reactions: Vec::new(),
         reply_to_id: (id == 14).then_some(11),
         comments: 0,
+        views: 0,
         entities: Vec::new(),
         web: None,
         buttons: Vec::new(),
@@ -3675,8 +3805,22 @@ fn service_messages_fixture_data(channel: bool) -> (DialogRow, Vec<MessageRow>) 
             row
         })
         .collect::<Vec<_>>();
+    // The channel variant also carries regular posts whose rows bring the
+    // view counters the bubble meta renders (eye + count).
+    let mut history = history;
+    if channel {
+        for (id, views, text) in [
+            (4, 12_418, "Oxigram 2.4 disponível para todos: visualizador de mídia em tela cheia."),
+            (5, 8_063, "A busca global agora cobre também as conversas arquivadas."),
+            (6, 1_247, "O contador de visualizações entrou no ar."),
+        ] {
+            let mut row = fixture_message(peer, id, text, FIXTURE_NOW + i64::from(id - 3) * 300);
+            row.views = views;
+            history.push(row);
+        }
+    }
     dialog.last_text = history.last().map_or_else(String::new, |row| row.text.clone());
-    dialog.last_date = FIXTURE_NOW;
+    dialog.last_date = history.last().map_or(FIXTURE_NOW, |row| row.date);
     dialog.last_outgoing = history.last().is_some_and(|row| row.outgoing);
     dialog.last_id = history.last().map_or(0, |row| row.id);
     (dialog, history)
@@ -3941,6 +4085,113 @@ fn audio_playback_fixture_data() -> (DialogRow, Vec<MessageRow>) {
     (dialog, vec![voice, audio])
 }
 
+/// Album ratio layouts plus the round voice bubble: a 2-, 3- and 4-photo
+/// album (the 4-photo one with a video cell), a 5-photo album behind the
+/// "+N" overflow tile, and round voices beside an unchanged rectangular
+/// audio card.
+fn album_voice_fixture_data() -> (DialogRow, Vec<MessageRow>) {
+    const PEER: i64 = -84;
+    const FIXTURE_NOW: i64 = 1_797_500_000;
+
+    let media = |id: i32,
+                     grouped: &str,
+                     kind: &str,
+                     width: i32,
+                     height: i32,
+                     date: i64,
+                     outgoing: bool| {
+        let mut row = fixture_message(PEER, id, "", date);
+        row.kind = kind.into();
+        row.image_w = width;
+        row.image_h = height;
+        row.grouped_id = Some(grouped.into());
+        row.sender_id = Some(if outgoing { -71 } else { -84 });
+        row.sender_name = if outgoing { "Você" } else { "Marina" }.into();
+        row.outgoing = outgoing;
+        row.reply_to_id = None;
+        row
+    };
+
+    // Two square-ish photos: equal halves side by side.
+    let two_a = media(1, "g1", "photo", 1600, 1200, FIXTURE_NOW - 400, false);
+    let two_b = media(2, "g1", "photo", 1080, 1350, FIXTURE_NOW - 400, false);
+    // Wide lead photo on top, two photos below (tdesktop groups
+    // photo/video only, so the album stays all-photo).
+    let three_a = media(3, "g2", "photo", 1920, 1080, FIXTURE_NOW - 300, true);
+    let three_b = media(4, "g2", "photo", 800, 1000, FIXTURE_NOW - 300, true);
+    let mut three_c = media(5, "g2", "photo", 1200, 1600, FIXTURE_NOW - 300, true);
+    three_c.text = "Fotos do evento de ontem 📸".into();
+    // Wide lead on top, photo + video + photo below (duration chip on the video).
+    let four_a = media(6, "g3", "photo", 1920, 1080, FIXTURE_NOW - 200, false);
+    let four_b = media(7, "g3", "photo", 1080, 1080, FIXTURE_NOW - 200, false);
+    let mut four_c = media(8, "g3", "video", 1280, 720, FIXTURE_NOW - 200, false);
+    four_c.duration = 37;
+    let four_d = media(9, "g3", "photo", 1600, 900, FIXTURE_NOW - 200, false);
+    // Five photos: four visible cells behind the "+1" overflow tile.
+    let five = (10..=14)
+        .map(|id| media(id, "g4", "photo", 1000, 1000, FIXTURE_NOW - 100, false))
+        .collect::<Vec<_>>();
+
+    let mut voice_in = fixture_message(PEER, 16, "", FIXTURE_NOW - 60);
+    voice_in.kind = "voice".into();
+    voice_in.file_name = "voice-in.wav".into();
+    voice_in.file_size = AUDIO_SAMPLE.len() as i64;
+    voice_in.playable = true;
+    voice_in.duration = 7;
+    voice_in.waveform = vec![0x42, 0xA1, 0x5C, 0xE3, 0x39, 0x87, 0xD2, 0x4A, 0xBC, 0x51];
+    voice_in.sender_id = Some(-84);
+    voice_in.sender_name = "Marina".into();
+    voice_in.outgoing = false;
+
+    let mut voice_out = fixture_message(PEER, 17, "", FIXTURE_NOW - 30);
+    voice_out.kind = "voice".into();
+    voice_out.file_name = "voice-out.wav".into();
+    voice_out.file_size = AUDIO_SAMPLE.len() as i64;
+    voice_out.playable = true;
+    voice_out.duration = 42;
+    voice_out.waveform = vec![0x1F, 0x64, 0x8C, 0x2A, 0xD5, 0x73, 0x90, 0x3B, 0xE1, 0x55];
+    voice_out.sender_id = Some(-71);
+    voice_out.sender_name = "Você".into();
+    voice_out.outgoing = true;
+
+    let mut audio = fixture_message(PEER, 18, "Áudio sintético", FIXTURE_NOW);
+    audio.kind = "audio".into();
+    audio.file_name = "tone-demo.wav".into();
+    audio.track = "Sinal de demonstração".into();
+    audio.file_size = AUDIO_SAMPLE.len() as i64;
+    audio.playable = true;
+    audio.duration = 4;
+
+    let dialog = DialogRow {
+        id: PEER,
+        kind: "user".into(),
+        title: "Marina · mídias de demonstração".into(),
+        last_text: audio.text.clone(),
+        last_date: FIXTURE_NOW,
+        last_outgoing: false,
+        last_id: audio.id,
+        unread: 0,
+        read_inbox: Some(0),
+        details: Default::default(),
+        pinned: false,
+        archived: false,
+        photo_id: None,
+        read_outbox: 0,
+        unread_reactions: 0,
+        muted: false,
+        contact: true,
+        bot: false,
+        presence: None,
+        can_post: true,
+    };
+    let mut history = vec![
+        two_a, two_b, three_a, three_b, three_c, four_a, four_b, four_c, four_d,
+        voice_in, voice_out, audio,
+    ];
+    history.splice(9..9, five);
+    (dialog, history)
+}
+
 fn worker(
     ctx: egui::Context,
     live: bool,
@@ -4086,7 +4337,9 @@ fn worker(
                 | Request::SignOut
                 | Request::Discussion { .. }
                 | Request::DiscussionRoot { .. }
-                | Request::PollVote { .. } => continue,
+                | Request::PollVote { .. }
+                | Request::CreateGroup { .. }
+                | Request::CreateChannel { .. } => continue,
                 Request::Image { key, original } => Update::Image(
                     key,
                     profile
@@ -4246,6 +4499,8 @@ fn online_worker(
             return;
         }
     };
+    // Animated stickers fetch their `.tgs` files through these handles.
+    crate::sticker_anim::init(telegram.clone(), runtime.handle().clone());
     telegram.ui.attach(Box::new(sink.clone()));
     let mut connected = false;
     for request in requests {
@@ -4540,6 +4795,29 @@ fn online_worker(
                     .map_err(live_error);
                 sink.publish(Update::Contacts(contacts));
             }
+            Request::CreateGroup { title, members } => {
+                let result = runtime
+                    .block_on(groups::create_group(&telegram, &title, &members))
+                    .map_err(live_error);
+                sink.publish(Update::GroupCreated(result));
+            }
+            Request::CreateChannel {
+                title,
+                description,
+                public,
+                username,
+            } => {
+                let result = runtime
+                    .block_on(groups::create_channel(
+                        &telegram,
+                        &title,
+                        &description,
+                        false,
+                        public.then(|| username.as_deref()).flatten(),
+                    ))
+                    .map_err(live_error);
+                sink.publish(Update::ChannelCreated(result));
+            }
             Request::BlockedUsers => {
                 let users = runtime
                     .block_on(online::blocked_users(&telegram))
@@ -4669,6 +4947,31 @@ fn online_worker(
                 before,
                 rows: runtime
                     .block_on(online::history(&telegram, peer, before, PAGE_SIZE))
+                    .map(|mut rows| {
+                        // Channel posts land with their counters; the batched
+                        // views fetch (one call per 100 ids) refreshes them
+                        // and counts this account as a viewer, as tdesktop
+                        // does for the posts on screen.
+                        let ids = rows
+                            .iter()
+                            .filter(|row| row.views > 0)
+                            .map(|row| row.id)
+                            .collect::<Vec<_>>();
+                        if !ids.is_empty() {
+                            if let Ok(views) =
+                                runtime.block_on(online::message_views(&telegram, peer, &ids))
+                            {
+                                for row in &mut rows {
+                                    if let Some((_, count)) =
+                                        views.iter().find(|(id, _)| *id == row.id)
+                                    {
+                                        row.views = *count;
+                                    }
+                                }
+                            }
+                        }
+                        rows
+                    })
                     .map_err(live_error),
             }),
             Request::Send {
@@ -6956,11 +7259,19 @@ impl PickerState {
                                         )]
                                     };
                                 let mut found = false;
-                                for (texture, label, placeholder) in fixtures {
+                                for (tile, (texture, label, placeholder)) in
+                                    fixtures.into_iter().enumerate()
+                                {
                                     if !query.is_empty() && !label.to_lowercase().contains(&query) {
                                         continue;
                                     }
                                     found = true;
+                                    let texture =
+                                        if tab == PickerTab::Stickers {
+                                            crate::sticker_anim::fixture_frame(ui.ctx(), tile, texture)
+                                        } else {
+                                            texture
+                                        };
                                     picker_tile(
                                         ui,
                                         texture.as_ref(),
@@ -7093,12 +7404,20 @@ impl PickerState {
     ) {
         ui.horizontal_wrapped(|ui| {
             for (index, asset) in assets.iter().enumerate() {
-                let texture = self.thumbnails.get(&asset.id).cloned();
+                let mut texture = self.thumbnails.get(&asset.id).cloned();
                 if texture.is_none()
                     && self.pending_thumbnails.insert(asset.id)
                     && request.send(Request::PickerThumbnail(asset.clone())).is_err()
                 {
                     self.pending_thumbnails.remove(&asset.id);
+                }
+                if tab == PickerTab::Stickers {
+                    texture = crate::sticker_anim::panel_frame(
+                        ui.ctx(),
+                        asset,
+                        PICKER_TILE_SIZE,
+                        texture,
+                    );
                 }
                 let label = if asset.label.is_empty() {
                     format!("{} {}", tab.label(), index + 1)
@@ -7474,6 +7793,12 @@ pub struct CacheChat {
     /// click, as tdesktop keeps failed messages until retried or deleted.
     failed_sends: HashMap<i64, FailedSend>,
     poll_composer: Option<PollComposer>,
+    /// The drawer's "Novo grupo" wizard, when open.
+    group_creator: Option<GroupCreator>,
+    /// The drawer's "Novo canal" wizard, when open.
+    channel_creator: Option<ChannelCreator>,
+    group_creator_fixture: bool,
+    channel_creator_fixture: bool,
     sending_closed_edit_draft: Option<i64>,
     voice: Option<VoiceDraft>,
     voice_sequence: u64,
@@ -7811,6 +8136,9 @@ impl CacheChat {
         send_states_fixture: bool,
         sender_avatars_fixture: bool,
         message_search_fixture: bool,
+        album_voice_fixture: bool,
+        group_creator_fixture: bool,
+        channel_creator_fixture: bool,
         light_theme_fixture: bool,
     ) -> Self {
         let mut shortcut_bindings = if shortcut_editor_fixture {
@@ -7920,8 +8248,10 @@ impl CacheChat {
             || settings_language_fixture
             || selection_mode_fixture
             || send_states_fixture
-            || sender_avatars_fixture;
-        let sticker_fixture_without_isolated_home = sticker_history_fixture
+            || sender_avatars_fixture
+            || album_voice_fixture
+            || group_creator_fixture
+            || channel_creator_fixture;        let sticker_fixture_without_isolated_home = sticker_history_fixture
             && std::env::var_os("OXIGRAM_HOME").is_none();
         let local_cache_root = if viewer_filmstrip_fixture {
             Some(viewer_filmstrip_cache_root())
@@ -7998,6 +8328,13 @@ impl CacheChat {
         } else {
             None
         };
+        // Voice samples for the album/voice fixture, written before the
+        // cache root moves into the app.
+        let album_voice_files = if album_voice_fixture {
+            local_cache_root.as_ref().map(|root| root.join("files"))
+        } else {
+            None
+        };
         let sticker_history_fixture_error = if sticker_history_fixture {
             if sticker_fixture_without_isolated_home {
                 Some("Defina OXIGRAM_HOME isolado para preparar o sticker sintético.".to_owned())
@@ -8015,8 +8352,12 @@ impl CacheChat {
         };
         let notification_preferences = NotificationPreferences {
             enabled: preferences.desktop_notifications,
+            private_chats: preferences.notification_private_chats,
+            groups: preferences.notification_groups,
+            channels: preferences.notification_channels,
             show_sender: preferences.notification_sender,
             show_preview: preferences.message_preview,
+            sound: preferences.notification_sound,
             include_muted: preferences.include_muted_chats,
         };
         crate::notifications::set_mute_all(preferences.mute_all);
@@ -8083,6 +8424,10 @@ impl CacheChat {
             send_as_fixture_popup_pending: send_as_fixture,
             poll_composer_fixture,
             scheduled_message_fixture,
+            group_creator: None,
+            channel_creator: None,
+            group_creator_fixture,
+            channel_creator_fixture,
             schedule_dialog: None,
             scheduled: None,
             scheduled_window_open: false,
@@ -8766,6 +9111,39 @@ impl CacheChat {
             app.history_latest_id = app.history.last().map(|row| row.id);
             app.filter();
             app.more = false;
+        } else if album_voice_fixture {
+            let (dialog, history) = album_voice_fixture_data();
+            app.peer = Some(dialog.id);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            app.filter();
+            app.more = false;
+            // The synthetic albums share the bundled photo; the cells are
+            // what differ (tdesktop ratio layouts per the row metadata).
+            if let Ok(image) = image::load_from_memory(include_bytes!("../fixtures/preview.jpg")) {
+                let texture = ctx.load_texture(
+                    "sintético de álbum",
+                    color_image(image.to_rgba8()),
+                    TextureOptions::LINEAR,
+                );
+                for row in app.history.iter().filter(|row| {
+                    matches!(row.kind.as_str(), "photo" | "gif" | "video")
+                }) {
+                    let key = (row.peer_id, row.id);
+                    app.pictures.entries.insert(key, Some(texture.clone()));
+                    app.pictures.order.push_back(key);
+                }
+            }
+            // Cached voice samples so the round bubbles show a play button
+            // and the speed pick (same mechanism as the audio fixture).
+            if let Some(files) = &album_voice_files {
+                let _ = std::fs::create_dir_all(files);
+                for id in [16, 17] {
+                    let _ = std::fs::write(files.join(format!("-84_{id}.wav")), AUDIO_SAMPLE);
+                }
+            }
         } else if sticker_history_fixture {
             let (dialog, history) = sticker_history_fixture_data();
             let peer = dialog.id;
@@ -9068,6 +9446,14 @@ impl CacheChat {
             app.contacts = contacts_fixture_data();
             app.contacts_loaded = true;
             app.contacts_open = true;
+        }
+        if group_creator_fixture {
+            app.contacts = contacts_fixture_data();
+            app.contacts_loaded = true;
+            app.group_creator = Some(GroupCreator::fixture());
+        }
+        if channel_creator_fixture {
+            app.channel_creator = Some(ChannelCreator::fixture());
         }
         if global_search_fixture {
             let (fixture_chats, fixture_messages) = global_search_fixture_data();
@@ -10142,6 +10528,65 @@ impl CacheChat {
             self.contacts_loading = false;
             self.contacts_error = Some("Não foi possível carregar os contatos.".into());
         }
+    }
+
+    /// The drawer's "Novo grupo" wizard; it reuses the contacts data path
+    /// for the member multi-select.
+    fn open_group_creator(&mut self) {
+        self.drawer_open = false;
+        self.group_creator = Some(GroupCreator::new());
+        self.request_contacts();
+    }
+
+    /// The drawer's "Novo canal" wizard.
+    fn open_channel_creator(&mut self) {
+        self.drawer_open = false;
+        self.channel_creator = Some(ChannelCreator::new());
+    }
+
+    /// Shows the chat Telegram just created, tdesktop-style: the row joins
+    /// the list on top and the chat opens right away. The real row (photo,
+    /// preview, unread) arrives with the next dialog refresh.
+    fn open_created_chat(&mut self, peer: i64, kind: &str, title: &str) {
+        self.contacts_open = false;
+        self.archived = false;
+        self.active_folder = None;
+        self.chat_filter = ChatListFilter::All;
+        self.search.clear();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs() as i64)
+            .unwrap_or_default();
+        if let Some(existing) = self.dialogs.iter_mut().find(|row| row.id == peer) {
+            existing.title = title.to_owned();
+            existing.contact = false;
+        } else {
+            self.dialogs.push(DialogRow {
+                id: peer,
+                kind: kind.to_owned(),
+                title: title.to_owned(),
+                last_text: String::new(),
+                last_date: now,
+                last_outgoing: false,
+                last_id: 0,
+                unread: 0,
+                read_inbox: Some(0),
+                details: Default::default(),
+                pinned: false,
+                archived: false,
+                photo_id: None,
+                read_outbox: 0,
+                unread_reactions: 0,
+                muted: false,
+                contact: false,
+                bot: false,
+                presence: None,
+                can_post: true,
+            });
+        }
+        self.filter();
+        self.open(peer);
+        self.request_dialogs();
     }
 
 
@@ -11845,6 +12290,46 @@ impl CacheChat {
                     Ok(row) => self.upsert(row),
                     Err(error) => self.error = Some(error),
                 },
+                Update::GroupCreated(result) => match result {
+                    Ok(peer) => {
+                        let title = self
+                            .group_creator
+                            .as_ref()
+                            .map(|form| form.title.trim().to_owned())
+                            .unwrap_or_default();
+                        self.group_creator = None;
+                        self.open_created_chat(peer, "group", &title);
+                        self.notify(format!("Grupo “{title}” criado."));
+                    }
+                    Err(error) => {
+                        if let Some(form) = self.group_creator.as_mut() {
+                            form.waiting = false;
+                            form.error = Some(error);
+                        } else {
+                            self.error = Some(error);
+                        }
+                    }
+                },
+                Update::ChannelCreated(result) => match result {
+                    Ok(peer) => {
+                        let title = self
+                            .channel_creator
+                            .as_ref()
+                            .map(|form| form.title.trim().to_owned())
+                            .unwrap_or_default();
+                        self.channel_creator = None;
+                        self.open_created_chat(peer, "channel", &title);
+                        self.notify(format!("Canal “{title}” criado."));
+                    }
+                    Err(error) => {
+                        if let Some(form) = self.channel_creator.as_mut() {
+                            form.waiting = false;
+                            form.error = Some(error);
+                        } else {
+                            self.error = Some(error);
+                        }
+                    }
+                },
                 Update::Event(events) => {
                     for event in events {
                         self.event(event);
@@ -12287,6 +12772,7 @@ impl CacheChat {
             reactions: Vec::new(),
             reply_to_id: reply,
             comments: 0,
+            views: 0,
             entities: Vec::new(),
             web: None,
             buttons: Vec::new(),
@@ -14581,6 +15067,359 @@ impl CacheChat {
         }
     }
 
+    /// The drawer's "Novo grupo" wizard: name the group and pick members
+    /// from the contacts, then `messages.createChat` through the core.
+    fn group_creator_window(&mut self, ctx: &egui::Context) {
+        let fixture = self.group_creator_fixture;
+        let live = self.live;
+        let connected = self.connected;
+        let loading = self.contacts_loading;
+        let contacts_error = self.contacts_error.clone();
+        let Some(form) = self.group_creator.as_mut() else {
+            return;
+        };
+        let theme = crate::theme::current(ctx);
+        let colors = theme.colors;
+        let validation_error = form.validation_error();
+        let can_create = !fixture
+            && live
+            && connected
+            && !form.waiting
+            && !loading
+            && validation_error.is_none()
+            && !form.selected.is_empty();
+
+        let modal = egui::Modal::new(egui::Id::unique("group_creator")).show(ctx, |ui| {
+            ui.set_width(460.0);
+            ui.heading("Novo grupo");
+            ui.add_space(4.0);
+            ui.label("Nome do grupo");
+            ui.add_enabled_ui(!form.waiting, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.title)
+                        .hint_text("Ex.: Equipe de projeto")
+                        .char_limit(128)
+                        .desired_width(f32::INFINITY),
+                );
+            });
+            ui.add_space(10.0);
+
+            // tdesktop's AddNewMembersBox: the contacts, searchable, with a
+            // checkbox per row.
+            ui.horizontal(|ui| {
+                ui.label("Membros");
+                let count = form.selected.len();
+                if count > 0 {
+                    let label = if count == 1 {
+                        "1 selecionado".to_owned()
+                    } else {
+                        format!("{count} selecionados")
+                    };
+                    ui.label(egui::RichText::new(label).color(colors.window_sub_text_fg));
+                }
+            });
+            if !form.waiting {
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.query)
+                        .hint_text("Buscar por nome ou nome de usuário")
+                        .desired_width(f32::INFINITY),
+                );
+            }
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical()
+                .id_salt("group-creator-members")
+                .max_height(260.0)
+                .auto_shrink([false, true])
+                .show(ui, |ui| {
+                    if loading && self.contacts.is_empty() {
+                        ui.add_space(30.0);
+                        ui.vertical_centered(|ui| {
+                            ui.spinner();
+                            ui.add_space(8.0);
+                            ui.label(
+                                egui::RichText::new("Carregando contatos…")
+                                    .color(colors.dialogs_text_fg),
+                            );
+                        });
+                        return;
+                    }
+                    if let Some(error) = &contacts_error {
+                        ui.add_space(20.0);
+                        ui.vertical_centered(|ui| {
+                            ui.label(egui::RichText::new(error).color(colors.dialogs_text_fg));
+                        });
+                        return;
+                    }
+                    let query = form.query.trim().to_lowercase();
+                    let mut visible: Vec<_> = self
+                        .contacts
+                        .iter()
+                        .filter(|contact| {
+                            query.is_empty()
+                                || contact.title.to_lowercase().contains(&query)
+                                || contact.username.as_deref().is_some_and(|username| {
+                                    username.to_lowercase().contains(&query)
+                                })
+                        })
+                        .cloned()
+                        .collect();
+                    sort_contacts(&mut visible);
+                    if visible.is_empty() {
+                        ui.add_space(20.0);
+                        ui.vertical_centered(|ui| {
+                            ui.label(
+                                egui::RichText::new(if query.is_empty() {
+                                    "Nenhum contato encontrado"
+                                } else {
+                                    "Nenhum contato corresponde à busca"
+                                })
+                                .color(colors.dialogs_text_fg),
+                            );
+                        });
+                        return;
+                    }
+                    for contact in &visible {
+                        let selected = form.selected.contains(&contact.id);
+                        let (rect, response) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), 44.0),
+                            if form.waiting {
+                                egui::Sense::hover()
+                            } else {
+                                egui::Sense::click()
+                            },
+                        );
+                        response.widget_info(|| {
+                            egui::WidgetInfo::selected(
+                                egui::Role::Button,
+                                !form.waiting,
+                                selected,
+                                &contact.title,
+                            )
+                        });
+                        if response.hovered() {
+                            ui.painter().rect_filled(rect, 7, colors.dialogs_bg_over);
+                        }
+                        let center = pos2(rect.left() + 20.0, rect.center().y);
+                        appearance::draw_initials_avatar(
+                            &ui.painter().with_clip_rect(rect),
+                            center,
+                            16.0,
+                            contact.id,
+                            &contact.title,
+                        );
+                        ui.painter().text(
+                            pos2(rect.left() + 50.0, rect.center().y),
+                            Align2::LEFT_CENTER,
+                            &contact.title,
+                            appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_NAME),
+                            colors.window_fg,
+                        );
+                        // The checkbox at the right edge, tdesktop-style.
+                        let box_center = pos2(rect.right() - 18.0, rect.center().y);
+                        if selected {
+                            ui.painter().circle_filled(box_center, 10.0, colors.active_button_bg);
+                            ui.painter().text(
+                                box_center,
+                                Align2::CENTER_CENTER,
+                                "✓",
+                                egui::FontId::proportional(13.0),
+                                colors.selection_bar_fg,
+                            );
+                        } else {
+                            ui.painter().circle_stroke(
+                                box_center,
+                                9.0,
+                                egui::Stroke::new(1.5, colors.window_sub_text_fg),
+                            );
+                        }
+                        if response.clicked() {
+                            if selected {
+                                form.selected.remove(&contact.id);
+                            } else {
+                                form.selected.insert(contact.id);
+                            }
+                        }
+                    }
+                });
+
+            if let Some(error) = validation_error {
+                ui.colored_label(colors.attention_button_fg, error);
+            }
+            if let Some(error) = &form.error {
+                ui.colored_label(colors.attention_button_fg, error);
+            }
+            if fixture {
+                ui.weak("Prévia sintética · a criação está desativada.");
+            } else if !live || !connected {
+                ui.weak("Conecte-se para criar o grupo.");
+            } else if form.selected.is_empty() && validation_error.is_none() {
+                ui.weak("Selecione ao menos um contato.");
+            }
+
+            let mut submission = None;
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(!form.waiting, egui::Button::new("Cancelar"))
+                    .clicked()
+                {
+                    ui.close();
+                }
+                let label = if form.waiting {
+                    "Criando…"
+                } else {
+                    "Criar grupo"
+                };
+                if ui.add_enabled(can_create, egui::Button::new(label)).clicked() {
+                    submission = Some((
+                        form.title.trim().to_owned(),
+                        form.selected.iter().copied().collect::<Vec<_>>(),
+                    ));
+                }
+            });
+            submission
+        });
+        let should_close = modal.should_close() && !form.waiting;
+        let submission = modal.inner;
+        if should_close {
+            self.group_creator = None;
+            return;
+        }
+        if let Some((title, members)) = submission {
+            match self.request.send(Request::CreateGroup { title, members }) {
+                Ok(()) => {
+                    form.waiting = true;
+                    form.error = None;
+                }
+                Err(error) => form.error = Some(format!("Não foi possível criar: {error}")),
+            }
+        }
+    }
+
+    /// The drawer's "Novo canal" wizard: title, description, public link
+    /// (`channels.createChannel` + `channels.updateUsername`) or private.
+    fn channel_creator_window(&mut self, ctx: &egui::Context) {
+        let fixture = self.channel_creator_fixture;
+        let live = self.live;
+        let connected = self.connected;
+        let Some(form) = self.channel_creator.as_mut() else {
+            return;
+        };
+        let theme = crate::theme::current(ctx);
+        let colors = theme.colors;
+        let validation_error = form.validation_error();
+        let can_create =
+            !fixture && live && connected && !form.waiting && validation_error.is_none();
+
+        let modal = egui::Modal::new(egui::Id::unique("channel_creator")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.heading("Novo canal");
+            ui.add_space(4.0);
+            ui.label("Nome do canal");
+            ui.add_enabled_ui(!form.waiting, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.title)
+                        .hint_text("Ex.: Novidades")
+                        .char_limit(128)
+                        .desired_width(f32::INFINITY),
+                );
+            });
+            ui.add_space(8.0);
+            ui.label("Descrição");
+            ui.add_enabled_ui(!form.waiting, |ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut form.description)
+                        .hint_text("Opcional · até 255 caracteres")
+                        .char_limit(255)
+                        .desired_width(f32::INFINITY),
+                );
+            });
+            ui.add_space(8.0);
+            // tdesktop's CreateChannelBox: the public link only exists while
+            // the channel is public; private ones are invite-only.
+            ui.add_enabled_ui(!form.waiting, |ui| {
+                ui.checkbox(&mut form.public, "Link público (@nome)");
+            });
+            if form.public && !form.waiting {
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("@").color(colors.window_sub_text_fg),
+                    );
+                    ui.add(
+                        egui::TextEdit::singleline(&mut form.username)
+                            .hint_text("nomedocanal")
+                            .char_limit(32)
+                            .desired_width(f32::INFINITY),
+                    );
+                });
+                ui.label(
+                    egui::RichText::new(
+                        "Qualquer pessoa poderá encontrar o canal pelo link; sem link, ele fica privado.",
+                    )
+                    .size(theme.typography.small)
+                    .color(colors.window_sub_text_fg),
+                );
+            }
+
+            if let Some(error) = validation_error {
+                ui.colored_label(colors.attention_button_fg, error);
+            }
+            if let Some(error) = &form.error {
+                ui.colored_label(colors.attention_button_fg, error);
+            }
+            if fixture {
+                ui.weak("Prévia sintética · a criação está desativada.");
+            } else if !live || !connected {
+                ui.weak("Conecte-se para criar o canal.");
+            }
+
+            let mut submission = None;
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(!form.waiting, egui::Button::new("Cancelar"))
+                    .clicked()
+                {
+                    ui.close();
+                }
+                let label = if form.waiting {
+                    "Criando…"
+                } else {
+                    "Criar canal"
+                };
+                if ui.add_enabled(can_create, egui::Button::new(label)).clicked() {
+                    let title = form.title.trim().to_owned();
+                    let description = form.description.trim().to_owned();
+                    let public = form.public;
+                    let username = public
+                        .then(|| normalize_username(&form.username))
+                        .filter(|username| !username.is_empty());
+                    submission = Some((title, description, public, username));
+                }
+            });
+            submission
+        });
+        let should_close = modal.should_close() && !form.waiting;
+        let submission = modal.inner;
+        if should_close {
+            self.channel_creator = None;
+            return;
+        }
+        if let Some((title, description, public, username)) = submission {
+            let request = Request::CreateChannel {
+                title,
+                description,
+                public,
+                username,
+            };
+            match self.request.send(request) {
+                Ok(()) => {
+                    form.waiting = true;
+                    form.error = None;
+                }
+                Err(error) => form.error = Some(format!("Não foi possível criar: {error}")),
+            }
+        }
+    }
+
     fn schedule_message_window(&mut self, ctx: &egui::Context) {
         let Some(mut schedule) = self.schedule_dialog.take() else {
             return;
@@ -14959,6 +15798,8 @@ impl CacheChat {
     fn action_windows(&mut self, ctx: &egui::Context) {
         self.schedule_message_window(ctx);
         self.scheduled_messages_window(ctx);
+        self.group_creator_window(ctx);
+        self.channel_creator_window(ctx);
         if self.search_open
             && let Some(peer) = self.peer
         {
@@ -17034,17 +17875,45 @@ impl CacheChat {
                                     ui.separator();
                                     notification_preferences_changed |= notification_option(
                                         ui,
-                                        &mut self.notification_preferences.show_sender,
-                                        "Show sender name",
-                                        "Include the sender name in message alerts.",
+                                        &mut self.notification_preferences.private_chats,
+                                        "Private chats",
+                                        "Alerts for one-on-one conversations.",
+                                        theme.colors.dialogs_text_fg,
+                                    );
+                                    notification_preferences_changed |= notification_option(
+                                        ui,
+                                        &mut self.notification_preferences.groups,
+                                        "Groups",
+                                        "Alerts for messages posted in groups.",
+                                        theme.colors.dialogs_text_fg,
+                                    );
+                                    notification_preferences_changed |= notification_option(
+                                        ui,
+                                        &mut self.notification_preferences.channels,
+                                        "Channels",
+                                        "Alerts for posts in channels.",
                                         theme.colors.dialogs_text_fg,
                                     );
                                     ui.separator();
                                     notification_preferences_changed |= notification_option(
                                         ui,
+                                        &mut self.notification_preferences.show_sender,
+                                        "Show sender name",
+                                        "Include the sender name in message alerts.",
+                                        theme.colors.dialogs_text_fg,
+                                    );
+                                    notification_preferences_changed |= notification_option(
+                                        ui,
                                         &mut self.notification_preferences.show_preview,
                                         "Message preview",
                                         "Show message text in desktop alerts.",
+                                        theme.colors.dialogs_text_fg,
+                                    );
+                                    notification_preferences_changed |= notification_option(
+                                        ui,
+                                        &mut self.notification_preferences.sound,
+                                        "Notification sound",
+                                        "Let the desktop play its new-message sound.",
                                         theme.colors.dialogs_text_fg,
                                     );
                                     ui.separator();
@@ -17701,30 +18570,36 @@ impl CacheChat {
                             .auto_shrink([false, false])
                             .show(ui, |ui| {
                                 ui.set_width(DRAWER_WIDTH);
-                                let response = drawer_row(
+                                if drawer_row(
                                     ui,
                                     "drawer-new-group",
                                     Icon::Group,
                                     "Novo grupo",
-                                    false,
-                                    Some("Indisponível"),
+                                    can_interact,
+                                    None,
                                     false,
                                     opacity,
-                                    Some("Criação de grupos não está disponível nesta visualização."),
-                                );
-                                drop(response);
-                                let response = drawer_row(
+                                    None,
+                                )
+                                .clicked()
+                                {
+                                    self.open_group_creator();
+                                }
+                                if drawer_row(
                                     ui,
                                     "drawer-new-channel",
                                     Icon::Channel,
                                     "Novo canal",
-                                    false,
-                                    Some("Indisponível"),
+                                    can_interact,
+                                    None,
                                     false,
                                     opacity,
-                                    Some("Criação de canais não está disponível nesta visualização."),
-                                );
-                                drop(response);
+                                    None,
+                                )
+                                .clicked()
+                                {
+                                    self.open_channel_creator();
+                                }
                                 let archived_shortcut = self
                                     .shortcut_binding(crate::shortcuts::ShortcutAction::OpenArchivedChats)
                                     .display_label();
@@ -23658,9 +24533,17 @@ impl eframe::App for CacheChat {
                     self.peer.is_some(),
                 )
             };
+            // The header's bottom edge inside the history column, pushed down
+            // by the connection bar while the connection is busy.
+            let header_bottom = theme.metrics.top_bar_height
+                + if self.connection_activity.is_some() {
+                    CONNECTION_STATUS_BAR_HEIGHT
+                } else {
+                    0.0
+                };
             match columns.mode {
                 crate::layout::ColumnMode::Small => {
-                    egui::CentralPanel::default()
+                    let history = egui::CentralPanel::default()
                         .frame(egui::Frame::new().fill(theme.colors.window_bg))
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
@@ -23677,6 +24560,14 @@ impl eframe::App for CacheChat {
                                 self.chats(ui);
                             }
                         });
+                    if columns.history && !self.global_search_open {
+                        draw_header_shadow(
+                            ui.painter(),
+                            history.response.rect,
+                            header_bottom,
+                            theme.colors.shell_shadow_fg,
+                        );
+                    }
                 }
                 crate::layout::ColumnMode::Medium | crate::layout::ColumnMode::Big => {
                     let show_info = columns.info && self.peer.is_some();
@@ -23709,18 +24600,24 @@ impl eframe::App for CacheChat {
                         info_rect = Some(info.response.rect);
                     }
                     if columns.history {
-                        egui::CentralPanel::default()
+                        let history = egui::CentralPanel::default()
                             .frame(egui::Frame::new().fill(theme.colors.history_bg))
                             .show(ui, |ui| self.show_conversation(ui, false, can_open_info));
+                        draw_header_shadow(
+                            ui.painter(),
+                            history.response.rect,
+                            header_bottom,
+                            theme.colors.shell_shadow_fg,
+                        );
                     }
-                    // tdesktop's `windowShadowFg` 1px separators between the columns.
-                    let shadow =
-                        egui::Stroke::new(1.0, theme.colors.window_shadow_fg.gamma_multiply(0.45));
+                    // tdesktop's `windowShadowFg` shadows between the columns,
+                    // drawn as soft gradients of the translucent token.
+                    let shadow = theme.colors.shell_shadow_fg;
                     if let Some(rect) = list_rect {
-                        ui.painter().vline(rect.right() - 0.5, rect.y_range(), shadow);
+                        edge_shadow(ui.painter(), rect, true, shadow);
                     }
                     if let Some(rect) = info_rect {
-                        ui.painter().vline(rect.left() + 0.5, rect.y_range(), shadow);
+                        edge_shadow(ui.painter(), rect, false, shadow);
                     }
                 }
             }
@@ -23780,6 +24677,10 @@ impl eframe::App for CacheChat {
                 interface_scale: self.interface_scale_preference,
                 proxies: self.proxy_entries.clone(),
                 desktop_notifications: self.notification_preferences.enabled,
+                notification_private_chats: self.notification_preferences.private_chats,
+                notification_groups: self.notification_preferences.groups,
+                notification_channels: self.notification_preferences.channels,
+                notification_sound: self.notification_preferences.sound,
                 notification_sender: self.notification_preferences.show_sender,
                 message_preview: self.notification_preferences.show_preview,
                 include_muted_chats: self.notification_preferences.include_muted,
@@ -23791,6 +24692,54 @@ impl eframe::App for CacheChat {
         );
         eframe::set_value(storage, SEARCH_RECENTS_KEY, &self.global_recents);
     }
+}
+
+/// Height of `connection_status_bar`, which sits above the chat header.
+const CONNECTION_STATUS_BAR_HEIGHT: f32 = 26.0;
+/// Spread of the tdesktop-style column and header shadows, in points.
+const SHELL_SHADOW_SPREAD: f32 = 10.0;
+
+/// tdesktop's soft shadow under the chat header. The header sits at the top
+/// of the history column, `header_bottom` points below its top edge.
+fn draw_header_shadow(painter: &egui::Painter, history: Rect, header_bottom: f32, color: Color32) {
+    let rect = Rect::from_min_size(
+        pos2(history.left(), history.top() + header_bottom),
+        vec2(history.width(), SHELL_SHADOW_SPREAD),
+    );
+    top_edge_shadow(painter, rect, color);
+}
+
+/// A soft shadow fading from `color` at the rect's left or right edge over
+/// [`SHELL_SHADOW_SPREAD`] points into the window, like tdesktop's
+/// `windowShadowFg` between the main-window columns.
+fn edge_shadow(painter: &egui::Painter, rect: Rect, on_left: bool, color: Color32) {
+    let faded = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 0);
+    let (x_color, x_faded) = if on_left {
+        (rect.left(), rect.left() + SHELL_SHADOW_SPREAD)
+    } else {
+        (rect.right() - SHELL_SHADOW_SPREAD, rect.right())
+    };
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(pos2(x_color, rect.top()), color);
+    mesh.colored_vertex(pos2(x_faded, rect.top()), faded);
+    mesh.colored_vertex(pos2(x_faded, rect.bottom()), faded);
+    mesh.colored_vertex(pos2(x_color, rect.bottom()), color);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
+}
+
+/// The same fade running downward from `rect`'s top: the chat header shadow.
+fn top_edge_shadow(painter: &egui::Painter, rect: Rect, color: Color32) {
+    let faded = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 0);
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(pos2(rect.left(), rect.top()), color);
+    mesh.colored_vertex(pos2(rect.right(), rect.top()), color);
+    mesh.colored_vertex(pos2(rect.right(), rect.bottom()), faded);
+    mesh.colored_vertex(pos2(rect.left(), rect.bottom()), faded);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 #[cfg(test)]

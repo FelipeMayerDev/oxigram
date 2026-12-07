@@ -21,8 +21,8 @@ const STICKER_SIDE: i32 = 512;
 
 /// A downloadable picture: a photo thumbnail, a static sticker or an avatar.
 pub struct ImageSource {
-    location: tl::enums::InputFileLocation,
-    dc_id: Option<i32>,
+    pub(crate) location: tl::enums::InputFileLocation,
+    pub(crate) dc_id: Option<i32>,
     pub width: i32,
     pub height: i32,
     /// File extension matching the image format.
@@ -411,6 +411,11 @@ fn document_info(media: &tl::types::MessageMediaDocument) -> MediaInfo {
         ("video" | "gif", "video/webm") => Some("webm"),
         // Video stickers loop like GIFs; animated (Lottie) ones stay a frame.
         ("sticker", "video/webm") => Some("webm"),
+        // Animated (Lottie) stickers: the full `.tgs` becomes fetchable
+        // through `message_file` for the egui animation pipeline. No front
+        // end plays it inline, and `playable` is kind-gated everywhere, so
+        // this only names the download.
+        ("sticker", "application/x-tgsticker") => Some("tgs"),
         ("voice" | "audio", "audio/ogg") => Some("ogg"),
         ("audio", "audio/mpeg") => Some("mp3"),
         ("audio", "audio/mp4" | "audio/x-m4a") => Some("m4a"),

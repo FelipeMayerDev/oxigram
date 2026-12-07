@@ -11,6 +11,11 @@ fn default_night_mode() -> bool {
     true
 }
 
+/// Saved preferences predating the per-event toggles keep them enabled.
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AutoLockDuration {
@@ -204,6 +209,15 @@ pub struct Preferences {
     pub interface_scale: Option<u32>,
     pub proxies: Vec<oxigram_core::proxy::ProxyConfig>,
     pub desktop_notifications: bool,
+    /// Per-event alerts, as in tdesktop's notifications settings.
+    #[serde(default = "default_true")]
+    pub notification_private_chats: bool,
+    #[serde(default = "default_true")]
+    pub notification_groups: bool,
+    #[serde(default = "default_true")]
+    pub notification_channels: bool,
+    #[serde(default = "default_true")]
+    pub notification_sound: bool,
     pub notification_sender: bool,
     pub message_preview: bool,
     pub include_muted_chats: bool,
@@ -230,6 +244,10 @@ impl Default for Preferences {
             interface_scale: None,
             proxies: Vec::new(),
             desktop_notifications: true,
+            notification_private_chats: true,
+            notification_groups: true,
+            notification_channels: true,
+            notification_sound: true,
             notification_sender: true,
             message_preview: true,
             include_muted_chats: false,

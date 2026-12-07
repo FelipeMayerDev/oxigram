@@ -141,6 +141,7 @@ fn main() -> eframe::Result {
     let send_states_fixture = std::env::args().any(|arg| arg == "--fixture-send-states");
     let sender_avatars_fixture = std::env::args().any(|arg| arg == "--fixture-sender-avatars");
     let message_search_fixture = std::env::args().any(|arg| arg == "--fixture-message-search");
+    let album_voice_fixture = std::env::args().any(|arg| arg == "--fixture-album-voice");
     let blocked_users_fixture = std::env::args()
         .any(|arg| arg == "--fixture-settings-blocked-users");
     let privacy_settings_fixture =
@@ -173,6 +174,7 @@ fn main() -> eframe::Result {
         || selection_mode_fixture
         || sender_avatars_fixture
         || message_search_fixture
+        || album_voice_fixture
         || blocked_users_fixture
         || autostart_settings_fixture
         || my_account_fixture
@@ -261,6 +263,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · avatares de remetente (demonstração)"
     } else if message_search_fixture {
         "Oxigram · egui · busca na conversa (demonstração)"
+    } else if album_voice_fixture {
+        "Oxigram · egui · álbum e voz redonda (demonstração)"
     } else if my_account_fixture {
         "Oxigram · egui · My Account preview"
     } else if blocked_users_fixture {
@@ -600,6 +604,7 @@ fn main() -> eframe::Result {
                     send_states_fixture,
                     sender_avatars_fixture,
                     message_search_fixture,
+                    album_voice_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

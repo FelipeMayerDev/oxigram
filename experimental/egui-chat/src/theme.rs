@@ -399,6 +399,19 @@ pub struct Palette {
     /// #3585D4 — solid accent behind the active search match; egui-only.
     #[serde(deserialize_with = "color")]
     pub search_highlight_active_bg: Color32,
+    /// #6AB3F3 — `msgWaveformInActive`; played bars of the round voice bubble.
+    #[serde(deserialize_with = "color")]
+    pub msg_waveform_in_active_fg: Color32,
+    /// #3B5E84 — `msgWaveformInInactive`; pending bars of the round voice bubble.
+    #[serde(deserialize_with = "color")]
+    pub msg_waveform_in_inactive_fg: Color32,
+    /// #83CAFF — `msgWaveformOutActive`; played bars of the round voice bubble.
+    #[serde(deserialize_with = "color")]
+    pub msg_waveform_out_active_fg: Color32,
+    /// #E4ECF24C — translucent `msgWaveformOutInactive`; pending bars over the
+    /// outgoing bubble fill.
+    #[serde(deserialize_with = "color")]
+    pub msg_waveform_out_inactive_fg: Color32,
     /// #0000004D — `windowShadowFg` pre-diluted for the column separators and
     /// the header bottom shadow; egui-only. Chosen translucent on purpose: a
     /// solid `windowShadowFg` black would read as a hard border on the light
@@ -789,6 +802,10 @@ pub const DEFAULT_THEME: Theme = Theme {
         send_failed_fg: Color32::from_rgb(0xEC, 0x39, 0x42),
         search_highlight_bg: Color32::from_rgba_unmultiplied_const(0x35, 0x85, 0xD4, 0x4C),
         search_highlight_active_bg: Color32::from_rgb(0x35, 0x85, 0xD4),
+        msg_waveform_in_active_fg: Color32::from_rgb(0x6A, 0xB3, 0xF3),
+        msg_waveform_in_inactive_fg: Color32::from_rgb(0x3B, 0x5E, 0x84),
+        msg_waveform_out_active_fg: Color32::from_rgb(0x83, 0xCA, 0xFF),
+        msg_waveform_out_inactive_fg: Color32::from_rgba_unmultiplied_const(0xE4, 0xEC, 0xF2, 0x4C),
         shell_shadow_fg: Color32::from_rgba_unmultiplied_const(0x00, 0x00, 0x00, 0x4D),
     },
     metrics: Metrics {

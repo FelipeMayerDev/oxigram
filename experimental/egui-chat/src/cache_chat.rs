@@ -4085,6 +4085,113 @@ fn audio_playback_fixture_data() -> (DialogRow, Vec<MessageRow>) {
     (dialog, vec![voice, audio])
 }
 
+/// Album ratio layouts plus the round voice bubble: a 2-, 3- and 4-photo
+/// album (the 4-photo one with a video cell), a 5-photo album behind the
+/// "+N" overflow tile, and round voices beside an unchanged rectangular
+/// audio card.
+fn album_voice_fixture_data() -> (DialogRow, Vec<MessageRow>) {
+    const PEER: i64 = -84;
+    const FIXTURE_NOW: i64 = 1_797_500_000;
+
+    let media = |id: i32,
+                     grouped: &str,
+                     kind: &str,
+                     width: i32,
+                     height: i32,
+                     date: i64,
+                     outgoing: bool| {
+        let mut row = fixture_message(PEER, id, "", date);
+        row.kind = kind.into();
+        row.image_w = width;
+        row.image_h = height;
+        row.grouped_id = Some(grouped.into());
+        row.sender_id = Some(if outgoing { -71 } else { -84 });
+        row.sender_name = if outgoing { "Você" } else { "Marina" }.into();
+        row.outgoing = outgoing;
+        row.reply_to_id = None;
+        row
+    };
+
+    // Two square-ish photos: equal halves side by side.
+    let two_a = media(1, "g1", "photo", 1600, 1200, FIXTURE_NOW - 400, false);
+    let two_b = media(2, "g1", "photo", 1080, 1350, FIXTURE_NOW - 400, false);
+    // Wide lead photo on top, two photos below (tdesktop groups
+    // photo/video only, so the album stays all-photo).
+    let three_a = media(3, "g2", "photo", 1920, 1080, FIXTURE_NOW - 300, true);
+    let three_b = media(4, "g2", "photo", 800, 1000, FIXTURE_NOW - 300, true);
+    let mut three_c = media(5, "g2", "photo", 1200, 1600, FIXTURE_NOW - 300, true);
+    three_c.text = "Fotos do evento de ontem 📸".into();
+    // Wide lead on top, photo + video + photo below (duration chip on the video).
+    let four_a = media(6, "g3", "photo", 1920, 1080, FIXTURE_NOW - 200, false);
+    let four_b = media(7, "g3", "photo", 1080, 1080, FIXTURE_NOW - 200, false);
+    let mut four_c = media(8, "g3", "video", 1280, 720, FIXTURE_NOW - 200, false);
+    four_c.duration = 37;
+    let four_d = media(9, "g3", "photo", 1600, 900, FIXTURE_NOW - 200, false);
+    // Five photos: four visible cells behind the "+1" overflow tile.
+    let five = (10..=14)
+        .map(|id| media(id, "g4", "photo", 1000, 1000, FIXTURE_NOW - 100, false))
+        .collect::<Vec<_>>();
+
+    let mut voice_in = fixture_message(PEER, 16, "", FIXTURE_NOW - 60);
+    voice_in.kind = "voice".into();
+    voice_in.file_name = "voice-in.wav".into();
+    voice_in.file_size = AUDIO_SAMPLE.len() as i64;
+    voice_in.playable = true;
+    voice_in.duration = 7;
+    voice_in.waveform = vec![0x42, 0xA1, 0x5C, 0xE3, 0x39, 0x87, 0xD2, 0x4A, 0xBC, 0x51];
+    voice_in.sender_id = Some(-84);
+    voice_in.sender_name = "Marina".into();
+    voice_in.outgoing = false;
+
+    let mut voice_out = fixture_message(PEER, 17, "", FIXTURE_NOW - 30);
+    voice_out.kind = "voice".into();
+    voice_out.file_name = "voice-out.wav".into();
+    voice_out.file_size = AUDIO_SAMPLE.len() as i64;
+    voice_out.playable = true;
+    voice_out.duration = 42;
+    voice_out.waveform = vec![0x1F, 0x64, 0x8C, 0x2A, 0xD5, 0x73, 0x90, 0x3B, 0xE1, 0x55];
+    voice_out.sender_id = Some(-71);
+    voice_out.sender_name = "Você".into();
+    voice_out.outgoing = true;
+
+    let mut audio = fixture_message(PEER, 18, "Áudio sintético", FIXTURE_NOW);
+    audio.kind = "audio".into();
+    audio.file_name = "tone-demo.wav".into();
+    audio.track = "Sinal de demonstração".into();
+    audio.file_size = AUDIO_SAMPLE.len() as i64;
+    audio.playable = true;
+    audio.duration = 4;
+
+    let dialog = DialogRow {
+        id: PEER,
+        kind: "user".into(),
+        title: "Marina · mídias de demonstração".into(),
+        last_text: audio.text.clone(),
+        last_date: FIXTURE_NOW,
+        last_outgoing: false,
+        last_id: audio.id,
+        unread: 0,
+        read_inbox: Some(0),
+        details: Default::default(),
+        pinned: false,
+        archived: false,
+        photo_id: None,
+        read_outbox: 0,
+        unread_reactions: 0,
+        muted: false,
+        contact: true,
+        bot: false,
+        presence: None,
+        can_post: true,
+    };
+    let mut history = vec![
+        two_a, two_b, three_a, three_b, three_c, four_a, four_b, four_c, four_d,
+        voice_in, voice_out, audio,
+    ];
+    history.splice(9..9, five);
+    (dialog, history)
+}
+
 fn worker(
     ctx: egui::Context,
     live: bool,
@@ -7995,9 +8102,9 @@ impl CacheChat {
         send_states_fixture: bool,
         sender_avatars_fixture: bool,
         message_search_fixture: bool,
+        album_voice_fixture: bool,
         group_creator_fixture: bool,
-        channel_creator_fixture: bool,
-    ) -> Self {
+        channel_creator_fixture: bool,    ) -> Self {
         let mut shortcut_bindings = if shortcut_editor_fixture {
             BTreeMap::new()
         } else {
@@ -8105,9 +8212,9 @@ impl CacheChat {
             || selection_mode_fixture
             || send_states_fixture
             || sender_avatars_fixture
+            || album_voice_fixture
             || group_creator_fixture
-            || channel_creator_fixture;
-        let sticker_fixture_without_isolated_home = sticker_history_fixture
+            || channel_creator_fixture;        let sticker_fixture_without_isolated_home = sticker_history_fixture
             && std::env::var_os("OXIGRAM_HOME").is_none();
         let local_cache_root = if viewer_filmstrip_fixture {
             Some(viewer_filmstrip_cache_root())
@@ -8181,6 +8288,13 @@ impl CacheChat {
             } else {
                 Some("Não foi possível localizar o cache sintético do áudio.".to_owned())
             }
+        } else {
+            None
+        };
+        // Voice samples for the album/voice fixture, written before the
+        // cache root moves into the app.
+        let album_voice_files = if album_voice_fixture {
+            local_cache_root.as_ref().map(|root| root.join("files"))
         } else {
             None
         };
@@ -8959,6 +9073,39 @@ impl CacheChat {
             app.history_latest_id = app.history.last().map(|row| row.id);
             app.filter();
             app.more = false;
+        } else if album_voice_fixture {
+            let (dialog, history) = album_voice_fixture_data();
+            app.peer = Some(dialog.id);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            app.filter();
+            app.more = false;
+            // The synthetic albums share the bundled photo; the cells are
+            // what differ (tdesktop ratio layouts per the row metadata).
+            if let Ok(image) = image::load_from_memory(include_bytes!("../fixtures/preview.jpg")) {
+                let texture = ctx.load_texture(
+                    "sintético de álbum",
+                    color_image(image.to_rgba8()),
+                    TextureOptions::LINEAR,
+                );
+                for row in app.history.iter().filter(|row| {
+                    matches!(row.kind.as_str(), "photo" | "gif" | "video")
+                }) {
+                    let key = (row.peer_id, row.id);
+                    app.pictures.entries.insert(key, Some(texture.clone()));
+                    app.pictures.order.push_back(key);
+                }
+            }
+            // Cached voice samples so the round bubbles show a play button
+            // and the speed pick (same mechanism as the audio fixture).
+            if let Some(files) = &album_voice_files {
+                let _ = std::fs::create_dir_all(files);
+                for id in [16, 17] {
+                    let _ = std::fs::write(files.join(format!("-84_{id}.wav")), AUDIO_SAMPLE);
+                }
+            }
         } else if sticker_history_fixture {
             let (dialog, history) = sticker_history_fixture_data();
             let peer = dialog.id;

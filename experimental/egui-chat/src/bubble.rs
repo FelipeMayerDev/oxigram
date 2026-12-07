@@ -65,12 +65,16 @@ pub struct Bubble {
 struct AlbumLayout {
     cells: Vec<AlbumCell>,
     caption_index: usize,
+    /// Messages beyond the four visible cells; the last cell carries
+    /// tdesktop's "+N" overflow tile.
+    overflow: Option<usize>,
+    overflow_text: Option<Arc<Galley>>,
 }
 
 #[derive(Clone)]
 struct AlbumCell {
     offset: egui::Vec2,
-    size: f32,
+    size: egui::Vec2,
     corners: CornerRadius,
 }
 
@@ -157,6 +161,11 @@ struct VoiceMessage {
     duration: i32,
     title: Option<Arc<Galley>>,
     waveform: Vec<u8>,
+    /// tdesktop's round voice style: the waveform rings the play button
+    /// (`kind == "voice"`); music and documents keep the rectangular card.
+    round: bool,
+    /// Full-length "m:ss / m:ss", used to size the round bubble.
+    duration_text: Option<Arc<Galley>>,
 }
 
 #[derive(Clone)]
@@ -549,6 +558,301 @@ fn card_line(ui: &Ui, text: &str, font: egui::FontId, color: Color32, max_width:
     shortened
 }
 
+/// tdesktop grouped-media geometry (`Ui::LayoutMediaGroup`,
+/// `Telegram/SourceFiles/ui/grouped_layout.cpp`), ported to f32 cells.
+/// `ratios` are width / height per photo; `total` is the full album size —
+/// albums beyond four photos run tdesktop's complex layouter over the
+/// visible ratios. Returns `(offset, size)` per cell.
+fn album_cells_geometry(
+    ratios: &[f32],
+    total: usize,
+    average_ratio: f32,
+    max_width: f32,
+    min_width: f32,
+    spacing: f32,
+) -> Vec<(egui::Vec2, egui::Vec2)> {
+    let ratios = if ratios.is_empty() { &[1.0] } else { ratios };
+    let count = ratios.len();
+    let max_height = max_width;
+    let rects = match count {
+        1 => vec![(0.0, 0.0, max_width, (max_width / ratios[0]).round())],
+        2 => album_layout_two(ratios, max_width, max_height, min_width, spacing),
+        3 => album_layout_three(ratios, max_width, max_height, min_width, spacing),
+        // Four visible cells of a bigger album take the complex path, like
+        // tdesktop's five-and-up groups.
+        4 if total > 4 => {
+            album_layout_complex(ratios, average_ratio, max_width, min_width, spacing)
+        }
+        4 => album_layout_four(ratios, max_width, max_height, min_width, spacing),
+        _ => album_layout_complex(ratios, average_ratio, max_width, min_width, spacing),
+    };
+    rects
+        .into_iter()
+        .map(|(x, y, w, h)| {
+            (
+                vec2(x.max(0.0), y.max(0.0)),
+                vec2(w.max(1.0), h.max(1.0)),
+            )
+        })
+        .collect()
+}
+
+/// `w` when the photo is landscape, `n` when portrait, `q` when square-ish.
+fn album_proportions(ratios: &[f32]) -> Vec<char> {
+    ratios
+        .iter()
+        .map(|ratio| if *ratio > 1.2 { 'w' } else if *ratio < 0.8 { 'n' } else { 'q' })
+        .collect()
+}
+
+fn album_layout_two(
+    ratios: &[f32],
+    max_width: f32,
+    max_height: f32,
+    min_width: f32,
+    spacing: f32,
+) -> Vec<(f32, f32, f32, f32)> {
+    let proportions = album_proportions(ratios);
+    let average = (ratios[0] + ratios[1]) * 0.5;
+    // maxSizeRatio is 1.0 (square max size first), like every current client.
+    if proportions == ['w', 'w']
+        && average > 1.4
+        && ratios[1] - ratios[0] < 0.2
+    {
+        // Two wide photos stacked top and bottom.
+        let height = (max_width / ratios[0])
+            .min(max_width / ratios[1])
+            .min((max_height - spacing) / 2.0)
+            .round();
+        return vec![
+            (0.0, 0.0, max_width, height),
+            (0.0, height + spacing, max_width, height),
+        ];
+    } else if proportions == ['w', 'w'] || proportions == ['q', 'q'] {
+        // Two equal halves side by side.
+        let width = ((max_width - spacing) / 2.0).floor();
+        let height = (width / ratios[0]).min(width / ratios[1]).min(max_height).round();
+        return vec![
+            (0.0, 0.0, width, height),
+            (width + spacing, 0.0, width, height),
+        ];
+    }
+    // Mixed proportions: widths follow the aspect ratios.
+    let minimal_width = (min_width * 1.5).round();
+    let second_width = ((0.4 * (max_width - spacing))
+        .max((max_width - spacing) / ratios[0] / (1.0 / ratios[0] + 1.0 / ratios[1]))
+        .round())
+    .min(max_width - spacing - minimal_width);
+    let first_width = max_width - second_width - spacing;
+    let height = max_height
+        .min((first_width / ratios[0]).min(second_width / ratios[1]).round())
+        .max(1.0);
+    vec![
+        (0.0, 0.0, first_width, height),
+        (first_width + spacing, 0.0, second_width, height),
+    ]
+}
+
+fn album_layout_three(
+    ratios: &[f32],
+    max_width: f32,
+    max_height: f32,
+    min_width: f32,
+    spacing: f32,
+) -> Vec<(f32, f32, f32, f32)> {
+    if album_proportions(ratios)[0] == 'n' {
+        // Portrait first photo on the left, two stacked cells on the right.
+        let first_height = max_height;
+        let third_height = ((max_height - spacing) / 2.0)
+            .min(ratios[1] * (max_width - spacing) / (ratios[2] + ratios[1]))
+            .round();
+        let second_height = (first_height - third_height - spacing).max(1.0);
+        let right_width = min_width
+            .max(
+                ((max_width - spacing) / 2.0)
+                    .min(third_height * ratios[2].max(0.001))
+                    .min(second_height * ratios[1].max(0.001)),
+            )
+            .round();
+        let left_width = (first_height * ratios[0].max(0.001))
+            .round()
+            .min(max_width - spacing - right_width)
+            .max(1.0);
+        return vec![
+            (0.0, 0.0, left_width, first_height),
+            (left_width + spacing, 0.0, right_width, second_height),
+            (left_width + spacing, second_height + spacing, right_width, third_height),
+        ];
+    }
+    // Wide first photo on top, two equal halves below.
+    let first_width = max_width;
+    let first_height = (first_width / ratios[0])
+        .min((max_height - spacing) * 0.66)
+        .round();
+    let second_width = ((max_width - spacing) / 2.0).floor();
+    let second_height = (max_height - first_height - spacing)
+        .min((second_width / ratios[1]).min(second_width / ratios[2]).round())
+        .max(1.0);
+    let third_width = (first_width - second_width - spacing).max(1.0);
+    vec![
+        (0.0, 0.0, first_width, first_height),
+        (0.0, first_height + spacing, second_width, second_height),
+        (second_width + spacing, first_height + spacing, third_width, second_height),
+    ]
+}
+
+fn album_layout_four(
+    ratios: &[f32],
+    max_width: f32,
+    max_height: f32,
+    min_width: f32,
+    spacing: f32,
+) -> Vec<(f32, f32, f32, f32)> {
+    if album_proportions(ratios)[0] == 'w' {
+        // Wide first photo on top, three cells in a row below.
+        let h0 = (max_width / ratios[0])
+            .min((max_height - spacing) * 0.66)
+            .round();
+        let h = ((max_width - 2.0 * spacing) / (ratios[1] + ratios[2] + ratios[3])).round();
+        let w0 = min_width
+            .max(((max_width - 2.0 * spacing) * 0.4).min(h * ratios[1].max(0.001)))
+            .round();
+        let w2 = (min_width
+            .max((max_width - 2.0 * spacing) * 0.33)
+            .max(h * ratios[3].max(0.001)))
+        .round();
+        let w1 = (max_width - w0 - w2 - 2.0 * spacing).max(1.0);
+        let h1 = (max_height - h0 - spacing).min(h).max(1.0);
+        return vec![
+            (0.0, 0.0, max_width, h0),
+            (0.0, h0 + spacing, w0, h1),
+            (w0 + spacing, h0 + spacing, w1, h1),
+            (w0 + spacing + w1 + spacing, h0 + spacing, w2, h1),
+        ];
+    }
+    // Tall first photo on the left, three stacked cells on the right.
+    let h = max_height;
+    let w0 = (h * ratios[0].max(0.001))
+        .round()
+        .min((max_width - spacing) * 0.6);
+    let w = ((max_height - 2.0 * spacing)
+        / (1.0 / ratios[1].max(0.001) + 1.0 / ratios[2].max(0.001) + 1.0 / ratios[3].max(0.001)))
+    .round();
+    let h0 = (w / ratios[1].max(0.001)).round().max(1.0);
+    let h1 = (w / ratios[2].max(0.001)).round().max(1.0);
+    let h2 = (h - h0 - h1 - 2.0 * spacing).max(1.0);
+    let w1 = min_width.max((max_width - w0 - spacing).min(w));
+    vec![
+        (0.0, 0.0, w0, h),
+        (w0 + spacing, 0.0, w1, h0),
+        (w0 + spacing, h0 + spacing, w1, h1),
+        (w0 + spacing, h0 + h1 + 2.0 * spacing, w1, h2),
+    ]
+}
+
+/// tdesktop's `ComplexLayouter`: line-split attempts scored against a 4:3
+/// max height. Used from five photos on, here over the four visible cells.
+fn album_layout_complex(
+    ratios: &[f32],
+    average_ratio: f32,
+    max_width: f32,
+    min_width: f32,
+    spacing: f32,
+) -> Vec<(f32, f32, f32, f32)> {
+    let crop = |ratio: f32| {
+        if average_ratio > 1.1 {
+            ratio.clamp(1.0, 2.75)
+        } else {
+            ratio.clamp(0.6667, 1.0)
+        }
+    };
+    let ratios: Vec<f32> = ratios.iter().map(|ratio| crop(*ratio)).collect();
+    let count = ratios.len();
+    let max_height = max_width * 4.0 / 3.0;
+    let line_height = |offset: usize, amount: usize| {
+        let sum: f32 = ratios[offset..offset + amount].iter().sum();
+        (max_width - (amount - 1) as f32 * spacing) / sum.max(0.001)
+    };
+    // Every split into two, three and four lines with up to three (four for
+    // very portrait averages) cells per line.
+    let mut attempts = Vec::new();
+    let mut push = |counts: Vec<usize>| {
+        let mut heights = Vec::with_capacity(counts.len());
+        let mut offset = 0;
+        for amount in &counts {
+            heights.push(line_height(offset, *amount));
+            offset += amount;
+        }
+        attempts.push((counts, heights));
+    };
+    for first in 1..count {
+        let second = count - first;
+        if first <= 3 && second <= 3 {
+            push(vec![first, second]);
+        }
+    }
+    for first in 1..count.saturating_sub(1) {
+        for second in 1..(count - first) {
+            let third = count - first - second;
+            let second_cap = if average_ratio < 0.85 { 4 } else { 3 };
+            if first <= 3 && second <= second_cap && third <= 3 {
+                push(vec![first, second, third]);
+            }
+        }
+    }
+    for first in 1..count.saturating_sub(1) {
+        for second in 1..(count - first) {
+            for third in 1..(count - first - second) {
+                let fourth = count - first - second - third;
+                if first <= 3 && second <= 3 && third <= 3 && fourth <= 3 {
+                    push(vec![first, second, third, fourth]);
+                }
+            }
+        }
+    }
+    let best = attempts
+        .into_iter()
+        .min_by(|a, b| {
+            let score = |attempt: &(Vec<usize>, Vec<f32>)| {
+                let (counts, heights) = attempt;
+                let lines = counts.len();
+                let total: f32 = heights.iter().sum::<f32>() + (lines - 1) as f32 * spacing;
+                let bad_height = if heights.iter().any(|height| *height < min_width) {
+                    1.5
+                } else {
+                    1.0
+                };
+                let bad_order = if counts[1..].iter().zip(counts).any(|(next, prev)| prev > next) {
+                    1.5
+                } else {
+                    1.0
+                };
+                ((total - max_height).abs() * bad_height * bad_order * 1000.0).round() as i64
+            };
+            score(a).cmp(&score(b))
+        })
+        .expect("complex album layout has at least one attempt");
+    let mut rects = Vec::with_capacity(count);
+    let mut y = 0.0;
+    let mut index = 0;
+    for (row, amount) in best.0.iter().enumerate() {
+        let row_height = best.1[row].round().max(1.0);
+        let mut x = 0.0;
+        for col in 0..*amount {
+            let width = if col + 1 == *amount {
+                max_width - x
+            } else {
+                (ratios[index] * best.1[row]).round()
+            };
+            rects.push((x, y, width.max(1.0), row_height));
+            x += width + spacing;
+            index += 1;
+        }
+        y += row_height + spacing;
+    }
+    rects
+}
+
 impl VoiceMessage {
     fn height(&self) -> f32 {
         56.0
@@ -557,6 +861,10 @@ impl VoiceMessage {
     fn width(&self) -> f32 {
         if self.title.is_some() {
             282.0
+        } else if let Some(text) = &self.duration_text {
+            // Round voice: waveform ring, then duration over the speed pick.
+            const RING: f32 = 48.0;
+            RING + 14.0 + text.size().x.max(46.0) + 12.0
         } else if self.waveform.is_empty() {
             192.0
         } else {
@@ -604,7 +912,8 @@ fn paint_voice_message(
     origin: egui::Pos2,
     width: f32,
     voice: &VoiceMessage,
-    accent: Color32,
+    active: Color32,
+    inactive: Color32,
     audio: AudioDisplay,
 ) -> (Option<Rect>, Option<Rect>, Option<Rect>) {
     const BUTTON_SIZE: f32 = 34.0;
@@ -613,10 +922,38 @@ fn paint_voice_message(
     const BAR_GAP: f32 = 1.0;
 
     let height = voice.height();
+    let duration = if audio.duration > 0.0 {
+        audio.duration
+    } else {
+        f64::from(voice.duration)
+    };
+    let position = audio.position.clamp(0.0, duration.max(0.0));
+    let fraction = if duration > 0.0 {
+        (position / duration).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+
+    if voice.round {
+        return paint_round_voice(
+            painter,
+            origin,
+            width,
+            height,
+            voice,
+            active,
+            inactive,
+            audio,
+            position,
+            duration,
+        );
+    }
+
+    // Music and documents keep the rectangular card with title + seek bar.
     let button_center = pos2(origin.x + BUTTON_SIZE * 0.5, origin.y + height * 0.5);
     let play_rect = audio.available.then(|| {
         let rect = Rect::from_center_size(button_center, vec2(BUTTON_SIZE, BUTTON_SIZE));
-        painter.circle_filled(button_center, BUTTON_SIZE * 0.5, accent);
+        painter.circle_filled(button_center, BUTTON_SIZE * 0.5, active);
         if audio.playing {
             for x in [-4.0, 3.0] {
                 painter.rect_filled(
@@ -641,30 +978,19 @@ fn paint_voice_message(
 
     let waveform_x = origin.x + BUTTON_SIZE + BUTTON_GAP;
     let waveform_width = (width - BUTTON_SIZE - BUTTON_GAP).max(0.0);
-    let duration = if audio.duration > 0.0 {
-        audio.duration
-    } else {
-        f64::from(voice.duration)
-    };
-    let position = audio.position.clamp(0.0, duration.max(0.0));
-    let fraction = if duration > 0.0 {
-        (position / duration).clamp(0.0, 1.0) as f32
-    } else {
-        0.0
-    };
 
     if let Some(title) = &voice.title {
         let title_rect = Rect::from_min_size(
             pos2(waveform_x, origin.y + 1.0),
             vec2(waveform_width, title.size().y),
         );
-        painter.with_clip_rect(title_rect).galley(title_rect.min, title.clone(), accent);
+        painter.with_clip_rect(title_rect).galley(title_rect.min, title.clone(), active);
         let bar = Rect::from_min_size(pos2(waveform_x, origin.y + 23.0), vec2(waveform_width, 4.0));
-        painter.rect_filled(bar, 2, accent.gamma_multiply(0.22));
+        painter.rect_filled(bar, 2, inactive);
         painter.rect_filled(
             Rect::from_min_size(bar.min, vec2(bar.width() * fraction, bar.height())),
             2,
-            accent,
+            active,
         );
         let seek_rect = audio.available.then(|| {
             Rect::from_min_max(
@@ -677,7 +1003,7 @@ fn paint_voice_message(
             Align2::LEFT_CENTER,
             format!("{} / {}", playback_time(position), playback_time(duration)),
             appearance::themed_font(painter.ctx(), appearance::STYLE_CAPTION),
-            accent,
+            active,
         );
         let speed_rect = audio.available.then(|| {
             Rect::from_min_size(pos2(origin.x + width - 46.0, origin.y + 32.0), vec2(46.0, 20.0))
@@ -693,11 +1019,11 @@ fn paint_voice_message(
     });
     if voice.waveform.is_empty() {
         let bar = Rect::from_min_size(pos2(waveform_x, origin.y + 14.0), vec2(waveform_width, 4.0));
-        painter.rect_filled(bar, 2, accent.gamma_multiply(0.22));
+        painter.rect_filled(bar, 2, inactive);
         painter.rect_filled(
             Rect::from_min_size(bar.min, vec2(bar.width() * fraction, bar.height())),
             2,
-            accent,
+            active,
         );
     } else {
         let max_count = ((waveform_width + BAR_GAP) / (BAR_WIDTH + BAR_GAP))
@@ -715,9 +1041,9 @@ fn paint_voice_message(
                 vec2(bar_width, bar_height),
             );
             let progress_color = if (index as f32 + 0.5) / bars.len().max(1) as f32 <= fraction {
-                accent
+                active
             } else {
-                accent.gamma_multiply(0.5)
+                inactive
             };
             painter.rect_filled(rect, 1, progress_color);
         }
@@ -727,12 +1053,102 @@ fn paint_voice_message(
         painter.layout_no_wrap(
             format!("{} / {}", playback_time(position), playback_time(duration)),
             appearance::themed_font(painter.ctx(), appearance::STYLE_CAPTION),
-            accent,
+            active,
         ),
-        accent,
+        active,
     );
     let speed_rect = audio.available.then(|| {
         Rect::from_min_size(pos2(origin.x + width - 46.0, origin.y + 32.0), vec2(46.0, 20.0))
+    });
+    (play_rect, seek_rect, speed_rect)
+}
+
+/// tdesktop's round voice style: the waveform rings the play button, with
+/// the duration and the speed pick on the side (`msgWaveform*` colors).
+#[allow(clippy::too_many_arguments)]
+fn paint_round_voice(
+    painter: &egui::Painter,
+    origin: egui::Pos2,
+    width: f32,
+    height: f32,
+    voice: &VoiceMessage,
+    active: Color32,
+    inactive: Color32,
+    audio: AudioDisplay,
+    position: f64,
+    duration: f64,
+) -> (Option<Rect>, Option<Rect>, Option<Rect>) {
+    const RING: f32 = 48.0;
+    const BAR_WIDTH: f32 = 2.0;
+
+    let fraction = if duration > 0.0 {
+        (position / duration).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+    let center = pos2(origin.x + RING * 0.5, origin.y + height * 0.5);
+    let ring_rect = Rect::from_center_size(center, vec2(RING, RING));
+    let play_rect = audio.available.then_some(ring_rect);
+
+    // Waveform bars radiating around the ring, played portion in the active
+    // color; a missing waveform falls back to a uniform ring.
+    let ring_radius = RING * 0.5 - 2.0;
+    let inner_radius = RING * 0.5 - 13.0;
+    let count = (((std::f32::consts::TAU * ring_radius) / (BAR_WIDTH + 1.5)).floor() as usize).max(12);
+    let bars = if voice.waveform.is_empty() {
+        vec![12u8; count]
+    } else {
+        fit_waveform(&voice.waveform, count)
+    };
+    for (index, value) in bars.iter().enumerate() {
+        let angle = -std::f32::consts::FRAC_PI_2
+            + std::f32::consts::TAU * (index as f32 + 0.5) / bars.len() as f32;
+        let (sin, cos) = angle.sin_cos();
+        let played = (index as f32 + 0.5) / bars.len() as f32 <= fraction;
+        let color = if played { active } else { inactive };
+        let length = 2.5 + (f32::from(*value) / 31.0) * (ring_radius - inner_radius);
+        let from = center + vec2(cos, sin) * (ring_radius - length);
+        let to = center + vec2(cos, sin) * ring_radius;
+        painter.line_segment([from, to], Stroke::new(BAR_WIDTH, color));
+    }
+
+    // Play / pause glyph in the ring center (tdesktop draws no filled disc).
+    if audio.available {
+        if audio.playing {
+            for x in [-3.5, 2.5] {
+                painter.rect_filled(
+                    Rect::from_center_size(center + vec2(x, 0.0), vec2(3.0, 11.0)),
+                    1,
+                    active,
+                );
+            }
+        } else {
+            painter.add(Shape::convex_polygon(
+                vec![
+                    pos2(center.x - 3.0, center.y - 6.5),
+                    pos2(center.x - 3.0, center.y + 6.5),
+                    pos2(center.x + 7.5, center.y),
+                ],
+                active,
+                Stroke::NONE,
+            ));
+        }
+    }
+
+    // Duration over the speed pick, beside the ring.
+    let text_x = origin.x + RING + 14.0;
+    let column_width = (origin.x + width - text_x).max(46.0);
+    let text = format!("{} / {}", playback_time(position), playback_time(duration));
+    painter.text(
+        pos2(text_x, origin.y + 10.0),
+        Align2::LEFT_CENTER,
+        text,
+        appearance::themed_font(painter.ctx(), appearance::STYLE_CAPTION),
+        active,
+    );
+    let seek_rect = audio.available.then(|| ring_rect.expand2(vec2(6.0, 6.0)));
+    let speed_rect = audio.available.then(|| {
+        Rect::from_min_size(pos2(text_x, origin.y + height - 24.0), vec2(column_width, 20.0))
     });
     (play_rect, seek_rect, speed_rect)
 }
@@ -1092,28 +1508,48 @@ impl Bubble {
             .collect::<Vec<_>>();
 
         let voice = matches!(row.kind.as_str(), "audio" | "voice");
-        let voice_message = (voice && (row.duration > 0 || row.playable)).then(|| VoiceMessage {
-            duration: row.duration,
-            title: (row.kind == "audio").then(|| {
-                let title = if !row.track.is_empty() {
-                    row.track.as_str()
-                } else if !row.file_name.is_empty() {
-                    row.file_name.as_str()
-                } else {
-                    "Áudio"
-                };
-                layout_plain(
-                    title,
-                    appearance::themed_font(ui.ctx(), appearance::STYLE_BODY_STRONG),
-                    if row.outgoing { colors.history_link_out_fg } else { colors.window_active_text_fg },
-                    inner,
+        let voice_message = (voice && (row.duration > 0 || row.playable)).then(|| {
+            let round = row.kind == "voice";
+            let duration_text = round.then(|| {
+                ui.painter().layout_no_wrap(
+                    format!(
+                        "{} / {}",
+                        playback_time(0.0),
+                        playback_time(f64::from(row.duration.max(0)))
+                    ),
+                    appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
+                    if row.outgoing {
+                        colors.msg_waveform_out_active_fg
+                    } else {
+                        colors.msg_waveform_in_active_fg
+                    },
                 )
-            }),
-            waveform: if row.kind == "voice" {
-                unpack_waveform(&row.waveform)
-            } else {
-                Vec::new()
-            },
+            });
+            VoiceMessage {
+                duration: row.duration,
+                title: (row.kind == "audio").then(|| {
+                    let title = if !row.track.is_empty() {
+                        row.track.as_str()
+                    } else if !row.file_name.is_empty() {
+                        row.file_name.as_str()
+                    } else {
+                        "Áudio"
+                    };
+                    layout_plain(
+                        title,
+                        appearance::themed_font(ui.ctx(), appearance::STYLE_BODY_STRONG),
+                        if row.outgoing { colors.history_link_out_fg } else { colors.window_active_text_fg },
+                        inner,
+                    )
+                }),
+                waveform: if row.kind == "voice" {
+                    unpack_waveform(&row.waveform)
+                } else {
+                    Vec::new()
+                },
+                round,
+                duration_text,
+            }
         });
 
         let mut reactions = Vec::new();
@@ -1436,18 +1872,56 @@ impl Bubble {
         search: Option<&SearchHighlight>,
     ) -> Self {
         let count = end - start;
-        let columns = if count <= 4 { 2 } else { 3 };
-        let row_count = count.div_ceil(columns);
+        // tdesktop group geometry: albums span the full bubble content width
+        // and cells keep their photo aspect ratios (Ui::LayoutMediaGroup).
+        // From five media on, tdesktop's complex layouter runs over the four
+        // visible cells and the last cell becomes the "+N" overflow tile.
         let gap = 3.0;
         let pad_x = theme.metrics.bubble_pad_x;
         let max_grid_width = (limit - pad_x * 2.0).max(80.0);
-        let wanted_width = 156.0 * columns as f32 + gap * (columns - 1) as f32;
-        let cell_size = ((wanted_width.min(max_grid_width) - gap * (columns - 1) as f32)
-            / columns as f32)
-            .floor()
-            .max(1.0);
-        let grid_width = cell_size * columns as f32 + gap * (columns - 1) as f32;
-        let grid_height = cell_size * row_count as f32 + gap * (row_count - 1) as f32;
+        let visible = count.min(4);
+        let ratios: Vec<f32> = rows[start..start + visible]
+            .iter()
+            .map(|row| {
+                if row.image_w > 0 && row.image_h > 0 {
+                    row.image_w as f32 / row.image_h as f32
+                } else {
+                    1.0
+                }
+            })
+            .collect();
+        let average_ratio = if count > visible {
+            let all: Vec<f32> = rows[start..end]
+                .iter()
+                .map(|row| {
+                    if row.image_w > 0 && row.image_h > 0 {
+                        row.image_w as f32 / row.image_h as f32
+                    } else {
+                        1.0
+                    }
+                })
+                .collect();
+            all.iter().sum::<f32>() / all.len().max(1) as f32
+        } else {
+            ratios.iter().sum::<f32>() / ratios.len().max(1) as f32
+        };
+        let min_width = 100.0_f32.min(max_grid_width * 0.5);
+        let placed = album_cells_geometry(
+            &ratios,
+            count,
+            average_ratio,
+            max_grid_width,
+            min_width,
+            gap,
+        );
+        let grid_width = placed
+            .iter()
+            .map(|(offset, size)| offset.x + size.x)
+            .fold(0.0_f32, f32::max);
+        let grid_height = placed
+            .iter()
+            .map(|(offset, size)| offset.y + size.y)
+            .fold(0.0_f32, f32::max);
         let bubble_width = (grid_width + pad_x * 2.0).min(limit);
         let first = &rows[start];
         let caption_index = (start..end)
@@ -1516,21 +1990,20 @@ impl Bubble {
         bubble.standalone_media = false;
         bubble.preview.clear();
 
-        let mut cells = Vec::with_capacity(count);
-        for offset in 0..count {
-            let row = offset / columns;
-            let col = offset % columns;
-            let row_columns = (count - row * columns).min(columns);
+        let mut cells = Vec::with_capacity(visible);
+        for (offset, size) in placed {
+            // Outer corners of the grid get the bubble-side rounding, exactly
+            // like tdesktop's RectPart edges.
             let (top, bottom, left, right) = (
-                row == 0,
-                row + 1 == row_count,
-                col == 0,
-                col + 1 == row_columns,
+                offset.y <= 0.5,
+                (offset.y + size.y).max(0.0) >= grid_height - 0.5,
+                offset.x <= 0.5,
+                (offset.x + size.x).max(0.0) >= grid_width - 0.5,
             );
             let radius = 9;
             cells.push(AlbumCell {
-                offset: vec2(col as f32 * (cell_size + gap), row as f32 * (cell_size + gap)),
-                size: cell_size,
+                offset,
+                size,
                 corners: CornerRadius {
                     nw: if top && left { radius } else { 0 },
                     ne: if top && right { radius } else { 0 },
@@ -1539,9 +2012,19 @@ impl Bubble {
                 },
             });
         }
+        let overflow = (count > visible).then(|| count - visible);
+        let overflow_text = overflow.map(|extra| {
+            ui.painter().layout_no_wrap(
+                format!("+{extra}"),
+                appearance::themed_font(ui.ctx(), appearance::STYLE_BODY_STRONG),
+                Color32::WHITE,
+            )
+        });
         bubble.album = Some(AlbumLayout {
             cells,
             caption_index,
+            overflow,
+            overflow_text,
         });
 
         let mut height = bubble.pad_y * 2.0;
@@ -1911,20 +2394,38 @@ impl Bubble {
                 if let (Some((album_rows, album_images)), Some(album)) =
                     (album_media, self.album.as_ref())
                 {
-                    for ((member, image), cell) in album_rows
+                    let last_cell = album.cells.len().saturating_sub(1);
+                    for (cell_index, ((member, image), cell)) in album_rows
                         .iter()
                         .zip(album_images)
                         .zip(&album.cells)
+                        .enumerate()
                     {
                         let cell_rect = Rect::from_min_size(
                             pos2(inner_x, y) + cell.offset,
-                            vec2(cell.size, cell.size),
+                            cell.size,
                         );
                         paint_media_box(ui, cell_rect, member, image.as_ref(), cell.corners, theme);
                         media_cells.push((cell_rect, member.id));
                         media_rect = Some(media_rect.map_or(cell_rect, |bounds: Rect| {
                             bounds.union(cell_rect)
                         }));
+                        // tdesktop's overflow tile: scrim + "+N" over the
+                        // last visible cell when the album has more media.
+                        if cell_index == last_cell
+                            && album.overflow.is_some()
+                            && let Some(text) = album.overflow_text.as_ref()
+                        {
+                            p.rect_filled(cell_rect, cell.corners, Color32::from_black_alpha(110));
+                            p.galley(
+                                pos2(
+                                    cell_rect.center().x - text.size().x * 0.5,
+                                    cell_rect.center().y - text.size().y * 0.5,
+                                ),
+                                text.clone(),
+                                Color32::WHITE,
+                            );
+                        }
                     }
                 } else {
                     // Captioned stickers animate too; the static preview is
@@ -2073,13 +2574,24 @@ impl Bubble {
             }
 
             if let Some(voice) = &self.voice_message {
-                let accent = if row.outgoing { colors.history_link_out_fg } else { colors.window_active_text_fg };
+                let (active, inactive) = if row.outgoing {
+                    (
+                        colors.msg_waveform_out_active_fg,
+                        colors.msg_waveform_out_inactive_fg,
+                    )
+                } else {
+                    (
+                        colors.msg_waveform_in_active_fg,
+                        colors.msg_waveform_in_inactive_fg,
+                    )
+                };
                 let (play_rect, seek_rect, speed_rect) = paint_voice_message(
                     p,
                     pos2(inner_x, y),
                     voice.width().min(inner_w),
                     voice,
-                    accent,
+                    active,
+                    inactive,
                     audio,
                 );
                 audio_play_rect = play_rect;
@@ -2794,4 +3306,53 @@ fn mark_rects<T: Copy>(
             rect.is_positive().then_some((start, end, rect, kind))
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_square_photos_split_the_grid_in_equal_halves() {
+        let cells = album_cells_geometry(&[1.0, 1.0], 2, 1.0, 406.0, 100.0, 3.0);
+        assert_eq!(cells.len(), 2);
+        assert_eq!(cells[0].1, cells[1].1);
+        let (_, size) = cells[0];
+        assert_eq!(size.x, ((406.0_f32 - 3.0) / 2.0).floor());
+        assert_eq!(cells[1].0.x, size.x + 3.0);
+    }
+
+    #[test]
+    fn wide_lead_photo_takes_the_top_of_three() {
+        let cells = album_cells_geometry(&[1.778, 0.667, 0.75], 3, 1.06, 406.0, 100.0, 3.0);
+        assert_eq!(cells.len(), 3);
+        // The lead cell spans the full grid width on the first row.
+        assert_eq!(cells[0].0.x, 0.0);
+        assert_eq!(cells[0].1.x, 406.0);
+        // The other two sit side by side below it with the same height.
+        let (b, c) = (cells[1], cells[2]);
+        assert!(b.0.y > cells[0].0.y);
+        assert_eq!(b.1.y, c.1.y);
+        assert!(c.0.x > b.0.x);
+    }
+
+    #[test]
+    fn mixed_two_photos_follow_their_ratios() {
+        let cells = album_cells_geometry(&[0.667, 1.333], 2, 1.0, 406.0, 100.0, 3.0);
+        assert_eq!(cells.len(), 2);
+        // Both cells share the row height and fill the grid side by side.
+        assert_eq!(cells[0].1.y, cells[1].1.y);
+        assert_eq!(cells[0].0.x + cells[0].1.x, cells[1].0.x - 3.0);
+        assert_eq!(cells[0].1.x + cells[1].1.x + 3.0, 406.0);
+    }
+
+    #[test]
+    fn complex_layout_keeps_every_cell_inside_the_grid() {
+        let cells = album_cells_geometry(&[1.0; 5], 5, 1.0, 406.0, 100.0, 3.0);
+        assert_eq!(cells.len(), 5);
+        for (offset, size) in &cells {
+            assert!(offset.x >= 0.0 && offset.y >= 0.0);
+            assert!(offset.x + size.x <= 406.5);
+        }
+    }
 }

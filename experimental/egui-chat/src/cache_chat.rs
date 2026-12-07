@@ -6101,17 +6101,30 @@ fn drawer_separator(ui: &mut Ui, opacity: f32) {
 }
 
 /// Crescent-moon glyph for the Night mode row; `icons.rs` is outside the drawer
-/// region and has no moon. The cut circle uses the panel background, which is
-/// exact because a disabled row never paints the hover highlight.
+/// region and has no moon. The cut circle uses the row's panel background.
 fn drawer_moon_glyph(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32, bg: Color32) {
     painter.circle_filled(center, radius, color);
     painter.circle_filled(center + vec2(radius * 0.45, -radius * 0.3), radius * 0.85, bg);
 }
 
-/// tdesktop's main-menu Night mode row with its toggle at the right edge. The
-/// app is dark-only, so the switch renders on and disabled; the hover note
-/// explains why instead of faking a working light theme.
-fn drawer_night_mode_row(ui: &mut Ui, opacity: f32, hint: &'static str) -> egui::Response {
+/// Sun glyph for the Night mode row while the light theme is active.
+fn drawer_sun_glyph(painter: &egui::Painter, center: Pos2, radius: f32, color: Color32) {
+    painter.circle_filled(center, radius * 0.52, color);
+    let stroke = egui::Stroke::new(1.4, color);
+    for index in 0..8 {
+        let angle = std::f32::consts::TAU * index as f32 / 8.0;
+        let direction = vec2(angle.cos(), angle.sin());
+        painter.line_segment(
+            [center + direction * (radius * 0.78), center + direction * radius],
+            stroke,
+        );
+    }
+}
+
+/// tdesktop's main-menu Night mode row with its toggle at the right edge.
+/// The whole row flips the persisted theme; the glyph follows the active
+/// palette (moon at night, sun in the light theme).
+fn drawer_night_mode_row(ui: &mut Ui, opacity: f32, night: bool) -> egui::Response {
     let theme = crate::theme::current(ui.ctx());
     let colors = theme.colors;
     let (rect, _) = ui.allocate_exact_size(
@@ -6119,40 +6132,60 @@ fn drawer_night_mode_row(ui: &mut Ui, opacity: f32, hint: &'static str) -> egui:
         egui::Sense::hover(),
     );
     let response =
-        ui.interact(rect, ui.scope_id().with("drawer-night-mode"), egui::Sense::hover());
+        ui.interact(rect, ui.scope_id().with("drawer-night-mode"), egui::Sense::click());
     response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, false, "Modo noturno")
+        egui::WidgetInfo::labeled(egui::Role::Button, true, "Modo noturno")
     });
-    let dim = colors.window_sub_text_fg.gamma_multiply(opacity);
-    drawer_moon_glyph(
-        ui.painter(),
-        pos2(rect.left() + 25.0, rect.center().y),
-        9.0,
-        dim.gamma_multiply(0.58),
-        colors.window_bg,
-    );
+    let hover_bg = if response.hovered() {
+        colors.window_bg_over
+    } else {
+        colors.window_bg
+    };
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, 7, colors.window_bg_over.gamma_multiply(opacity));
+    }
+    let icon_color = colors.menu_icon_fg_over.gamma_multiply(opacity);
+    let glyph_center = pos2(rect.left() + 25.0, rect.center().y);
+    if night {
+        drawer_moon_glyph(
+            ui.painter(),
+            glyph_center,
+            9.0,
+            icon_color,
+            hover_bg.gamma_multiply(opacity),
+        );
+    } else {
+        drawer_sun_glyph(ui.painter(), glyph_center, 9.0, icon_color);
+    }
     ui.painter().text(
         pos2(rect.left() + 48.0, rect.center().y),
         Align2::LEFT_CENTER,
         "Modo noturno",
         appearance::themed_font(ui.ctx(), appearance::STYLE_MENU),
-        dim.gamma_multiply(0.66),
+        colors.window_fg.gamma_multiply(opacity),
     );
     let toggle = Rect::from_center_size(
         pos2(rect.right() - 30.0, rect.center().y),
         vec2(34.0, 18.0),
     );
-    ui.painter().rect_filled(
-        toggle,
-        9,
-        colors.window_active_text_fg.gamma_multiply(opacity * 0.6),
-    );
+    let track = if night {
+        colors.window_active_text_fg.gamma_multiply(opacity * 0.6)
+    } else {
+        colors.slider_bg_inactive.gamma_multiply(opacity)
+    };
+    ui.painter().rect_filled(toggle, 9, track);
+    let knob_center = if night {
+        pos2(toggle.right() - 9.0, toggle.center().y)
+    } else {
+        pos2(toggle.left() + 9.0, toggle.center().y)
+    };
     ui.painter().circle_filled(
-        pos2(toggle.right() - 9.0, toggle.center().y),
+        knob_center,
         7.0,
-        colors.active_button_fg.gamma_multiply(opacity * 0.8),
+        colors.active_button_fg.gamma_multiply(opacity * 0.9),
     );
-    response.on_hover_text(hint)
+    response
 }
 
 
@@ -7416,6 +7449,7 @@ pub struct CacheChat {
     auto_lock_duration: crate::layout::AutoLockDuration,
     interface_scale: u32,
     interface_scale_preference: Option<u32>,
+    night_mode: bool,
     large_emoji: bool,
     confirm_logout: bool,
     signing_out: bool,
@@ -7777,6 +7811,7 @@ impl CacheChat {
         send_states_fixture: bool,
         sender_avatars_fixture: bool,
         message_search_fixture: bool,
+        light_theme_fixture: bool,
     ) -> Self {
         let mut shortcut_bindings = if shortcut_editor_fixture {
             BTreeMap::new()
@@ -7817,6 +7852,7 @@ impl CacheChat {
         if let Some(scale) = interface_scale_preference {
             crate::theme::set_user_interface_scale(ctx, scale);
         }
+        crate::theme::set_night(ctx, preferences.night_mode);
         let synthetic_fixture = pinned_fixture
             || document_fixture
             || poll_fixture
@@ -8118,7 +8154,7 @@ impl CacheChat {
             passcode_autolock_fixture,
             passcode_settings_fixture,
             last_user_activity: Instant::now(),
-            drawer_open: false,
+            drawer_open: light_theme_fixture,
             about_open: about_fixture,
             about_fixture,
             settings_open: settings_fixture
@@ -8230,6 +8266,7 @@ impl CacheChat {
             auto_lock_duration,
             interface_scale,
             interface_scale_preference,
+            night_mode: preferences.night_mode,
             large_emoji: preferences.large_emoji,
             confirm_logout: false,
             signing_out: false,
@@ -17543,6 +17580,11 @@ impl CacheChat {
         let viewport = ctx.content_rect();
         egui::Area::new(egui::Id::unique("main-navigation-scrim"))
             .order(egui::Order::Foreground)
+            // Areas default to a click sense that pulls them to the top when
+            // clicked; that permanently hoisted the scrim above the drawer
+            // panel and swallowed every row click. Hover sense keeps the
+            // stacking fixed so the rows below stay clickable.
+            .sense(egui::Sense::hover())
             .fixed_pos(viewport.min)
             .constrain(false)
             .show(ctx, |ui| {
@@ -17827,14 +17869,12 @@ impl CacheChat {
                                     self.settings_open = true;
                                     self.settings_home = true;
                                 }
-                                // tdesktop's Night mode row: the switch reflects the
-                                // dark-only app honestly (on, but cannot be changed).
-                                let response = drawer_night_mode_row(
-                                    ui,
-                                    opacity,
-                                    "O tema claro não está disponível nesta visualização.",
-                                );
-                                drop(response);
+                                // tdesktop's Night mode row: the switch flips
+                                // between the night and day palettes at runtime.
+                                let response = drawer_night_mode_row(ui, opacity, self.night_mode);
+                                if response.clicked() {
+                                    self.set_night_mode(ui.ctx(), !self.night_mode);
+                                }
                                 if drawer_row(
                                     ui,
                                     "drawer-about",
@@ -17959,6 +17999,13 @@ impl CacheChat {
                         );
                     });
             });
+        // Clicking a layer's content hoists it above the drawer panel, which
+        // left the scrim eating every drawer row click until restart. Pin the
+        // panel back on top of the scrim each frame so the rows stay clickable.
+        ctx.move_to_top(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("main-navigation-panel"),
+        ));
     }
 
     fn about_dialog(&mut self, ctx: &egui::Context) {
@@ -19885,6 +19932,12 @@ impl CacheChat {
         self.wallpaper_index = index;
         self.wallpaper_pattern = index == 0;
         self.wallpaper = Some(appearance::wallpaper_texture(ctx, index));
+    }
+
+    /// Flips the persisted theme; the drawer's Night mode row is the switch.
+    fn set_night_mode(&mut self, ctx: &egui::Context, night: bool) {
+        self.night_mode = night;
+        crate::theme::set_night(ctx, night);
     }
 
     fn pinned_bar(&mut self, ui: &mut Ui) {
@@ -23721,6 +23774,7 @@ impl eframe::App for CacheChat {
                 large_emoji: self.large_emoji,
                 wallpaper_pattern: self.wallpaper_pattern,
                 wallpaper_index: self.wallpaper_index,
+                night_mode: self.night_mode,
                 emoji_recents: self.emoji_recents.clone(),
                 emoji_skin_tone: self.emoji_skin_tone,
                 interface_scale: self.interface_scale_preference,

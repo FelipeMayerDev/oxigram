@@ -868,6 +868,176 @@ pub const DEFAULT_THEME: Theme = Theme {
     },
 };
 
+/// Telegram Desktop 7.3.2 day theme (`colors.palette` day defaults, with the
+/// accent family sampled from `docs/screenshots/light.webp`), for every role
+/// above. Metrics and typography are shared with the night theme.
+pub const LIGHT_THEME: Theme = Theme {
+    colors: Palette {
+        window_bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        history_bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        history_scroll_bar_bg: Color32::from_rgba_unmultiplied_const(0x42, 0x59, 0x7D, 0x7A),
+        history_scroll_bg: Color32::from_rgba_unmultiplied_const(0x42, 0x59, 0x7D, 0x4C),
+        filter_input_inactive_bg: Color32::from_rgb(0xF2, 0xF4, 0xF5),
+        dialogs_bg_over: Color32::from_rgb(0xF1, 0xF1, 0xF1),
+        dialogs_bg_active: Color32::from_rgb(0x43, 0x88, 0xF5),
+        border: Color32::from_rgb(0xDB, 0xDB, 0xDB),
+        window_shadow_fg: Color32::BLACK,
+        divider: Color32::from_rgb(0xEB, 0xEB, 0xEB),
+        window_fg: Color32::from_rgb(0x00, 0x00, 0x00),
+        history_text_out_fg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        dialogs_text_fg: Color32::from_rgb(0x99, 0x99, 0x99),
+        dialogs_date_fg: Color32::from_rgb(0x99, 0x99, 0x99),
+        msg_in_date_fg: Color32::from_rgb(0xA0, 0xAC, 0xB6),
+        msg_out_date_fg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        window_active_text_fg: Color32::from_rgb(0x3D, 0x8E, 0xE7),
+        window_bg_active: Color32::from_rgb(0x42, 0x9A, 0xED),
+        active_button_bg: Color32::from_rgb(0x42, 0x9A, 0xED),
+        attention_button_fg: Color32::from_rgb(0xD1, 0x4E, 0x4E),
+        connecting_bar_bg: Color32::from_rgb(0xE1, 0xA5, 0x3F),
+        updating_bar_bg: Color32::from_rgb(0xF1, 0xF1, 0xF1),
+        dialogs_draft_fg: Color32::from_rgb(0xDD, 0x4B, 0x39),
+        msg_in_bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        msg_out_bg: Color32::from_rgb(0x3E, 0x8E, 0xE7),
+        msg_in_bg_selected: Color32::from_rgb(0xC2, 0xDC, 0xF2),
+        reply_in_bg: Color32::from_rgb(0xEF, 0xF3, 0xF6),
+        reply_out_bg: Color32::from_rgb(0x4B, 0x97, 0xE8),
+        msg_in_reply_bar_color: Color32::from_rgb(0x37, 0xA1, 0xDE),
+        msg_out_reply_bar_color: Color32::from_rgb(0x8F, 0xC2, 0xF5),
+        history_link_in_fg: Color32::from_rgb(0x3D, 0x8E, 0xE7),
+        history_link_out_fg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        msg_in_mono_fg: Color32::from_rgb(0x4E, 0x73, 0x91),
+        msg_out_mono_fg: Color32::from_rgb(0xD6, 0xE9, 0xFC),
+        code_in_bg: Color32::from_rgba_unmultiplied_const(0xED, 0xF2, 0xF7, 0xE6),
+        code_out_bg: Color32::from_rgba_unmultiplied_const(0x1E, 0x5B, 0x96, 0xB8),
+        spoiler_in_bg: Color32::from_rgb(0xDD, 0xE3, 0xE9),
+        spoiler_out_bg: Color32::from_rgb(0x2E, 0x6B, 0xA9),
+        msg_service_bg: Color32::from_rgba_unmultiplied_const(0x4A, 0x6E, 0x92, 0x99),
+        dialogs_unread_bg: Color32::from_rgb(0x42, 0x9A, 0xED),
+        dialogs_unread_bg_muted: Color32::from_rgb(0xBB, 0xBB, 0xBB),
+        fab_bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        fab_hover: Color32::from_rgb(0xF1, 0xF3, 0xF5),
+        fab_fg: Color32::from_rgb(0x99, 0x99, 0x99),
+        rail_bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        rail_active: Color32::from_rgb(0xEF, 0xF3, 0xF6),
+        rail_fg: Color32::from_rgb(0x8A, 0x99, 0xA8),
+        menu_icon_fg: Color32::from_rgb(0x99, 0x99, 0x99),
+        menu_icon_fg_over: Color32::from_rgb(0x8A, 0x8A, 0x8A),
+        sent_tick: Color32::from_rgb(0x42, 0x9A, 0xED),
+        list_sender: Color32::from_rgb(0x3D, 0x8E, 0xE7),
+        window_fg_active: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        window_bold_fg: Color32::from_rgb(0x22, 0x22, 0x22),
+        window_sub_text_fg: Color32::from_rgb(0x99, 0x99, 0x99),
+        window_bg_over: Color32::from_rgb(0xF1, 0xF1, 0xF1),
+        window_bg_ripple: Color32::from_rgb(0xE5, 0xE5, 0xE5),
+        dialogs_ripple_bg: Color32::from_rgb(0xE5, 0xE5, 0xE5),
+        dialogs_name_fg: Color32::from_rgb(0x22, 0x22, 0x22),
+        dialogs_draft_fg_active: Color32::from_rgb(0xC6, 0xE1, 0xF7),
+        dialogs_unread_fg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        dialogs_verified_icon_bg: Color32::from_rgb(0x42, 0x9A, 0xED),
+        dialogs_verified_icon_fg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        dialogs_menu_icon_fg: Color32::from_rgb(0x99, 0x99, 0x99),
+        dialogs_menu_icon_fg_over: Color32::from_rgb(0x8A, 0x8A, 0x8A),
+        filter_input_active_bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        placeholder_fg: Color32::from_rgb(0x99, 0x99, 0x99),
+        placeholder_fg_active: Color32::from_rgb(0xAA, 0xAA, 0xAA),
+        menu_bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        menu_bg_over: Color32::from_rgb(0xF1, 0xF1, 0xF1),
+        menu_bg_ripple: Color32::from_rgb(0xE5, 0xE5, 0xE5),
+        menu_item_bg_over: Color32::from_rgb(0xF1, 0xF1, 0xF1),
+        menu_separator_fg: Color32::from_rgb(0xF1, 0xF1, 0xF1),
+        toast_bg: Color32::from_rgba_unmultiplied_const(0x2C, 0x30, 0x33, 0xE5),
+        toast_fg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        title_button_fg: Color32::from_rgb(0xAB, 0xAB, 0xAB),
+        title_button_bg_active: Color32::from_rgb(0xF1, 0xF1, 0xF1),
+        title_button_close_bg_over: Color32::from_rgb(0xE8, 0x11, 0x23),
+        input_border_fg: Color32::from_rgb(0xE0, 0xE0, 0xE0),
+        active_line_fg: Color32::from_rgb(0x37, 0xA1, 0xDE),
+        msg_out_bg_selected: Color32::from_rgb(0x34, 0x77, 0xCB),
+        msg_in_date_fg_selected: Color32::from_rgb(0x6A, 0x9C, 0xC5),
+        msg_out_date_fg_selected: Color32::from_rgb(0xCF, 0xE6, 0xFB),
+        msg_in_service_fg: Color32::from_rgb(0x3D, 0x8E, 0xE7),
+        msg_out_service_fg: Color32::from_rgb(0xD8, 0xEA, 0xFC),
+        history_text_in_fg: Color32::from_rgb(0x00, 0x00, 0x00),
+        msg_service_bg_selected: Color32::from_rgba_unmultiplied_const(0x7A, 0x97, 0xB2, 0xA2),
+        msg_select_overlay: Color32::from_rgba_unmultiplied_const(0x35, 0x8C, 0xD4, 0x4C),
+        msg_date_img_bg: Color32::from_rgba_unmultiplied_const(0x00, 0x00, 0x00, 0x54),
+        msg_date_img_bg_selected: Color32::from_rgba_unmultiplied_const(0x1C, 0x4A, 0x71, 0x87),
+        msg_date_img_fg: Color32::from_rgba_unmultiplied_const(0xFF, 0xFF, 0xFF, 0xF2),
+        history_scroll_bar_bg_over: Color32::from_rgba_unmultiplied_const(0x42, 0x59, 0x7D, 0xBC),
+        history_scroll_bg_over: Color32::from_rgba_unmultiplied_const(0x42, 0x59, 0x7D, 0x6B),
+        scroll_bar_bg: Color32::from_rgba_unmultiplied_const(0x00, 0x00, 0x00, 0x53),
+        scroll_bg: Color32::from_rgba_unmultiplied_const(0x00, 0x00, 0x00, 0x1A),
+        active_button_bg_over: Color32::from_rgb(0x3A, 0x9E, 0xEB),
+        active_button_bg_ripple: Color32::from_rgb(0x1F, 0x87, 0xDB),
+        active_button_fg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        active_button_fg_over: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        active_button_secondary_fg: Color32::from_rgb(0xCC, 0xE9, 0xFF),
+        light_button_bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        light_button_bg_over: Color32::from_rgb(0xE3, 0xF1, 0xFA),
+        light_button_bg_ripple: Color32::from_rgb(0xC9, 0xE4, 0xF6),
+        light_button_fg: Color32::from_rgb(0x3D, 0x8E, 0xE7),
+        attention_button_bg_over: Color32::from_rgba_unmultiplied_const(0xFC, 0xDF, 0xDE, 0xFF),
+        attention_button_bg_ripple: Color32::from_rgba_unmultiplied_const(0xF4, 0xC3, 0xC2, 0xFF),
+        slider_bg_active: Color32::from_rgb(0x42, 0x9A, 0xED),
+        slider_bg_inactive: Color32::from_rgb(0xE1, 0xEA, 0xEF),
+        checkbox_fg: Color32::from_rgb(0xB3, 0xB3, 0xB3),
+        // tdesktop day `historyPeer*NameFg` (red, orange, purple, green, sea,
+        // blue, pink); the blue bucket follows the windowActiveTextFg family.
+        peer_name_fg: [
+            Color32::from_rgb(0xC0, 0x3D, 0x33),
+            Color32::from_rgb(0xCE, 0x67, 0x1B),
+            Color32::from_rgb(0x85, 0x44, 0xD6),
+            Color32::from_rgb(0x4F, 0xAD, 0x2D),
+            Color32::from_rgb(0x29, 0x96, 0xAD),
+            Color32::from_rgb(0x3D, 0x8E, 0xE7),
+            Color32::from_rgb(0xCD, 0x40, 0x73),
+        ],
+        peer_userpic_bg: DEFAULT_THEME.colors.peer_userpic_bg,
+        peer_userpic_bg2: DEFAULT_THEME.colors.peer_userpic_bg2,
+        emoji_skin_tones: DEFAULT_THEME.colors.emoji_skin_tones,
+        emoji_tone_default: DEFAULT_THEME.colors.emoji_tone_default,
+        media_viewer_scrim: DEFAULT_THEME.colors.media_viewer_scrim,
+        media_viewer_bar_bg: DEFAULT_THEME.colors.media_viewer_bar_bg,
+        selection_bar_bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        selection_bar_fg: Color32::from_rgb(0x00, 0x00, 0x00),
+        send_failed_fg: Color32::from_rgb(0xDC, 0x40, 0x48),
+        // tdesktop day in-page match highlight (`searchedTextMatchBg`).
+        search_highlight_bg: Color32::from_rgba_unmultiplied_const(0xFF, 0xFC, 0x66, 0x9E),
+        search_highlight_active_bg: Color32::from_rgb(0xF5, 0xAB, 0x5C),
+    },
+    metrics: DEFAULT_THEME.metrics,
+    typography: DEFAULT_THEME.typography,
+    tooltip: TooltipStyle {
+        background: Color32::from_rgb(0xEE, 0xF2, 0xF5),
+        border: Color32::from_rgb(0xC9, 0xD1, 0xDB),
+        corner_radius: 4,
+        delay_ms: 600,
+    },
+    photo_menu: PhotoMenuStyle {
+        background: Color32::from_rgb(0xFF, 0xFF, 0xFF),
+        border: Color32::from_rgb(0xEA, 0xEA, 0xEA),
+        hover: Color32::from_rgb(0xF1, 0xF1, 0xF1),
+        text: Color32::from_rgb(0x00, 0x00, 0x00),
+        muted: Color32::from_rgb(0x99, 0x99, 0x99),
+        accent: Color32::from_rgb(0x3D, 0x8E, 0xE7),
+        danger: Color32::from_rgb(0xD1, 0x4E, 0x4E),
+        reactions_fill: Color32::from_rgb(0xF2, 0xF4, 0xF5),
+        width: 248.0,
+        row_height: 34.0,
+        reaction_size: 29.0,
+        corner_radius: 10,
+        row_radius: 6,
+        padding: 5,
+    },
+    sidebar_icons: SidebarIconsStyle {
+        archive_avatar: Color32::from_rgb(0xBB, 0xBB, 0xBB),
+        saved_avatar_top: Color32::from_rgb(0x4A, 0xA6, 0xEF),
+        saved_avatar_bottom: Color32::from_rgb(0x2F, 0x86, 0xD8),
+        glyph: Color32::WHITE,
+        special_avatar_radius: 23.0,
+    },
+};
+
 fn color<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Color32, D::Error> {
     let value = String::deserialize(deserializer)?;
     Color32::from_hex(&value)
@@ -915,7 +1085,69 @@ pub fn set_user_interface_scale(ctx: &Context, scale: u32) {
     ctx.data_mut(|data| {
         data.insert_temp(Id::NULL, theme);
     });
+    apply(ctx, theme);
+}
+
+fn night_mode_id() -> Id {
+    Id::unique("oxigram-night-mode")
+}
+
+/// True while the night palette is active. The app ships dark-first, so a
+/// cold context (fixtures, tests) reads as night.
+pub fn night(ctx: &Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(night_mode_id()))
+        .unwrap_or(true)
+}
+
+/// Hot-swaps the palette between the night and day themes. The user
+/// interface scale preference is carried over, mirroring the watcher.
+pub fn set_night(ctx: &Context, night: bool) {
+    ctx.data_mut(|data| data.insert_temp(night_mode_id(), night));
+    let mut theme = if night { DEFAULT_THEME } else { LIGHT_THEME };
+    if let Some(scale) = ctx.data(|data| data.get_temp::<u32>(user_interface_scale_id())) {
+        theme.metrics.interface_scale = scale;
+    }
+    ctx.data_mut(|data| {
+        data.insert_temp(Id::NULL, theme);
+    });
+    apply(ctx, theme);
+}
+
+/// Applies `theme` through `appearance` and re-derives the egui-only visual
+/// leftovers: `apply_theme` pins the `Visuals::dark()` baseline, so stock
+/// widgets (cursor, hyperlink, untouched strokes) need the matching baseline
+/// when the light palette is active.
+pub fn apply(ctx: &Context, theme: Theme) {
     crate::appearance::apply_theme(ctx, theme);
+    let night = night(ctx);
+    ctx.all_styles_mut(|style| {
+        let base = if night {
+            egui::Visuals::dark()
+        } else {
+            egui::Visuals::light()
+        };
+        let visuals = &mut style.visuals;
+        visuals.dark_mode = night;
+        // egui tunes glyph anti-aliasing per baseline: `TwoCoverageMinusCoverageSq`
+        // sharpens white-on-black text, `Off` keeps black-on-white crisp.
+        visuals.text_options.color_transfer_function = if night {
+            egui::epaint::FontColorTransferFunction::DARK_MODE_DEFAULT
+        } else {
+            egui::epaint::FontColorTransferFunction::LIGHT_MODE_DEFAULT
+        };
+        visuals.text_cursor.stroke = base.text_cursor.stroke;
+        visuals.hyperlink_color = theme.colors.window_active_text_fg;
+        visuals.code_bg_color = theme.colors.code_in_bg;
+        visuals.warn_fg_color = theme.colors.connecting_bar_bg;
+        visuals.error_fg_color = theme.colors.send_failed_fg;
+        visuals.widgets.noninteractive.bg_fill = base.widgets.noninteractive.bg_fill;
+        visuals.widgets.noninteractive.fg_stroke = base.widgets.noninteractive.fg_stroke;
+        visuals.widgets.inactive.fg_stroke = base.widgets.inactive.fg_stroke;
+        visuals.widgets.hovered.fg_stroke = base.widgets.hovered.fg_stroke;
+        visuals.widgets.open.bg_fill = base.widgets.open.bg_fill;
+        visuals.widgets.open.weak_bg_fill = base.widgets.open.weak_bg_fill;
+        visuals.widgets.open.fg_stroke = base.widgets.open.fg_stroke;
+    });
 }
 
 const POLL_INTERVAL: Duration = Duration::from_millis(250);
@@ -964,10 +1196,20 @@ impl Watcher {
                 {
                     theme.metrics.interface_scale = scale;
                 }
+                // theme.json carries the night palette; hot reloads keep the
+                // active mode by re-deriving the visual halves from the
+                // matching const. Color edits in the file only apply while
+                // night mode is on.
+                if !night(ctx) {
+                    theme.colors = LIGHT_THEME.colors;
+                    theme.tooltip = LIGHT_THEME.tooltip;
+                    theme.photo_menu = LIGHT_THEME.photo_menu;
+                    theme.sidebar_icons = LIGHT_THEME.sidebar_icons;
+                }
                 ctx.data_mut(|data| {
                     data.insert_temp(Id::NULL, theme);
                 });
-                crate::appearance::apply_theme(ctx, theme);
+                apply(ctx, theme);
             }
             Err(error) => eprintln!(
                 "Tema do Oxigram ({}) ignorado. {error}",
@@ -1112,5 +1354,37 @@ mod tests {
     fn bundled_theme_json_is_valid_and_matches_defaults() {
         let parsed: Theme = serde_json::from_str(include_str!("../theme.json")).unwrap();
         parsed.validate().unwrap();
+    }
+
+    #[test]
+    fn light_theme_swaps_the_palette_and_keeps_the_metrics() {
+        assert_eq!(LIGHT_THEME.metrics, DEFAULT_THEME.metrics);
+        assert_eq!(LIGHT_THEME.typography, DEFAULT_THEME.typography);
+        assert_ne!(LIGHT_THEME.colors.window_bg, DEFAULT_THEME.colors.window_bg);
+        assert_eq!(
+            LIGHT_THEME.colors.window_bg,
+            Color32::from_rgb(0xFF, 0xFF, 0xFF)
+        );
+        assert_eq!(
+            LIGHT_THEME.colors.msg_out_bg,
+            Color32::from_rgb(0x3E, 0x8E, 0xE7)
+        );
+        LIGHT_THEME.validate().unwrap();
+    }
+
+    #[test]
+    fn set_night_hot_swaps_the_palette_and_keeps_the_scale() {
+        let ctx = Context::default();
+        assert!(night(&ctx));
+        set_night(&ctx, false);
+        assert!(!night(&ctx));
+        assert_eq!(current(&ctx).colors.window_bg, LIGHT_THEME.colors.window_bg);
+        assert_eq!(current(&ctx).colors.msg_out_bg, LIGHT_THEME.colors.msg_out_bg);
+        set_user_interface_scale(&ctx, 200);
+        assert_eq!(current(&ctx).colors.window_bg, LIGHT_THEME.colors.window_bg);
+        assert_eq!(current(&ctx).metrics.interface_scale, 200);
+        set_night(&ctx, true);
+        assert_eq!(current(&ctx).colors.window_bg, DEFAULT_THEME.colors.window_bg);
+        assert_eq!(current(&ctx).metrics.interface_scale, 200);
     }
 }

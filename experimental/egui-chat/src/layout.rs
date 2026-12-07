@@ -6,6 +6,11 @@ pub const MIN_HISTORY_WIDTH: f32 = 380.0;
 pub const MIN_INFO_WIDTH: f32 = 292.0;
 pub const PREFERENCES_KEY: &str = "telegram-layout-preferences";
 
+/// Preferences saved before the light theme existed must keep restoring dark.
+fn default_night_mode() -> bool {
+    true
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AutoLockDuration {
@@ -187,6 +192,10 @@ pub struct Preferences {
     pub wallpaper_pattern: bool,
     /// Index into `appearance`'s built-in background list; 0 is the Telegram pattern.
     pub wallpaper_index: u8,
+    /// True while the night palette is active; false selects the light theme.
+    /// Defaults to night so pre-light-theme preferences stay dark.
+    #[serde(default = "default_night_mode")]
+    pub night_mode: bool,
     /// Most recently used emoji from the composer picker, newest first.
     /// tdesktop keeps the recents list at roughly 18 entries.
     pub emoji_recents: Vec<String>,
@@ -215,6 +224,7 @@ impl Default for Preferences {
             large_emoji: false,
             wallpaper_pattern: false,
             wallpaper_index: 0,
+            night_mode: true,
             emoji_recents: Vec::new(),
             emoji_skin_tone: 0,
             interface_scale: None,

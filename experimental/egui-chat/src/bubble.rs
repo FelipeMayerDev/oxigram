@@ -33,6 +33,8 @@ pub struct Bubble {
     poll_card: Option<PollCard>,
     pub links: Vec<LinkSpan>,
     marks: Vec<(usize, usize, &'static str)>,
+    /// Job byte ranges of search matches in the body, with the active flag.
+    search_marks: Vec<(usize, usize, bool)>,
     spoiler_hidden: bool,
     pub has_spoiler: bool,
     preview: Vec<Arc<Galley>>,
@@ -100,6 +102,48 @@ pub struct AudioDisplay {
     pub playing: bool,
     pub position: f64,
     pub duration: f64,
+}
+
+/// The active in-chat search term, passed to [`Bubble::measure`] so matches
+/// inside the body text are highlighted, as in tdesktop.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SearchHighlight {
+    pub query: String,
+    /// The message holding the active match, with its occurrence ordinal
+    /// within that message; that occurrence gets the stronger highlight.
+    pub active: Option<(i32, usize)>,
+}
+
+/// Byte ranges of case-insensitive `query` occurrences in `text`, left to
+/// right, non-overlapping.
+pub fn search_match_ranges(text: &str, query: &str) -> Vec<(usize, usize)> {
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let needle: Vec<char> = query.chars().map(fold_char).collect();
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut ranges = Vec::new();
+    let mut at = 0;
+    'scan: while at + needle.len() <= chars.len() {
+        for (offset, fold) in needle.iter().enumerate() {
+            if fold_char(chars[at + offset].1) != *fold {
+                at += 1;
+                continue 'scan;
+            }
+        }
+        let start = chars[at].0;
+        let end = chars
+            .get(at + needle.len())
+            .map_or(text.len(), |&(byte, _)| byte);
+        ranges.push((start, end));
+        at += needle.len();
+    }
+    ranges
+}
+
+/// Simple case folding: the first character of the lowercase form.
+fn fold_char(c: char) -> char {
+    c.to_lowercase().next().unwrap_or(c)
 }
 
 #[derive(Clone)]
@@ -664,6 +708,7 @@ impl Bubble {
         message_scale: f32,
         large_emoji: bool,
         unread_index: Option<usize>,
+        search: Option<&SearchHighlight>,
     ) -> Self {
         let row = &rows[index];
         let colors = theme.colors;
@@ -741,6 +786,7 @@ impl Bubble {
                 links: Vec::new(),
                 has_spoiler: false,
                 marks: Vec::new(),
+                search_marks: Vec::new(),
                 spoiler_hidden: false,
                 preview: Vec::new(),
                 voice_message: None,
@@ -868,6 +914,7 @@ impl Bubble {
         let mut links = Vec::new();
         let mut has_spoiler = false;
         let mut marks = Vec::new();
+        let mut search_marks = Vec::new();
         let body = if !row.text.is_empty() {
             let message_scale = message_scale
                 * if large_emoji && rich_text::is_emoji_only(&row.text) {
@@ -888,6 +935,16 @@ impl Bubble {
             links = found_links;
             has_spoiler = spoiler;
             marks = rich_text::marked_spans(&row.text, &row.entities, row.outgoing, inner, colors);
+            if let Some(search) = search {
+                // Ranges live in the job's own bytes, which carry block padding
+                // the message text does not; occurrence ordinals still line up.
+                let active = search.active.filter(|(id, _)| *id == row.id).map(|(_, at)| at);
+                for (ordinal, (start, end)) in
+                    search_match_ranges(&job.text, &search.query).into_iter().enumerate()
+                {
+                    search_marks.push((start, end, active == Some(ordinal)));
+                }
+            }
             Some(ui.painter().layout_job(job))
         } else if row.kind != "document"
             && row.poll.is_none()
@@ -1236,6 +1293,7 @@ impl Bubble {
             links,
             has_spoiler,
             marks,
+            search_marks,
             spoiler_hidden: has_spoiler && !revealed_spoiler,
             preview,
             voice_message,
@@ -1272,6 +1330,7 @@ impl Bubble {
         message_scale: f32,
         large_emoji: bool,
         unread_index: Option<usize>,
+        search: Option<&SearchHighlight>,
     ) -> Self {
         let count = end - start;
         let columns = if count <= 4 { 2 } else { 3 };
@@ -1303,6 +1362,7 @@ impl Bubble {
             message_scale,
             large_emoji,
             unread_index,
+            search,
         );
         if caption_index != start {
             let caption = Self::measure(
@@ -1317,15 +1377,18 @@ impl Bubble {
                 message_scale,
                 large_emoji,
                 unread_index,
+                search,
             );
             bubble.body = caption.body;
             bubble.links = caption.links;
             bubble.has_spoiler = caption.has_spoiler;
+            bubble.search_marks = caption.search_marks;
         }
         if (start..end).all(|index| rows[index].text.is_empty()) {
             bubble.body = None;
             bubble.links.clear();
             bubble.has_spoiler = false;
+            bubble.search_marks.clear();
         }
 
         let last = Self::measure(
@@ -1340,6 +1403,7 @@ impl Bubble {
             message_scale,
             large_emoji,
             unread_index,
+            search,
         );
         bubble.tail = last.tail;
         bubble.avatar = last.avatar;
@@ -1817,6 +1881,16 @@ impl Bubble {
                 for (_, _, rect, kind) in marks.iter().filter(|mark| matches!(mark.3, "pre" | "quote")) {
                     let bg = if *kind == "pre" { code_bg } else { block_bg };
                     p.rect_filled(rect.expand2(vec2(4.0, 1.0)), 6, bg);
+                }
+                // Search matches sit behind the text; the active one stands out.
+                let search_marks = mark_rects(body, &self.search_marks, origin);
+                for &(_, _, rect, active) in &search_marks {
+                    let bg = if active {
+                        colors.search_highlight_active_bg
+                    } else {
+                        colors.search_highlight_bg
+                    };
+                    p.rect_filled(rect.expand2(vec2(1.5, 1.5)), 3, bg);
                 }
                 let b_rect = Rect::from_min_size(origin, body.size());
                 p.galley(origin, body.clone(), colors.window_fg);
@@ -2385,12 +2459,12 @@ fn service_icon(text: &str) -> Option<Icon> {
     .map(|(_, icon)| icon)
 }
 
-/// Screen rects of `marks` (job byte ranges) in a laid-out body: (start, end, rect, kind).
-fn mark_rects(
+/// Screen rects of `marks` (job byte ranges) in a laid-out body: (start, end, rect, tag).
+fn mark_rects<T: Copy>(
     body: &Galley,
-    marks: &[(usize, usize, &'static str)],
+    marks: &[(usize, usize, T)],
     origin: Pos2,
-) -> Vec<(usize, usize, Rect, &'static str)> {
+) -> Vec<(usize, usize, Rect, T)> {
     let text = &body.job.text;
     let chars = |bytes: usize| text.get(..bytes).map(|head| head.chars().count());
     let rows = body.rows.iter().map(|row| row.rect()).collect::<Vec<_>>();

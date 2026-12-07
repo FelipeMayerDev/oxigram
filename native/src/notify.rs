@@ -37,7 +37,7 @@ impl Notifier for SystemNotifier {
         SHOWN.load(Ordering::Relaxed) && FOCUSED.load(Ordering::Relaxed)
     }
 
-    fn show(&self, title: String, body: String, avatar: Option<(i64, String)>) {
+    fn show(&self, title: String, body: String, avatar: Option<(i64, String)>, sound: bool) {
         if mute_all() {
             return;
         }
@@ -45,13 +45,13 @@ impl Notifier for SystemNotifier {
         // notification could not read them (and must not get a plain copy).
         let avatar = avatar.filter(|_| !crate::tg().passcode_on());
         let Some((peer, photo)) = avatar else {
-            present(&title, &body, None);
+            present(&title, &body, None, sound);
             return;
         };
         // The avatar from the app's cache (downloaded in the small size only
         // when missing), waiting at most a moment before showing without it.
         let Some(runtime) = crate::RUNTIME.get() else {
-            present(&title, &body, None);
+            present(&title, &body, None, sound);
             return;
         };
         runtime.spawn(async move {
@@ -61,7 +61,7 @@ impl Notifier for SystemNotifier {
                 _ => None,
             };
             // Showing a toast blocks briefly (COM / D-Bus): not on the runtime.
-            std::thread::spawn(move || present(&title, &body, path.as_deref()));
+            std::thread::spawn(move || present(&title, &body, path.as_deref(), sound));
         });
     }
 }
@@ -70,7 +70,7 @@ impl Notifier for SystemNotifier {
 const AVATAR_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Shows the toast. Errors (no notification service) are not worth a crash.
-fn present(title: &str, body: &str, avatar: Option<&std::path::Path>) {
+fn present(title: &str, body: &str, avatar: Option<&std::path::Path>, sound: bool) {
     #[cfg(windows)]
     {
         use tauri_winrt_notification::{IconCrop, Toast};
@@ -78,12 +78,23 @@ fn present(title: &str, body: &str, avatar: Option<&std::path::Path>) {
         if let Some(path) = avatar {
             toast = toast.icon(path, IconCrop::Circular, "");
         }
+        // The sound toggle only mutes: keeping the system's default when it
+        // is on, as before.
+        if !sound {
+            toast = toast.sound(None);
+        }
         let _ = toast.show();
     }
     #[cfg(not(windows))]
     {
         let mut n = notify_rust::Notification::new();
         n.appname("Oxigram").summary(title).body(body);
+        // The freedesktop new-message sound, as in the egui client; daemons
+        // without it fall back to their own default when the hint names a
+        // missing file.
+        if sound {
+            n.sound_name("message-new-instant");
+        }
         // Linux shows a file path as the notification's icon.
         #[cfg(all(unix, not(target_os = "macos")))]
         if let Some(path) = avatar {

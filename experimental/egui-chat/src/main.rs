@@ -21,6 +21,7 @@ mod layout;
 mod notifications;
 mod photo_menu;
 mod rich_text;
+mod sticker_anim;
 #[path = "../../../native/src/voice_recording.rs"]
 mod voice_recording;
 #[allow(dead_code)]
@@ -142,6 +143,8 @@ fn main() -> eframe::Result {
     let sender_avatars_fixture = std::env::args().any(|arg| arg == "--fixture-sender-avatars");
     let message_search_fixture = std::env::args().any(|arg| arg == "--fixture-message-search");
     let album_voice_fixture = std::env::args().any(|arg| arg == "--fixture-album-voice");
+    let group_creator_fixture = std::env::args().any(|arg| arg == "--fixture-new-group");
+    let channel_creator_fixture = std::env::args().any(|arg| arg == "--fixture-new-channel");
     let blocked_users_fixture = std::env::args()
         .any(|arg| arg == "--fixture-settings-blocked-users");
     let privacy_settings_fixture =
@@ -175,7 +178,8 @@ fn main() -> eframe::Result {
         || sender_avatars_fixture
         || message_search_fixture
         || album_voice_fixture
-        || blocked_users_fixture
+        || group_creator_fixture
+        || channel_creator_fixture        || blocked_users_fixture
         || autostart_settings_fixture
         || my_account_fixture
         || new_messages_fixture
@@ -231,7 +235,11 @@ fn main() -> eframe::Result {
         || send_states_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
-    let title = if poll_composer_fixture {
+    let title = if group_creator_fixture {
+        "Oxigram · egui · novo grupo de demonstração"
+    } else if channel_creator_fixture {
+        "Oxigram · egui · novo canal de demonstração"
+    } else if poll_composer_fixture {
         "Oxigram · egui · enquete de demonstração"
     } else if locale_formatting_fixture {
         "Oxigram · egui · prévia de formatação de locale"
@@ -605,7 +613,8 @@ fn main() -> eframe::Result {
                     sender_avatars_fixture,
                     message_search_fixture,
                     album_voice_fixture,
-                )))
+                    group_creator_fixture,
+                    channel_creator_fixture,                )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))
             }

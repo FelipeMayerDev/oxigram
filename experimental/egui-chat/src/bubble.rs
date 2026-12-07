@@ -39,6 +39,9 @@ pub struct Bubble {
     pub has_spoiler: bool,
     preview: Vec<Arc<Galley>>,
     comments: Option<Arc<Galley>>,
+    /// Channel-post view counter text, laid out next to the eye glyph in the
+    /// meta line (tdesktop's views count).
+    views: Option<Arc<Galley>>,
     voice_message: Option<VoiceMessage>,
     reactions: Vec<(String, String, f32, bool)>, // (emoji, display, pill_width, mine)
     meta: Arc<Galley>,
@@ -1296,6 +1299,7 @@ impl Bubble {
                 reactions: Vec::new(),
                 meta: empty_meta,
                 comments: None,
+                views: None,
                 media: 0.0,
                 standalone_media: false,
                 day,
@@ -1605,9 +1609,20 @@ impl Bubble {
                 appearance::themed_font(ui.ctx(), appearance::STYLE_METADATA),
                 meta_color,
             );
+        // Channel posts ride the view counter in the meta (tdesktop's eye +
+        // compact count). Same bake color as the time, so both paths tint it.
+        let views = (row.views > 0).then(|| {
+            ui.painter().layout_no_wrap(
+                rich_text::format_compact_count(row.views),
+                appearance::themed_font(ui.ctx(), appearance::STYLE_METADATA),
+                meta_color,
+            )
+        });
+        // Eye glyph (11 px) + gaps around the count.
+        let views_w = views.as_ref().map_or(0.0, |views| views.size().x + 21.0);
         let ticks_w = if row.outgoing { 16.0 } else { 0.0 };
         let comments_w = comments.as_ref().map_or(0.0, |comments| comments.size().x + 14.0);
-        let meta_total_w = meta.size().x + ticks_w + comments_w;
+        let meta_total_w = meta.size().x + ticks_w + comments_w + views_w;
 
         let standalone_media = has_media
             && body.is_none()
@@ -1823,6 +1838,7 @@ impl Bubble {
             reactions,
             meta,
             comments,
+            views,
             media,
             standalone_media,
             day,
@@ -2231,7 +2247,10 @@ impl Bubble {
         if self.standalone_media {
             media_rect = Some(rect);
             if row.kind == "sticker" {
-                paint_media_box(ui, rect, row, image, CornerRadius::ZERO, theme);
+                // Animated (tgs) stickers play here; the static preview is
+                // the fallback while frames load or animation is unavailable.
+                let animated = crate::sticker_anim::bubble_frame(ui.ctx(), rect, row);
+                paint_media_box(ui, rect, row, animated.as_ref().or(image), CornerRadius::ZERO, theme);
             } else {
                 p.rect_filled(rect, corners, colors.msg_in_bg);
             }
@@ -2247,7 +2266,11 @@ impl Bubble {
             }
             // Floating dark translucent timestamp pill at bottom-right.
             let ticks_w = if row.outgoing { 15.0 } else { 0.0 };
-            let pill_w = self.meta.size().x + ticks_w + 14.0
+            let views_w = self
+                .views
+                .as_ref()
+                .map_or(0.0, |views| views.size().x + 21.0);
+            let pill_w = self.meta.size().x + ticks_w + 14.0 + views_w
                 + self.comments.as_ref().map_or(0.0, |comments| comments.size().x + 14.0);
             let pill_h = self.meta.size().y + 5.0;
             let pill = Rect::from_min_size(
@@ -2259,8 +2282,22 @@ impl Bubble {
                 (pill_h * 0.5).round() as u8,
                 Color32::from_rgba_unmultiplied(0, 0, 0, 128),
             );
+            if let Some(views) = &self.views {
+                icons::draw(
+                    p,
+                    pos2(pill.left() + 12.5, pill.center().y),
+                    Icon::Views,
+                    11.0,
+                    Color32::WHITE,
+                );
+                p.galley(
+                    pos2(pill.left() + 22.0, pill.center().y - views.size().y * 0.5),
+                    views.clone(),
+                    Color32::WHITE,
+                );
+            }
             p.galley(
-                pos2(pill.left() + 7.0, pill.center().y - self.meta.size().y * 0.5),
+                pos2(pill.left() + 7.0 + views_w, pill.center().y - self.meta.size().y * 0.5),
                 self.meta.clone(),
                 Color32::WHITE,
             );
@@ -2391,7 +2428,18 @@ impl Bubble {
                         }
                     }
                 } else {
-                    paint_media_box(ui, area, row, image, CornerRadius::same(8), theme);
+                    // Captioned stickers animate too; the static preview is
+                    // the fallback while frames load or animation is out of
+                    // reach (`bubble_frame` gates on the sticker kind).
+                    let animated = crate::sticker_anim::bubble_frame(ui.ctx(), area, row);
+                    paint_media_box(
+                        ui,
+                        area,
+                        row,
+                        animated.as_ref().or(image),
+                        CornerRadius::same(8),
+                        theme,
+                    );
                     media_rect = Some(area);
                 }
                 y += self.media + if self.body.is_some() { 6.0 } else { 4.0 };
@@ -2831,13 +2879,35 @@ impl Bubble {
 
             // Timestamp + checkmarks at bottom-right.
             let ticks_w = if row.outgoing { 15.0 } else { 0.0 };
+            let views_w = self
+                .views
+                .as_ref()
+                .map_or(0.0, |views| views.size().x + 21.0);
             let time_x = rect.right() - self.pad_x - self.meta.size().x - ticks_w;
             let time_y = rect.bottom() - self.pad_y + 1.0 - self.meta.size().y;
+            let views_color = if row.outgoing {
+                colors.msg_out_date_fg
+            } else {
+                colors.msg_in_date_fg
+            };
+            if let Some(views) = &self.views {
+                // The counter sits left of the time (tdesktop): eye glyph +
+                // compact count, tinted like the time.
+                let views_x = time_x - views_w - 4.0;
+                icons::draw(
+                    p,
+                    pos2(views_x + 5.5, time_y + self.meta.size().y * 0.52),
+                    Icon::Views,
+                    11.0,
+                    views_color,
+                );
+                p.galley(pos2(views_x + 15.0, time_y), views.clone(), views_color);
+            }
             if let Some(comments) = &self.comments {
                 let w = comments.size().x + 14.0;
                 let chip = Rect::from_min_max(
-                    pos2(time_x - w, time_y - 2.0),
-                    pos2(time_x - 3.0, time_y + self.meta.size().y + 2.0),
+                    pos2(time_x - w - views_w, time_y - 2.0),
+                    pos2(time_x - 3.0 - views_w, time_y + self.meta.size().y + 2.0),
                 );
                 let hovered = ui.rect_contains_pointer(chip);
                 let fill = if hovered {
@@ -2859,7 +2929,7 @@ impl Bubble {
             p.galley(
                 pos2(time_x, time_y),
                 self.meta.clone(),
-                if row.outgoing { colors.msg_out_date_fg } else { colors.msg_in_date_fg },
+                views_color,
             );
             if row.outgoing {
                 // Send state rides where the ticks sit: clock while pending,

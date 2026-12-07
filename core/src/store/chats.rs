@@ -153,6 +153,9 @@ pub struct MessageRow {
     /// A channel post's comments (0 when it has no discussion group), or in
     /// a group the replies to the message.
     pub comments: i32,
+    /// Channel-post view counter as the message was fetched; other messages
+    /// keep 0. Not cached either (see `waveform`); fresh history brings it.
+    pub views: i32,
     /// Formatting and links inside `text` (offsets in UTF-16 units, as in
     /// JavaScript strings).
     pub entities: Vec<Entity>,
@@ -694,6 +697,7 @@ pub fn load_messages(
                     .and_then(|text| serde_json::from_str(&text).ok()),
                 duration: row.get(19)?,
                 comments: row.get(20)?,
+                views: 0,
                 waveform: Vec::new(),
                 sender_photo: None,
                 unread_mention: false,
@@ -759,6 +763,7 @@ mod tests {
             reactions: Vec::new(),
             reply_to_id: None,
             comments: 0,
+            views: 0,
             entities: Vec::new(),
             web: None,
             duration: 0,

@@ -412,6 +412,12 @@ pub struct Palette {
     /// outgoing bubble fill.
     #[serde(deserialize_with = "color")]
     pub msg_waveform_out_inactive_fg: Color32,
+    /// #0000004D — `windowShadowFg` pre-diluted for the column separators and
+    /// the header bottom shadow; egui-only. Chosen translucent on purpose: a
+    /// solid `windowShadowFg` black would read as a hard border on the light
+    /// theme's white columns, so both themes can share this one value.
+    #[serde(deserialize_with = "color")]
+    pub shell_shadow_fg: Color32,
 }
 
 impl Default for Palette {
@@ -800,6 +806,7 @@ pub const DEFAULT_THEME: Theme = Theme {
         msg_waveform_in_inactive_fg: Color32::from_rgb(0x3B, 0x5E, 0x84),
         msg_waveform_out_active_fg: Color32::from_rgb(0x83, 0xCA, 0xFF),
         msg_waveform_out_inactive_fg: Color32::from_rgba_unmultiplied_const(0xE4, 0xEC, 0xF2, 0x4C),
+        shell_shadow_fg: Color32::from_rgba_unmultiplied_const(0x00, 0x00, 0x00, 0x4D),
     },
     metrics: Metrics {
         top_bar_height: 54.0,

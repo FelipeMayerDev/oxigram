@@ -26,6 +26,7 @@ pub enum Icon {
     Unarchive,
     Read,
     Unread,
+    Views,
     // Composer
     Attach,
     BotCommands,
@@ -294,6 +295,23 @@ pub fn draw(p: &Painter, center: Pos2, icon: Icon, size: f32, color: Color32) {
             p.circle_filled(pt(5.5, 3.2), 1.5 * s, color);
             p.circle_filled(pt(-5.5, 3.2), 1.5 * s, color);
             poly(&[(-2.4, -1.8), (0.0, 0.8), (2.7, -2.2)], thin);
+        }
+        Icon::Views => {
+            // No upstream asset ships for the views counter; the eye keeps
+            // the stroke weight of the other painter-drawn glyphs.
+            let bezier = |from: (f32, f32), c1: (f32, f32), c2: (f32, f32), to: (f32, f32)| {
+                p.add(Shape::CubicBezier(
+                    egui::epaint::CubicBezierShape::from_points_stroke(
+                        [pt(from.0, from.1), pt(c1.0, c1.1), pt(c2.0, c2.1), pt(to.0, to.1)],
+                        false,
+                        Color32::TRANSPARENT,
+                        thin,
+                    ),
+                ));
+            };
+            bezier((-8.0, 0.0), (-3.4, -7.2), (3.4, -7.2), (8.0, 0.0));
+            bezier((-8.0, 0.0), (-3.4, 7.2), (3.4, 7.2), (8.0, 0.0));
+            p.circle_filled(center, 2.6 * s, color);
         }
         Icon::LogOut => {
             rect_s(-3.6, 0.0, 8.0, 15.0, 1.0, thin);

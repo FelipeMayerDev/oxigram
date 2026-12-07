@@ -1,0 +1,827 @@
+//! Animated (Lottie `.tgs`) sticker playback for the egui front end.
+//!
+//! tdesktop renders tgs stickers with rlottie; this module does the same
+//! under the performance contract agreed for the feature:
+//!
+//! 1. Frames are rendered by background worker threads (one per animating
+//!    sticker); the UI thread only uploads ready frames as egui textures.
+//! 2. Each sticker declares its framerate; playback follows it capped at
+//!    30 fps. Ready frames wait in a small per-sticker ring so the UI never
+//!    blocks on a render, and a per-sticker LRU keeps up to 64 decoded
+//!    frames or 16 MiB (whichever fills first) so loop passes replay from
+//!    the cache instead of re-rendering.
+//! 3. At most [`ACTIVE_LIMIT`] stickers animate at once; the rest — and any
+//!    sticker whose fetch, parse or render fails — keep the static preview.
+//!    The first failure is logged once, then things fail quietly.
+//!
+//! Frame identity rides in [`MessageRow`] (`peer_id` + `id`) for history
+//! bubbles and in `ComposerMedia::id` for the sticker panel, so the render
+//! call sites stay call-site swaps. `OXIGRAM_STICKER_PERF=1` prints rolling
+//! render/upload timings; `OXIGRAM_STICKER_FIXTURE_TGS=<file>` animates the
+//! fixture stickers from a local `.tgs` without a connection.
+
+use std::collections::HashMap;
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+use egui::{ColorImage, Context, TextureHandle, TextureOptions};
+use oxigram_core::actions::ComposerMedia;
+use oxigram_core::store::chats::MessageRow;
+use oxigram_core::tg::Telegram;
+
+/// Stickers animating at the same time; beyond this the static preview stays.
+const ACTIVE_LIMIT: usize = 6;
+/// Playback never exceeds 30 fps even when the sticker declares more.
+const FPS_CAP: f64 = 30.0;
+/// Rendered frames awaiting upload per sticker; the oldest is dropped first.
+const FRAME_RING: usize = 3;
+/// Decoded frames kept per sticker for loop replay: the LRU holds at most
+/// this many frames...
+const FRAME_CACHE_FRAMES: usize = 64;
+/// ...or this many bytes (16 MiB), whichever fills first. At the 220 px
+/// bubble size (~194 KB/frame) the 64-frame cap binds; at the 512 px max
+/// (1 MiB/frame) the byte cap does.
+const FRAME_CACHE_BYTES: usize = 16 * 1024 * 1024;
+/// A sticker nobody has painted for this long stops animating.
+const IDLE_SHUTDOWN: Duration = Duration::from_secs(10);
+/// A sticker demoted by the active limit waits this long for another slot,
+/// so two always-visible stickers do not thrash over one.
+const DEMOTION_COOLDOWN: Duration = Duration::from_secs(3);
+/// Longest side we ever render at, in physical pixels.
+const MAX_RENDER_SIDE: u32 = 512;
+/// Longest side of a history sticker in points (`bubble.rs` clamps to 220).
+const BUBBLE_SIDE: f32 = 220.0;
+
+/// Where a sticker's `.tgs` comes from.
+enum Source {
+    /// A sticker message: the full `.tgs` comes from `chats::message_file`,
+    /// the existing fetch/cache path (`files/{peer}_{id}.tgs`).
+    Message(i64, i32),
+    /// A panel sticker: `actions::composer_sticker_file`
+    /// (`picker/{document}.tgs`).
+    Panel(i64, Arc<ComposerMedia>),
+    /// A local file for fixtures, bypassing fetches.
+    Fixture(PathBuf),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Key {
+    Message(i64, i32),
+    Panel(i64),
+    Fixture(u8),
+}
+
+/// What the UI thread knows about one animating sticker.
+struct Player {
+    key: Key,
+    source: Source,
+    /// Fetch in flight (the worker spawns when the path comes back).
+    fetching: bool,
+    /// Give up: static preview from here on.
+    failed: bool,
+    /// Set while a demoted sticker waits for an active slot.
+    demoted_until: Option<Instant>,
+    /// Worker side, present while a worker thread renders.
+    worker: Option<Arc<Worker>>,
+    /// Last uploaded frame texture and its number.
+    texture: Option<(TextureHandle, usize)>,
+    /// Render resolution the worker was spawned for, in physical pixels.
+    rendered_at: (u32, u32),
+    last_seen: Instant,
+}
+
+/// Shared between the UI thread and one worker thread.
+struct Worker {
+    stop: AtomicBool,
+    frames: Mutex<VecDeque<Frame>>,
+}
+
+/// One rendered frame waiting for the UI thread.
+struct Frame {
+    number: usize,
+    image: ColorImage,
+    render_ms: f64,
+}
+
+/// Decoded frames kept for loop replay, per sticker: an LRU bounded to
+/// [`FRAME_CACHE_FRAMES`] entries or [`FRAME_CACHE_BYTES`] bytes, whichever
+/// fills first. Hits move to the back; eviction always takes the front.
+/// Lives on the worker thread only, so there is no locking.
+struct FrameCache {
+    entries: VecDeque<(usize, ColorImage)>,
+    bytes: usize,
+}
+
+impl FrameCache {
+    fn new() -> Self {
+        Self {
+            entries: VecDeque::new(),
+            bytes: 0,
+        }
+    }
+
+    fn get(&mut self, number: usize) -> Option<ColorImage> {
+        let at = self.entries.iter().position(|(key, _)| *key == number)?;
+        let (_, image) = self.entries.remove(at).unwrap();
+        self.entries.push_back((number, image.clone()));
+        Some(image)
+    }
+
+    fn put(&mut self, number: usize, image: ColorImage) {
+        let frame_bytes = image.pixels.len() * 4;
+        // Bigger than the whole budget: not worth ever keeping.
+        if frame_bytes > FRAME_CACHE_BYTES {
+            return;
+        }
+        while self.bytes + frame_bytes > FRAME_CACHE_BYTES
+            || self.entries.len() >= FRAME_CACHE_FRAMES
+        {
+            let (_, evicted) = self.entries.pop_front().unwrap();
+            self.bytes -= evicted.pixels.len() * 4;
+        }
+        self.bytes += frame_bytes;
+        self.entries.push_back((number, image));
+    }
+
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+}
+
+/// Rolling render/upload averages across all players. Standalone so the UI
+/// thread never re-enters the manager lock to record them. Millisecond sums
+/// are kept as integer microseconds so `fetch_add` stays exact.
+struct Perf {
+    samples: AtomicU32,
+    render_us: AtomicU64,
+    upload_us: AtomicU64,
+    cache_hits: AtomicU64,
+    /// UI frame periods sampled by the sticker call sites, for the perf log.
+    ui_us: AtomicU64,
+    ui_samples: AtomicU32,
+}
+
+static PERF: Perf = Perf {
+    samples: AtomicU32::new(0),
+    render_us: AtomicU64::new(0),
+    upload_us: AtomicU64::new(0),
+    cache_hits: AtomicU64::new(0),
+    ui_us: AtomicU64::new(0),
+    ui_samples: AtomicU32::new(0),
+};
+
+impl Perf {
+    fn add(&self, render_ms: f64, upload_ms: f64) {
+        self.samples.fetch_add(1, Ordering::Relaxed);
+        self.render_us
+            .fetch_add((render_ms * 1000.0).round() as u64, Ordering::Relaxed);
+        self.upload_us
+            .fetch_add((upload_ms * 1000.0).round() as u64, Ordering::Relaxed);
+    }
+
+    fn add_ui_frame(&self, period_ms: f32) {
+        self.ui_us
+            .fetch_add((period_ms * 1000.0).round() as u64, Ordering::Relaxed);
+        self.ui_samples.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn ui_ms(&self) -> f64 {
+        self.ui_us.load(Ordering::Relaxed) as f64
+            / self.ui_samples.load(Ordering::Relaxed).max(1) as f64
+            / 1000.0
+    }
+
+    fn totals(&self) -> (u32, f64, f64) {
+        let samples = self.samples.load(Ordering::Relaxed) as f64;
+        let render = self.render_us.load(Ordering::Relaxed) as f64 / samples.max(1.0) / 1000.0;
+        let upload = self.upload_us.load(Ordering::Relaxed) as f64 / samples.max(1.0) / 1000.0;
+        (samples as u32, render, upload)
+    }
+}
+
+struct Manager {
+    telegram: Option<Arc<Telegram>>,
+    io: Option<tokio::runtime::Handle>,
+    players: HashMap<Key, Player>,
+}
+
+static MANAGER: OnceLock<Mutex<Manager>> = OnceLock::new();
+/// The first failure explains the static fallback; later ones stay quiet.
+static FALLOUT_LOGGED: AtomicBool = AtomicBool::new(false);
+/// Rolling per-second averages, printed while `OXIGRAM_STICKER_PERF` is set.
+static PERF_LOG: AtomicBool = AtomicBool::new(false);
+static LAST_PERF_LOG: OnceLock<Mutex<(Instant, u32, u64)>> = OnceLock::new();
+
+fn manager() -> &'static Mutex<Manager> {
+    MANAGER.get_or_init(|| {
+        PERF_LOG.store(
+            std::env::var_os("OXIGRAM_STICKER_PERF").is_some(),
+            Ordering::Relaxed,
+        );
+        Mutex::new(Manager {
+            telegram: None,
+            io: None,
+            players: HashMap::new(),
+        })
+    })
+}
+
+/// Hands the manager the handles it needs to fetch sticker files. Called
+/// once by the request worker as it connects; animation also works without
+/// it whenever a fixture file is configured.
+pub fn init(telegram: Arc<Telegram>, io: tokio::runtime::Handle) {
+    let mut manager = manager().lock().unwrap();
+    manager.telegram = Some(telegram);
+    manager.io = Some(io);
+}
+
+/// The demo file animates fixture stickers when one is configured.
+fn fixture_file() -> Option<PathBuf> {
+    let path = PathBuf::from(std::env::var_os("OXIGRAM_STICKER_FIXTURE_TGS")?);
+    path.is_file().then_some(path)
+}
+
+/// The animated frame for a sticker message bubble, or `None` to keep the
+/// static preview (or the placeholder while the first frames render).
+pub fn bubble_frame(ctx: &Context, area: egui::Rect, row: &MessageRow) -> Option<TextureHandle> {
+    if row.kind != "sticker" {
+        return None;
+    }
+    let fixture = fixture_file();
+    let source = if let Some(path) = fixture {
+        // Fixture rows carry no real document: animate the configured file.
+        Source::Fixture(path)
+    } else if is_tgs(&row.file_name) {
+        Source::Message(row.peer_id, row.id)
+    } else {
+        // WebM video stickers stay on their static preview in this pass.
+        return None;
+    };
+    let side = area.width().min(area.height()).min(BUBBLE_SIDE);
+    frame(ctx, Key::Message(row.peer_id, row.id), source, side)
+}
+
+/// The animated frame for a sticker panel tile, else `fallback` — the static
+/// preview keeps showing until animation is up, and for stickers that turn
+/// out to be static.
+pub fn panel_frame(
+    ctx: &Context,
+    media: &Arc<ComposerMedia>,
+    side: f32,
+    fallback: Option<TextureHandle>,
+) -> Option<TextureHandle> {
+    let source = Source::Panel(media.id, media.clone());
+    frame(ctx, Key::Panel(media.id), source, side).or(fallback)
+}
+
+/// The animated frame for one offline fixture panel tile.
+pub fn fixture_frame(
+    ctx: &Context,
+    index: usize,
+    fallback: Option<TextureHandle>,
+) -> Option<TextureHandle> {
+    let Some(path) = fixture_file() else {
+        return fallback;
+    };
+    let key = Key::Fixture(index as u8);
+    frame(ctx, key, Source::Fixture(path), 58.0).or(fallback)
+}
+
+fn is_tgs(file_name: &str) -> bool {
+    std::path::Path::new(file_name)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("tgs"))
+}
+
+/// Registers interest, uploads any freshly rendered frame and returns the
+/// latest texture. The whole path is lock-and-upload; nothing renders here.
+fn frame(ctx: &Context, key: Key, source: Source, side: f32) -> Option<TextureHandle> {
+    let ppp = ctx.pixels_per_point();
+    let wanted = render_size(side, ppp);
+    let now = Instant::now();
+    if PERF_LOG.load(Ordering::Relaxed) {
+        PERF.add_ui_frame(ctx.input(|input| input.stable_dt) * 1000.0);
+    }
+
+    let mut texture = None;
+    let mut repaint_after = None;
+    {
+        let mut manager = manager().lock().unwrap();
+        sweep(&mut manager, now);
+        if let Some(player) = manager.players.get_mut(&key) {
+            player.last_seen = now;
+        } else {
+            manager.players.insert(
+                key,
+                Player {
+                    key,
+                    source,
+                    fetching: false,
+                    failed: false,
+                    demoted_until: None,
+                    worker: None,
+                    texture: None,
+                    rendered_at: (0, 0),
+                    last_seen: now,
+                },
+            );
+        }
+        let telegram = manager.telegram.clone();
+        let io = manager.io.clone();
+        let player = manager.players.get_mut(&key).unwrap();
+        if !player.failed {
+            start_if_needed(player, wanted, ctx.clone(), telegram, io);
+            collect(ctx, player, &mut texture, &mut repaint_after);
+        }
+    }
+    if PERF_LOG.load(Ordering::Relaxed) {
+        log_perf();
+    }
+    if let Some(after) = repaint_after.or_else(|| {
+        texture
+            .is_some()
+            .then(|| Duration::from_secs_f64(1.0 / FPS_CAP))
+    }) {
+        ctx.request_repaint_after(after);
+    }
+    texture
+}
+
+/// Retires stickers nobody painted lately and keeps the actively rendering
+/// set at or under [`ACTIVE_LIMIT`] (idle ones first).
+fn sweep(manager: &mut Manager, now: Instant) {
+    let stale: Vec<Key> = manager
+        .players
+        .iter()
+        .filter(|(_, player)| now.duration_since(player.last_seen) > IDLE_SHUTDOWN)
+        .map(|(key, _)| *key)
+        .collect();
+    for key in stale {
+        if let Some(player) = manager.players.remove(&key)
+            && let Some(worker) = player.worker
+        {
+            worker.stop.store(true, Ordering::Relaxed);
+        }
+    }
+    let mut active: Vec<(Key, Instant)> = manager
+        .players
+        .iter()
+        .filter(|(_, player)| player.worker.is_some())
+        .map(|(key, player)| (*key, player.last_seen))
+        .collect();
+    if active.len() <= ACTIVE_LIMIT {
+        return;
+    }
+    active.sort_by_key(|(_, seen)| *seen);
+    let demote = active.len() - ACTIVE_LIMIT;
+    for (key, _) in active.into_iter().take(demote) {
+        let Some(player) = manager.players.get_mut(&key) else {
+            continue;
+        };
+        if let Some(worker) = player.worker.take() {
+            worker.stop.store(true, Ordering::Relaxed);
+        }
+        player.texture = None;
+        player.demoted_until = Some(now + DEMOTION_COOLDOWN);
+    }
+}
+
+/// Kicks off the fetch (or the worker straight away for fixtures), respawns
+/// the worker when the display size moved enough to deserve new renders and
+/// restarts demoted stickers once their cooldown passes.
+fn start_if_needed(
+    player: &mut Player,
+    wanted: (u32, u32),
+    ctx: Context,
+    telegram: Option<Arc<Telegram>>,
+    io: Option<tokio::runtime::Handle>,
+) {
+    if player.fetching || player.failed {
+        return;
+    }
+    if let Some(until) = player.demoted_until {
+        if Instant::now() < until {
+            return;
+        }
+        player.demoted_until = None;
+    }
+    if player.worker.is_some() {
+        if player.rendered_at == wanted {
+            return;
+        }
+        // The bubble or tile moved by a whole step: re-render at the size.
+        if (player.rendered_at.0.abs_diff(wanted.0) as f32 / wanted.0.max(1) as f32) < 0.25 {
+            return;
+        }
+        if let Some(worker) = player.worker.take() {
+            worker.stop.store(true, Ordering::Relaxed);
+        }
+    }
+    player.rendered_at = wanted;
+    let key = player.key;
+    let task = match &player.source {
+        Source::Fixture(path) => {
+            let path = path.clone();
+            let worker = Arc::new(Worker {
+                stop: AtomicBool::new(false),
+                frames: Mutex::new(VecDeque::with_capacity(FRAME_RING)),
+            });
+            player.worker = Some(worker.clone());
+            let _ = std::thread::Builder::new()
+                .name(format!("sticker-anim-{key:?}"))
+                .spawn(move || run_worker(key, path, wanted, ctx, worker));
+            return;
+        }
+        Source::Message(peer, id) => (Some((*peer, *id)), None),
+        Source::Panel(_, media) => (None, Some(media.clone())),
+    };
+    let Some(telegram) = telegram else {
+        // Not connected yet: the static preview stays; this retries once the
+        // request worker hands over its handles.
+        return;
+    };
+    let Some(io) = io else {
+        return;
+    };
+    player.fetching = true;
+    let (message, panel) = task;
+    io.spawn(async move {
+        let outcome = if let Some((peer, id)) = message {
+            oxigram_core::chats::message_file(&telegram, peer, id, |_| {})
+                .await
+                .map(PathBuf::from)
+        } else if let Some(media) = panel {
+            oxigram_core::actions::composer_sticker_file(&telegram, &media)
+                .await
+                .map(PathBuf::from)
+        } else {
+            unreachable!()
+        };
+        match outcome {
+            Ok(path) => spawn_worker(key, path, wanted, ctx),
+            Err(error) => fail(key, &format!("fetch failed: {}", error.message)),
+        }
+    });
+}
+
+/// Spawns the per-sticker render worker once the `.tgs` is on disk. The
+/// worker is registered before the thread starts, so no frame races the
+/// registration.
+fn spawn_worker(key: Key, path: PathBuf, size: (u32, u32), ctx: Context) {
+    let worker = Arc::new(Worker {
+        stop: AtomicBool::new(false),
+        frames: Mutex::new(VecDeque::with_capacity(FRAME_RING)),
+    });
+    let mut manager = manager().lock().unwrap();
+    let Some(player) = manager.players.get_mut(&key) else {
+        // The sticker went away while fetching; nothing to animate.
+        return;
+    };
+    player.fetching = false;
+    player.worker = Some(worker.clone());
+    drop(manager);
+    let _ = std::thread::Builder::new()
+        .name(format!("sticker-anim-{key:?}"))
+        .spawn(move || run_worker(key, path, size, ctx, worker));
+}
+
+fn fail(key: Key, message: &str) {
+    log_once(&format!(
+        "sticker_anim: {key:?} {message}; staying on the static preview"
+    ));
+    let mut manager = manager().lock().unwrap();
+    if let Some(player) = manager.players.get_mut(&key) {
+        player.fetching = false;
+        player.failed = true;
+        player.worker = None;
+    }
+}
+
+fn log_once(message: &str) {
+    if !FALLOUT_LOGGED.swap(true, Ordering::Relaxed) {
+        eprintln!("{message}");
+    }
+}
+
+/// Drains the worker's ring into egui textures, keeping the newest.
+fn collect(
+    ctx: &Context,
+    player: &mut Player,
+    texture: &mut Option<TextureHandle>,
+    repaint_after: &mut Option<Duration>,
+) {
+    let Some(worker) = &player.worker else {
+        *texture = player.texture.as_ref().map(|(texture, _)| texture.clone());
+        return;
+    };
+    let mut ring = worker.frames.lock().unwrap();
+    while let Some(frame) = ring.pop_front() {
+        let started = Instant::now();
+        let handle = ctx.load_texture(
+            format!("sticker anim {:?} #{}", player.key, frame.number),
+            frame.image,
+            TextureOptions::LINEAR,
+        );
+        let upload = started.elapsed().as_secs_f64() * 1000.0;
+        PERF.add(frame.render_ms, upload);
+        player.texture = Some((handle, frame.number));
+        // Stay on the playback pace: the cap, not the declared framerate.
+        *repaint_after = Some(Duration::from_secs_f64(1.0 / FPS_CAP));
+    }
+    *texture = player.texture.as_ref().map(|(texture, _)| texture.clone());
+}
+
+/// Renders frames on its own thread until stopped. `Animation` is `!Send`,
+/// so it is parsed and dropped here and never crosses threads.
+fn run_worker(key: Key, path: PathBuf, size: (u32, u32), ctx: Context, worker: Arc<Worker>) {
+    // Sealed cache files go through the vault, like every other media read.
+    let bytes = match oxigram_core::vault::read_media(&path) {
+        Ok(bytes) => bytes,
+        Err(error) => return fail(key, format!("read failed: {error}").as_str()),
+    };
+    let json = match gunzip(&bytes) {
+        Ok(json) => json,
+        Err(error) => return fail(key, &error),
+    };
+    let fps = head_framerate(&json).unwrap_or(FPS_CAP).min(FPS_CAP);
+    let mut animation = match rlottie::Animation::from_data(json, "sticker", "") {
+        Some(animation) => animation,
+        None => return fail(key, "rlottie could not parse the sticker"),
+    };
+    let total = animation.totalframe().max(1);
+    let mut surface = rlottie::Surface::new(rlottie::Size {
+        width: size.0 as usize,
+        height: size.1 as usize,
+    });
+    let started = Instant::now();
+    let mut last = None;
+    let mut cache = FrameCache::new();
+    while !worker.stop.load(Ordering::Relaxed)
+        && manager().lock().unwrap().players.contains_key(&key)
+    {
+        let elapsed = started.elapsed().as_secs_f64();
+        let number = ((elapsed * fps) as usize) % total;
+        if last != Some(number) {
+            // Loop passes replay from the LRU once a frame is cached; only
+            // misses pay a rlottie render.
+            let (image, render_ms) = if let Some(image) = cache.get(number) {
+                PERF.cache_hits.fetch_add(1, Ordering::Relaxed);
+                (image, 0.0)
+            } else {
+                let started_frame = Instant::now();
+                animation.render(number, &mut surface);
+                let image = to_color_image(&surface, size);
+                let render_ms = started_frame.elapsed().as_secs_f64() * 1000.0;
+                cache.put(number, image.clone());
+                (image, render_ms)
+            };
+            let mut ring = worker.frames.lock().unwrap();
+            if ring.len() >= FRAME_RING {
+                ring.pop_front();
+            }
+            ring.push_back(Frame { number, image, render_ms });
+            drop(ring);
+            last = Some(number);
+            ctx.request_repaint();
+        }
+        // Sleep to the next declared frame boundary, waking early enough to
+        // check `stop`.
+        let next = started + Duration::from_secs_f64((elapsed * fps + 1.0) / fps);
+        let now = Instant::now();
+        let wait = if next > now { next - now } else { Duration::ZERO };
+        std::thread::sleep(wait.min(Duration::from_millis(20)).max(Duration::from_millis(2)));
+    }
+}
+
+/// Gunzips a `.tgs` payload into its Lottie JSON.
+fn gunzip(bytes: &[u8]) -> Result<String, String> {
+    let mut decoder = flate2::read::GzDecoder::new(bytes);
+    let mut json = String::new();
+    std::io::Read::read_to_string(&mut decoder, &mut json)
+        .map_err(|error| format!("gunzip failed: {error}"))?;
+    Ok(json)
+}
+
+/// Declared framerate from the Lottie header, without an `Animation`.
+fn head_framerate(json: &str) -> Option<f64> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    value.get("fr")?.as_f64().filter(|fr| *fr > 0.0)
+}
+
+fn render_size(side: f32, ppp: f32) -> (u32, u32) {
+    let physical = (side * ppp).round().clamp(16.0, MAX_RENDER_SIDE as f32) as u32;
+    let physical = physical + (physical % 2);
+    (physical, physical)
+}
+
+/// rlottie hands out premultiplied BGRA; egui wants premultiplied RGBA.
+fn to_color_image(surface: &rlottie::Surface, size: (u32, u32)) -> ColorImage {
+    let data = surface.data();
+    let mut pixels = Vec::with_capacity(data.len() * 4);
+    for pixel in data {
+        pixels.push(pixel.r);
+        pixels.push(pixel.g);
+        pixels.push(pixel.b);
+        pixels.push(pixel.a);
+    }
+    ColorImage::from_rgba_premultiplied([size.0 as usize, size.1 as usize], &pixels)
+}
+
+/// Rolling per-second averages, printed while `OXIGRAM_STICKER_PERF` is set.
+fn log_perf() {
+    let last = LAST_PERF_LOG.get_or_init(|| Mutex::new((Instant::now(), 0u32, 0u64)));
+    let mut last = last.lock().unwrap();
+    let (since, last_samples, last_hits) = *last;
+    if since.elapsed() < Duration::from_secs(1) {
+        return;
+    }
+    let (samples, render, upload) = PERF.totals();
+    let hits = PERF.cache_hits.load(Ordering::Relaxed);
+    *last = (Instant::now(), samples, hits);
+    if samples > last_samples {
+        let players = manager().lock().unwrap().players.len();
+        eprintln!(
+            "sticker_anim: render {render:.2} ms/frame, upload {upload:.2} ms/frame, {} frames/s ({} from cache), ui frame {:.1} ms, {players} players",
+            samples - last_samples,
+            (hits - last_hits) as u32,
+            PERF.ui_ms(),
+        );
+    }
+}
+
+/// Aggregates the collected numbers for tests and diagnostics.
+pub fn perf_totals() -> (u32, f64, f64) {
+    PERF.totals()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui::Color32;
+
+    const LOTTIE: &str = r##"{
+      "v": "5.7.4", "fr": 60, "ip": 0, "op": 120, "w": 256, "h": 256, "nm": "t",
+      "layers": [
+        {
+          "ddd": 0, "ind": 1, "ty": 4, "nm": "ball", "ip": 0, "op": 120, "st": 0,
+          "ks": {
+            "o": {"a": 0, "k": 100},
+            "p": {"a": 1, "k": [
+              {"t": 0, "s": [128, 60], "e": [128, 196], "i": {"x": 0.5, "y": 1}, "o": {"x": 0.5, "y": 0}},
+              {"t": 60, "s": [128, 196], "e": [128, 60], "i": {"x": 0.5, "y": 1}, "o": {"x": 0.5, "y": 0}},
+              {"t": 120, "s": [128, 60]}
+            ]},
+            "a": {"a": 0, "k": [0, 0]},
+            "s": {"a": 0, "k": [100, 100]}
+          },
+          "shapes": [
+            {
+              "ty": "gr", "nm": "g",
+              "it": [
+                {"ty": "el", "p": {"a": 0, "k": [0, 0]}, "s": {"a": 0, "k": [120, 120]}},
+                {"ty": "fl", "c": {"a": 0, "k": [0.2, 0.6, 0.9, 1]}, "o": {"a": 0, "k": 100}},
+                {"ty": "tr", "p": {"a": 0, "k": [0, 0]}, "a": {"a": 0, "k": [0, 0]}, "s": {"a": 0, "k": [100, 100]}, "r": {"a": 0, "k": 0}, "o": {"a": 0, "k": 100}}
+              ]
+            }
+          ]
+        }
+      ]
+    }"##;
+
+    fn tgs_bytes() -> Vec<u8> {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        std::io::Write::write_all(&mut encoder, LOTTIE.as_bytes()).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    #[test]
+    fn gunzips_declared_framerate() {
+        let decoded = gunzip(&tgs_bytes()).unwrap();
+        assert_eq!(head_framerate(&decoded), Some(60.0));
+        assert!(head_framerate("{\"op\": 90}").is_none());
+    }
+
+    #[test]
+    fn playback_wakes_at_the_fps_cap_not_the_declared_rate() {
+        let ctx = Context::default();
+        let worker = Arc::new(Worker {
+            stop: AtomicBool::new(false),
+            frames: Mutex::new((0..FRAME_RING + 2)
+                .map(|number| Frame {
+                    number,
+                    image: ColorImage::new([4, 4], vec![Color32::WHITE; 16]),
+                    render_ms: 1.0,
+                })
+                .collect()),
+        });
+        let mut player = Player {
+            key: Key::Fixture(0),
+            source: Source::Fixture(PathBuf::new()),
+            fetching: false,
+            failed: false,
+            demoted_until: None,
+            worker: Some(worker),
+            texture: None,
+            rendered_at: (64, 64),
+            last_seen: Instant::now(),
+        };
+        let mut texture = None;
+        let mut repaint = None;
+        collect(&ctx, &mut player, &mut texture, &mut repaint);
+        // The whole ring uploads in one pass and the newest frame wins.
+        assert_eq!(player.texture.as_ref().unwrap().1, FRAME_RING + 1);
+        assert!(texture.is_some());
+        // The wake-up matches the cap, not the sticker's 60 fps.
+        assert_eq!(repaint, Some(Duration::from_secs_f64(1.0 / FPS_CAP)));
+    }
+
+    #[test]
+    fn renders_lottie_frames_as_premultiplied_pixels() {
+        let json = gunzip(&tgs_bytes()).unwrap();
+        let mut animation = rlottie::Animation::from_data(json, "t", "").expect("parse");
+        let size = (64, 64);
+        let mut surface = rlottie::Surface::new(rlottie::Size {
+            width: size.0 as usize,
+            height: size.1 as usize,
+        });
+        // The ball crosses the middle of the viewport at the halfway frame.
+        let total = animation.totalframe();
+        animation.render(total / 2, &mut surface);
+        let image = to_color_image(&surface, size);
+        assert_eq!(image.size, [64, 64]);
+        let painted = image.pixels.iter().filter(|pixel| pixel.a() == 255).count();
+        assert!(painted > 100, "expected a painted ball, got {painted}");
+        // Opaque blue: premultiplied equals plain values at full alpha. The
+        // ball sits at (32, 49) here: its keyframe midpoint (128, 196) on the
+        // 256 px canvas, quartered by the 64 px render, radius 15 px.
+        let ball = image.pixels[49 * 64 + 32];
+        assert_eq!(ball.a(), 255, "ball center must be opaque");
+        assert_eq!(ball.r(), 51);
+        assert_eq!(ball.g(), 153);
+        assert!(ball.b() >= 228);
+    }
+
+    #[test]
+    fn render_size_stays_bounded_and_even() {
+        assert_eq!(render_size(58.0, 1.0), (58, 58));
+        assert_eq!(render_size(220.0, 1.0), (220, 220));
+        assert_eq!(render_size(220.0, 2.0), (440, 440));
+        assert_eq!(render_size(220.0, 8.0), (512, 512));
+        assert_eq!(render_size(0.0, 1.0), (16, 16));
+    }
+
+    #[test]
+    fn perf_totals_average_the_samples() {
+        let perf = Perf {
+            samples: AtomicU32::new(0),
+            render_us: AtomicU64::new(0),
+            upload_us: AtomicU64::new(0),
+            cache_hits: AtomicU64::new(0),
+            ui_us: AtomicU64::new(0),
+            ui_samples: AtomicU32::new(0),
+        };
+        perf.add(2.0, 4.0);
+        perf.add(4.0, 8.0);
+        let (samples, render, upload) = perf.totals();
+        assert_eq!(samples, 2);
+        assert_eq!(render, 3.0);
+        assert_eq!(upload, 6.0);
+        perf.add_ui_frame(16.0);
+        perf.add_ui_frame(8.0);
+        assert_eq!(perf.ui_ms(), 12.0);
+    }
+
+    #[test]
+    fn frame_cache_evicts_lru_and_honors_both_bounds() {
+        let frame_at = |tint: u8| ColorImage::new([4, 4], vec![Color32::from_gray(tint); 16]);
+        let mut cache = FrameCache::new();
+        // Fill to the frame cap: a hit keeps a frame alive past its turn.
+        for number in 0..FRAME_CACHE_FRAMES {
+            cache.put(number, frame_at(number as u8));
+        }
+        assert_eq!(cache.len(), FRAME_CACHE_FRAMES);
+        // Touching frame 0 makes it the most recent, so 1 evicts first.
+        assert!(cache.get(0).is_some());
+        cache.put(FRAME_CACHE_FRAMES, frame_at(0));
+        assert!(cache.get(0).is_some(), "recently used frame must survive");
+        assert!(cache.get(1).is_none(), "untouched frame must evict first");
+        // A frame larger than the whole byte budget never enters the cache.
+        let huge = ColorImage::new(
+            [(FRAME_CACHE_BYTES / 4 + 1) as usize, 1],
+            vec![Color32::WHITE; FRAME_CACHE_BYTES / 4 + 1],
+        );
+        cache.put(999, huge);
+        assert!(cache.get(999).is_none());
+        // The byte bound: 1 MiB frames cap the cache at 16 entries.
+        let mut big = FrameCache::new();
+        let mib = ColorImage::new([512, 512], vec![Color32::WHITE; 512 * 512]);
+        for number in 0..24 {
+            big.put(number, mib.clone());
+        }
+        assert_eq!(big.len(), FRAME_CACHE_BYTES / (512 * 512 * 4));
+    }
+}

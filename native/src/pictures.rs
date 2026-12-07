@@ -1319,6 +1319,7 @@ fn reveal(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use oxigram_core::store::chats::SendState;
 
     fn row(id: i32, kind: &str, w: i32, h: i32) -> MessageRow {
         MessageRow {
@@ -1335,6 +1336,7 @@ mod tests {
             special_media: None,
             outgoing: false,
             edited: false,
+            send_state: SendState::Sent,
             image_w: w,
             image_h: h,
             file_name: String::new(),
@@ -1344,7 +1346,9 @@ mod tests {
             waveform: Vec::new(),
             track: String::new(),
             buttons: Vec::new(),
+            poll: None,
             comments: 0,
+            views: 0,
             grouped_id: None,
             reactions: Vec::new(),
             reply_to_id: None,

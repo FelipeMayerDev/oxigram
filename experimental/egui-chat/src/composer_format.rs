@@ -7,6 +7,8 @@ pub enum Format {
     Underline,
     Strike,
     Code,
+    Pre,
+    Spoiler,
     Link,
 }
 
@@ -18,7 +20,24 @@ impl Format {
             Self::Underline => "underline",
             Self::Strike => "strike",
             Self::Code => "code",
+            Self::Pre => "pre",
+            Self::Spoiler => "spoiler",
             Self::Link => "textUrl",
+        }
+    }
+
+    /// The typing marker that round-trips this format on the wire, as the
+    /// core `markup::parse` understands it (`None` for entities the text
+    /// channel cannot carry).
+    fn marker(self) -> Option<&'static str> {
+        match self {
+            Self::Bold => Some("**"),
+            Self::Italic => Some("__"),
+            Self::Strike => Some("~~"),
+            Self::Spoiler => Some("||"),
+            Self::Code => Some("`"),
+            Self::Pre => Some("```"),
+            Self::Underline | Self::Link => None,
         }
     }
 }
@@ -33,6 +52,8 @@ pub struct Draft {
     pub active_link: Option<String>,
     pub link_open: bool,
     pub link_url: String,
+    /// Label for the link dialog: the text the link should show.
+    pub link_text: String,
     pub link_selection: (usize, usize),
     pub link_focus_pending: bool,
 }
@@ -96,22 +117,43 @@ impl Draft {
         }
     }
 
-    pub fn apply_link(&mut self, url: &str, selection: (usize, usize)) {
+    /// The characters covered by the current selection.
+    pub fn selected_text(&self) -> String {
+        let (start, end) = sorted(self.selection);
+        let start_byte = char_to_byte(&self.text, start);
+        let end_byte = char_to_byte(&self.text, end);
+        self.text[start_byte..end_byte].to_owned()
+    }
+
+    /// Applies `url` over `selection`, replacing its text with `label` when
+    /// the label is set and differs from what is selected (tdesktop asks for
+    /// both text and URL). A collapsed selection with a label inserts the
+    /// label linked; without one the url arms typing, as before.
+    pub fn apply_link(&mut self, url: &str, label: &str, selection: (usize, usize)) {
         let url = normalize_url(url);
         if url.is_empty() {
             return;
         }
         let (start, end) = sorted(selection);
+        let mut range = (start, end);
         if start == end {
-            self.active_link = Some(url);
-            self.inactive.retain(|format| *format != Format::Link);
-            if !self.active.contains(&Format::Link) {
-                self.active.push(Format::Link);
+            if label.is_empty() {
+                self.active_link = Some(url);
+                self.inactive.retain(|format| *format != Format::Link);
+                if !self.active.contains(&Format::Link) {
+                    self.active.push(Format::Link);
+                }
+                return;
             }
-            return;
+            self.selection = (start, start);
+            self.insert_at_selection(label);
+            range = (start, start + label.chars().count());
+        } else if !label.is_empty() && label != self.selected_text() {
+            self.selection = (start, end);
+            self.insert_at_selection(label);
+            range = (start, start + label.chars().count());
         }
-
-        let (start, end) = char_range_to_utf16(&self.text, start, end);
+        let (start, end) = char_range_to_utf16(&self.text, range.0, range.1);
         subtract_entity_range(&mut self.entities, "textUrl", start, end);
         self.entities.push(Entity {
             kind: "textUrl".to_owned(),
@@ -120,6 +162,10 @@ impl Draft {
             target: Some(url),
         });
         normalize_entities(&mut self.entities);
+        // The cursor lands after the linked text, like tdesktop's box.
+        let char_count = self.text.chars().count();
+        let cursor = range.1.min(char_count);
+        self.selection = (cursor, cursor);
     }
 
     pub fn link_url_for_selection(&self) -> Option<String> {
@@ -264,6 +310,210 @@ impl Draft {
         let char_count = self.text.chars().count();
         self.selection = (selection.0.min(char_count), selection.1.min(char_count));
     }
+
+    /// tdesktop's input replacements: a marker typed right after a word (or
+    /// closing a span opened earlier in the same paragraph) turns the span
+    /// into the matching entity and consumes the markers — `**bold**`,
+    /// `__italic__`, `~~strike~~`, `||spoiler||` and `` `code` ``. Triple
+    /// backticks toggle a `pre` block over the selection, or over the text
+    /// between the cursor and the start of the line. Returns true when a
+    /// replacement fired, so the caller re-syncs the editor cursor.
+    pub fn consume_input_markers(&mut self) -> bool {
+        let (start, end) = sorted(self.selection);
+        if start != end {
+            // The ``` typed at the selection's end toggles the pre block.
+            if at_marker(&self.text, end, "```") {
+                self.remove_range(end - 3, end);
+                let (u_start, u_end) = char_range_to_utf16(&self.text, start, end);
+                self.toggle_span(Format::Pre, u_start, u_end);
+                return true;
+            }
+            return false;
+        }
+
+        let at = start.min(self.text.chars().count());
+        for (marker, format) in [
+            ("```", Format::Pre),
+            ("**", Format::Bold),
+            ("__", Format::Italic),
+            ("~~", Format::Strike),
+            ("||", Format::Spoiler),
+            ("`", Format::Code),
+        ] {
+            if !at_marker(&self.text, at, marker) {
+                continue;
+            }
+            let marker_len = marker.chars().count();
+            let closing_start = at - marker_len;
+            let chars: Vec<char> = self.text.chars().collect();
+            // 1) The closing pair may complete a span opened earlier in the
+            // same paragraph (`**bold text**`).
+            if let Some(open_start) = opening_marker(&chars, closing_start, marker) {
+                self.remove_range(closing_start, at);
+                self.remove_range(open_start, open_start + marker_len);
+                let (u_start, u_end) = char_range_to_utf16(
+                    &self.text,
+                    open_start,
+                    closing_start - marker_len,
+                );
+                self.apply_span(format, u_start, u_end);
+                return true;
+            }
+            // 2) Otherwise the run right before the markers is wrapped: a
+            // word, or for a pre block everything since the line start.
+            let stops = |ch: char| {
+                if format == Format::Pre {
+                    ch == '\n'
+                } else {
+                    ch.is_whitespace()
+                }
+            };
+            let mut run_start = closing_start;
+            while run_start > 0 && !stops(chars[run_start - 1]) {
+                run_start -= 1;
+            }
+            if run_start < closing_start {
+                self.remove_range(closing_start, at);
+                let (u_start, u_end) =
+                    char_range_to_utf16(&self.text, run_start, closing_start);
+                self.apply_span(format, u_start, u_end);
+                return true;
+            }
+            return false;
+        }
+        false
+    }
+
+    /// Removes `start..end` (char range) keeping entities consistent.
+    fn remove_range(&mut self, start: usize, end: usize) {
+        let start_byte = char_to_byte(&self.text, start);
+        let end_byte = char_to_byte(&self.text, end);
+        let mut updated = self.text.clone();
+        updated.replace_range(start_byte..end_byte, "");
+        self.sync_text_edit(&updated, (start, start));
+    }
+
+    /// Wraps `u_start..u_end` with `format`, replacing any same-kind entity.
+    fn apply_span(&mut self, format: Format, u_start: i32, u_end: i32) {
+        if u_end <= u_start {
+            return;
+        }
+        subtract_entity_range(&mut self.entities, format.entity_kind(), u_start, u_end);
+        self.entities.push(Entity {
+            kind: format.entity_kind().to_owned(),
+            offset: u_start,
+            length: u_end - u_start,
+            target: None,
+        });
+        normalize_entities(&mut self.entities);
+        self.active.retain(|active| *active != format);
+        self.inactive.retain(|inactive| *inactive != format);
+    }
+
+    /// Applies `format` over the range, or removes it when already covered.
+    fn toggle_span(&mut self, format: Format, u_start: i32, u_end: i32) {
+        if is_covered(&self.entities, format.entity_kind(), u_start, u_end) {
+            subtract_entity_range(&mut self.entities, format.entity_kind(), u_start, u_end);
+        } else {
+            self.apply_span(format, u_start, u_end);
+        }
+        normalize_entities(&mut self.entities);
+    }
+
+    /// Serializes draft entities back into the typing markers the core
+    /// `markup::parse` understands, so toolbar-applied formatting and input
+    /// replacements survive the send path (which carries plain text only).
+    /// Entities without a text marker (underline, links) keep their text.
+    pub fn markdown_text(&self) -> String {
+        let text = self.text.as_str();
+        let mut events: Vec<(usize, bool, &'static str)> = Vec::new();
+        for entity in &self.entities {
+            let Some(marker) = format_for_entity_kind(&entity.kind)
+                .and_then(|format| format.marker())
+            else {
+                continue;
+            };
+            let Some((start, end)) = utf16_byte_range(text, entity.offset, entity.length)
+            else {
+                continue;
+            };
+            events.push((start, true, marker));
+            events.push((end, false, marker));
+        }
+        // Markers wrap spans like a stack, so at the same offset the
+        // closings come first.
+        events.sort_by(|(start, open, _), (other_start, other_open, _)| {
+            start.cmp(other_start).then(open.cmp(other_open))
+        });
+        let mut out = String::with_capacity(text.len());
+        let mut at = 0;
+        for (offset, _, marker) in events {
+            let offset = offset.min(text.len());
+            out.push_str(&text[at..offset]);
+            out.push_str(marker);
+            at = offset;
+        }
+        out.push_str(&text[at..]);
+        out
+    }
+}
+
+/// Nearest opening `marker` pair closed at `at` (char slice provided): it
+/// must sit at a word boundary and leave a non-empty span without newlines
+/// that neither starts nor ends with a space.
+fn opening_marker(chars: &[char], at: usize, marker: &str) -> Option<usize> {
+    let marker_len = marker.chars().count();
+    let marker_chars: Vec<char> = marker.chars().collect();
+    if at < marker_len {
+        return None;
+    }
+    let mut scan = at - marker_len;
+    loop {
+        if chars[scan..scan + marker_len] == marker_chars[..]
+            && (scan == 0 || chars[scan - 1].is_whitespace())
+            && at > scan + marker_len
+            && !chars[scan + marker_len].is_whitespace()
+            && !chars[at - 1].is_whitespace()
+            && !chars[scan + marker_len..at].contains(&'\n')
+        {
+            return Some(scan);
+        }
+        if scan == 0 {
+            return None;
+        }
+        scan -= 1;
+    }
+}
+
+/// Whether the marker ends exactly at char position `at`.
+fn at_marker(text: &str, at: usize, marker: &str) -> bool {
+    let marker_len = marker.chars().count();
+    if at < marker_len {
+        return false;
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let at = at.min(chars.len());
+    if at < marker_len {
+        return false;
+    }
+    let marker_chars: Vec<char> = marker.chars().collect();
+    chars[at - marker_len..at] == marker_chars[..]
+}
+
+/// Maps a UTF-16 entity range onto byte offsets of `text`.
+fn utf16_byte_range(text: &str, offset: i32, length: i32) -> Option<(usize, usize)> {
+    let mut units = 0_i32;
+    let mut start = None;
+    for (byte, ch) in text.char_indices() {
+        if start.is_none() && units >= offset {
+            start = Some(byte);
+        }
+        if units >= offset.checked_add(length)? {
+            return Some((start?, byte));
+        }
+        units += ch.len_utf16() as i32;
+    }
+    Some((start?, text.len()))
 }
 
 pub fn normalize_url(value: &str) -> String {
@@ -287,7 +537,9 @@ fn format_for_entity_kind(kind: &str) -> Option<Format> {
         "italic" => Some(Format::Italic),
         "underline" => Some(Format::Underline),
         "strike" => Some(Format::Strike),
-        "code" | "pre" => Some(Format::Code),
+        "code" => Some(Format::Code),
+        "pre" => Some(Format::Pre),
+        "spoiler" => Some(Format::Spoiler),
         "textUrl" => Some(Format::Link),
         _ => None,
     }
@@ -410,4 +662,123 @@ fn normalize_entities(entities: &mut Vec<Entity>) {
     }
     merged.sort_by_key(|entity| (entity.offset, entity.length));
     *entities = merged;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn typed(text: &str, cursor: usize) -> Draft {
+        Draft {
+            text: text.to_owned(),
+            selection: (cursor, cursor),
+            ..Default::default()
+        }
+    }
+
+    fn entity(kind: &str, offset: i32, length: i32) -> Entity {
+        Entity {
+            kind: kind.to_owned(),
+            offset,
+            length,
+            target: None,
+        }
+    }
+
+    #[test]
+    fn word_before_typed_markers_is_wrapped() {
+        let mut draft = typed("olá**", 5);
+        assert!(draft.consume_input_markers());
+        assert_eq!(draft.text, "olá");
+        assert_eq!(draft.entities, [entity("bold", 0, 3)]);
+        assert_eq!(draft.selection, (3, 3));
+    }
+
+    #[test]
+    fn closing_pair_wraps_the_opened_span() {
+        let mut draft = typed("**negrito forte", 15);
+        assert!(!draft.consume_input_markers());
+        draft.text.push_str("**");
+        draft.selection = (17, 17);
+        assert!(draft.consume_input_markers());
+        assert_eq!(draft.text, "negrito forte");
+        assert_eq!(draft.entities, [entity("bold", 0, 13)]);
+        assert_eq!(draft.markdown_text(), "**negrito forte**");
+    }
+
+    #[test]
+    fn spoiler_and_inline_code_markers_wrap() {
+        let mut draft = typed("olá ||segredo||", 15);
+        assert!(draft.consume_input_markers());
+        assert_eq!(draft.text, "olá segredo");
+        assert_eq!(draft.entities, [entity("spoiler", 4, 7)]);
+
+        let mut draft = typed("`valor`", 7);
+        assert!(draft.consume_input_markers());
+        assert_eq!(draft.text, "valor");
+        assert_eq!(draft.entities, [entity("code", 0, 5)]);
+    }
+
+    #[test]
+    fn triple_backtick_toggles_pre_over_the_selection() {
+        let mut draft = typed("linha de código```", 18);
+        draft.selection = (0, 18);
+        assert!(draft.consume_input_markers());
+        assert_eq!(draft.text, "linha de código");
+        assert_eq!(draft.entities, [entity("pre", 0, 15)]);
+
+        // Typing ``` again over the covered selection removes the block.
+        draft.text.push_str("```");
+        draft.selection = (0, 18);
+        assert!(draft.consume_input_markers());
+        assert!(draft.entities.is_empty());
+    }
+
+    #[test]
+    fn pre_block_wraps_from_the_line_start() {
+        let mut draft = typed("passo 1\ncódigo aqui```", 22);
+        assert!(draft.consume_input_markers());
+        assert_eq!(draft.text, "passo 1\ncódigo aqui");
+        assert_eq!(draft.entities, [entity("pre", 8, 11)]);
+    }
+
+    #[test]
+    fn markdown_text_serializes_entities_to_wire_markers() {
+        let mut draft = typed("texto simples", 13);
+        draft.entities = vec![entity("bold", 0, 5), entity("spoiler", 6, 7)];
+        assert_eq!(draft.markdown_text(), "**texto** ||simples||");
+        // Underline and links have no text marker and keep their text bare.
+        draft.entities.push(entity("underline", 6, 7));
+        assert_eq!(draft.markdown_text(), "**texto** ||simples||");
+    }
+
+    #[test]
+    fn link_dialog_label_replaces_the_selection() {
+        let mut draft = typed("clique aqui depois", 18);
+        draft.apply_link("exemplo.com", "página", (0, 11));
+        assert_eq!(draft.text, "página depois");
+        assert_eq!(draft.entities.len(), 1);
+        assert_eq!(draft.entities[0].kind, "textUrl");
+        assert_eq!(
+            draft.entities[0].target.as_deref(),
+            Some("https://exemplo.com")
+        );
+        // The same label as the selection keeps the text untouched.
+        let mut draft = typed("clique aqui", 11);
+        draft.apply_link("exemplo.com", "clique aqui", (0, 11));
+        assert_eq!(draft.text, "clique aqui");
+        assert_eq!(draft.entities[0].length, 11);
+    }
+
+    #[test]
+    fn toolbar_spoiler_toggle_uses_the_spoiler_entity() {
+        let mut draft = typed("segredo", 7);
+        draft.selection = (0, 7);
+        draft.toggle(Format::Spoiler);
+        assert_eq!(draft.entities, [entity("spoiler", 0, 7)]);
+        assert!(draft.is_active(Format::Spoiler));
+        draft.toggle(Format::Spoiler);
+        assert!(draft.entities.is_empty());
+        assert!(!draft.is_active(Format::Spoiler));
+    }
 }

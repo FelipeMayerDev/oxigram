@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
-use chrono::{Local, NaiveDate, NaiveTime, TimeZone};
+use chrono::{Datelike, Local, NaiveDate, NaiveTime, TimeZone, Timelike};
 use eframe::egui::{
     self, Align2, Color32, ColorImage, FontId, Pos2, Rect, TextureHandle, TextureOptions, Ui, pos2,
     vec2,
@@ -90,10 +90,6 @@ struct AttachmentOptions {
     compress_photos: bool,
 }
 
-/// Height the composer panel adds for the attachment box (tiles, header and
-/// choices), measured in the `--fixture-attachment-queue` window.
-const ATTACHMENT_BOX_HEIGHT: f32 = 232.0;
-
 fn clamp_attachment_options(options: &mut AttachmentOptions, paths: &[PathBuf]) {
     options.group_as_album &= paths.len() > 1;
     options.compress_photos &= paths.iter().all(|path| attachment_is_photo(path));
@@ -123,129 +119,88 @@ fn attachment_thumbnail(
     texture
 }
 
-/// The attachment box above the composer: one tile per queued file, the
-/// album and send-as-photo choices. Returns the tile to remove, if any.
-fn attachment_preview_box(
-    ui: &mut Ui,
-    peer: i64,
-    paths: &[PathBuf],
-    options: &mut AttachmentOptions,
-    thumbnails: &mut HashMap<PathBuf, Option<TextureHandle>>,
-) -> Option<usize> {
-    let theme = crate::theme::current(ui.ctx());
-    let all_photos = paths.iter().all(|path| attachment_is_photo(path));
-    let mut remove = None;
-    egui::Frame::new()
-        .fill(theme.colors.filter_input_inactive_bg)
-        .stroke(egui::Stroke::new(1.0, theme.colors.border))
-        .corner_radius(9.0)
-        .inner_margin(egui::Margin::same(8))
-        .show(ui, |ui| {
-            ui.label(
-                egui::RichText::new(format!("Enviar arquivos · {}", paths.len())).strong(),
-            );
+/// Keeps the per-file caption list parallel to the file queue.
+fn sync_attachment_captions(captions: &mut Vec<String>, queue: &[PathBuf]) {
+    captions.resize(queue.len(), String::new());
+}
 
-            egui::ScrollArea::horizontal()
-                .id_salt(("composer-attachment-previews", peer))
-                .max_height(150.0)
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        for (index, path) in paths.iter().enumerate() {
-                            egui::Frame::new()
-                                .fill(theme.colors.window_bg)
-                                .stroke(egui::Stroke::new(1.0, theme.colors.border))
-                                .corner_radius(7.0)
-                                .inner_margin(egui::Margin::same(5))
-                                .show(ui, |ui| {
-                                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                                    ui.set_width(124.0);
-                                    let extension = path
-                                        .extension()
-                                        .and_then(|extension| extension.to_str())
-                                        .unwrap_or("ARQ")
-                                        .to_ascii_uppercase();
-                                    let size = vec2(114.0, 72.0);
-                                    match attachment_thumbnail(ui, thumbnails, path) {
-                                        Some(texture) => ui.add_sized(
-                                            size,
-                                            egui::Image::new((texture.id(), size))
-                                                .fit_to_exact_size(size),
-                                        ),
-                                        None => ui.add_sized(
-                                            size,
-                                            egui::Label::new(
-                                                egui::RichText::new(extension.clone()).strong(),
-                                            )
-                                            .selectable(false),
-                                        ),
-                                    };
-                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                        if ui
-                                            .small_button("×")
-                                            .on_hover_text("Remover este arquivo")
-                                            .clicked()
-                                        {
-                                            remove = Some(index);
-                                        }
-                                        let name = path
-                                            .file_name()
-                                            .map(|name| name.to_string_lossy())
-                                            .unwrap_or_else(|| "arquivo".into());
-                                        ui.add(
-                                            egui::Label::new(egui::RichText::new(name).small())
-                                                .truncate(),
-                                        );
-                                    });
-                                    let details = path
-                                        .metadata()
-                                        .ok()
-                                        .filter(|metadata| metadata.is_file())
-                                        .map_or(extension.clone(), |metadata| {
-                                            format!(
-                                                "{extension} · {}",
-                                                format_cache_size(metadata.len())
-                                            )
-                                        });
-                                    ui.label(
-                                        egui::RichText::new(details)
-                                            .size(theme.typography.small)
-                                            .color(theme.colors.dialogs_text_fg),
-                                    );
-                                    });
-                                });
-                        }
-                    });
-                });
+/// tdesktop's file-type glyph for a queued attachment.
+fn attachment_kind_icon(path: &Path) -> Icon {
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| extension.to_ascii_lowercase())
+        .unwrap_or_default();
+    if attachment_is_photo(path) {
+        Icon::Photo
+    } else if matches!(
+        extension.as_str(),
+        "mp4" | "mov" | "avi" | "mkv" | "webm" | "3gp"
+    ) {
+        Icon::Video
+    } else if matches!(extension.as_str(), "mp3" | "wav" | "ogg" | "m4a" | "flac" | "opus") {
+        Icon::Audio
+    } else {
+        Icon::File
+    }
+}
 
-            ui.horizontal_wrapped(|ui| {
-                if paths.len() > 1 {
-                    ui.checkbox(&mut options.group_as_album, "Agrupar como álbum");
-                    ui.label(
-                        egui::RichText::new("Legenda no primeiro item")
-                            .small()
-                            .color(theme.colors.dialogs_text_fg),
-                    );
-                } else {
-                    ui.label(
-                        egui::RichText::new("Legenda do arquivo")
-                            .small()
-                            .color(theme.colors.dialogs_text_fg),
-                    );
-                }
-                ui.separator();
-                ui.add_enabled(
-                    all_photos,
-                    egui::Checkbox::new(&mut options.compress_photos, "Enviar como foto"),
-                )
-                .on_hover_text("Só para imagens");
-            });
-        });
-    remove
+/// Composer formatting glyphs with no upstream asset in the bundled icon
+/// set, drawn in `icons::draw` metrics: tdesktop's spoiler eye and the
+/// pre-block braces.
+fn draw_composer_glyph(ui: &Ui, center: Pos2, format: ComposerFormat, size: f32, color: Color32) {
+    let painter = ui.painter();
+    let s = size / 20.0;
+    let stroke = egui::Stroke::new((1.35 * s).max(1.0), color);
+    match format {
+        ComposerFormat::Spoiler => {
+            // The eye: an elliptical outline around a filled pupil.
+            let points: Vec<Pos2> = (0..=24)
+                .map(|step| {
+                    let angle = step as f32 / 24.0 * std::f32::consts::TAU;
+                    pos2(
+                        center.x + 8.2 * s * angle.cos(),
+                        center.y + 4.8 * s * angle.sin(),
+                    )
+                })
+                .collect();
+            painter.add(egui::Shape::line(points, stroke));
+            painter.circle_filled(center, 2.6 * s, color);
+        }
+        ComposerFormat::Pre => {
+            // The block: curly braces around the text it will wrap.
+            let brace = |mirror: f32| {
+                let pts = [
+                    (2.6 * mirror, -6.4),
+                    (0.6 * mirror, -6.4),
+                    (0.6 * mirror, -1.8),
+                    (-1.2 * mirror, 0.0),
+                    (0.6 * mirror, 1.8),
+                    (0.6 * mirror, 6.4),
+                    (2.6 * mirror, 6.4),
+                ];
+                pts.iter()
+                    .map(|&(x, y)| pos2(center.x + x * s, center.y + y * s))
+                    .collect::<Vec<Pos2>>()
+            };
+            painter.add(egui::Shape::line(brace(-1.0), stroke));
+            painter.add(egui::Shape::line(brace(1.0), stroke));
+            painter.add(egui::Shape::line(
+                vec![
+                    pos2(center.x - 0.4 * s, center.y),
+                    pos2(center.x + 0.4 * s, center.y),
+                ],
+                stroke,
+            ));
+        }
+        _ => {}
+    }
 }
 
 /// Removes one queued file of a chat and drops the queue once it is empty.
 fn drop_attachment(
     attachments: &mut HashMap<i64, Vec<PathBuf>>,
+    captions: &mut HashMap<i64, Vec<String>>,
     options: &mut HashMap<i64, AttachmentOptions>,
     thumbnails: &mut HashMap<PathBuf, Option<TextureHandle>>,
     peer: i64,
@@ -256,10 +211,19 @@ fn drop_attachment(
     {
         queue.remove(index);
     }
+    if let Some(entry) = captions.get_mut(&peer) {
+        if index < entry.len() {
+            entry.remove(index);
+        }
+    }
     match attachments.get(&peer).filter(|queue| !queue.is_empty()) {
-        Some(queue) => clamp_attachment_options(options.entry(peer).or_default(), queue),
+        Some(queue) => {
+            sync_attachment_captions(captions.entry(peer).or_default(), queue);
+            clamp_attachment_options(options.entry(peer).or_default(), queue)
+        }
         None => {
             attachments.remove(&peer);
+            captions.remove(&peer);
             options.remove(&peer);
             thumbnails.clear();
         }
@@ -1249,6 +1213,9 @@ enum Request {
         peer: i64,
         paths: Vec<PathBuf>,
         caption: String,
+        /// Per-file captions from the SendFilesBox, parallel to `paths`;
+        /// an empty entry falls back to `caption` for that file.
+        captions: Vec<String>,
         reply: Option<i32>,
         send_as_id: Option<i64>,
         group_as_album: bool,
@@ -1417,31 +1384,54 @@ struct ScheduleDialog {
     text: String,
     reply: Option<i32>,
     send_as_id: Option<i64>,
-    date: String,
-    time: String,
+    /// The day picked in the calendar grid.
+    day: NaiveDate,
+    hour: u32,
+    minute: u32,
+    /// The month the calendar grid shows, independent of `day` so the user
+    /// can navigate away and come back.
+    view_month: (i32, u32),
     error: Option<String>,
 }
 
 impl ScheduleDialog {
     fn new(peer: i64, text: String, reply: Option<i32>, send_as_id: Option<i64>) -> Self {
         let suggested = Local::now() + chrono::Duration::hours(1);
+        let day = suggested.date_naive();
         Self {
             peer,
             text,
             reply,
             send_as_id,
-            date: suggested.format("%Y-%m-%d").to_string(),
-            time: suggested.format("%H:%M").to_string(),
+            day,
+            hour: suggested.hour(),
+            minute: suggested.minute(),
+            view_month: (day.year(), day.month()),
             error: None,
         }
     }
 
+    /// tdesktop's quick slots: the next full hour today and tomorrow at the
+    /// same time. `None` when the slot already lies in the past.
+    fn quick_slots() -> Vec<(&'static str, NaiveDate, u32, u32)> {
+        let now = Local::now();
+        let next_hour = now + chrono::Duration::hours(1);
+        let mut slots = Vec::with_capacity(3);
+        let today = now.date_naive();
+        if next_hour.date_naive() == today {
+            slots.push(("Hoje", today, next_hour.hour(), 0));
+        }
+        slots.push(("Amanhã", (now + chrono::Duration::days(1)).date_naive(), now.hour(), now.minute()));
+        if let Some(next_week) = now.date_naive().checked_add_days(chrono::Days::new(7)) {
+            slots.push(("Próxima semana", next_week, now.hour(), now.minute()));
+        }
+        slots
+    }
+
     fn timestamp(&self) -> Result<i32, String> {
-        let date = NaiveDate::parse_from_str(self.date.trim(), "%Y-%m-%d")
-            .map_err(|_| "Use a data no formato AAAA-MM-DD.".to_owned())?;
-        let time = NaiveTime::parse_from_str(self.time.trim(), "%H:%M")
-            .map_err(|_| "Use o horário no formato HH:MM.".to_owned())?;
-        let local_time = match Local.from_local_datetime(&date.and_time(time)) {
+        let time = NaiveTime::from_hms_opt(self.hour, self.minute, 0)
+            .ok_or_else(|| "Horário inválido.".to_owned())?;
+        let local_time = match Local.from_local_datetime(&self.day.and_time(time)) {
             chrono::LocalResult::Single(value) => value,
             chrono::LocalResult::Ambiguous(_, _) => {
                 return Err("Esse horário ocorre duas vezes no fuso local.".into());
@@ -1457,6 +1447,109 @@ impl ScheduleDialog {
         i32::try_from(timestamp)
             .map_err(|_| "A data está fora do intervalo aceito pelo Telegram.".into())
     }
+}
+
+/// tdesktop's schedule calendar: a month grid with a navigation header and
+/// the weekday row (Monday first), one button per day. Clicking a day picks
+/// it; days of the neighbor months render dimmed and still select.
+fn schedule_calendar(ui: &mut Ui, schedule: &mut ScheduleDialog, theme: &crate::theme::Theme) {
+    const WEEKDAYS: [&str; 7] = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"];
+    const MONTHS: [&str; 12] = [
+        "janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto",
+        "setembro", "outubro", "novembro", "dezembro",
+    ];
+    let (year, month) = schedule.view_month;
+    let Some(first) = NaiveDate::from_ymd_opt(year, month, 1) else {
+        return;
+    };
+    let grid_start = first
+        .checked_sub_days(chrono::Days::new(u64::from(
+            first.weekday().num_days_from_monday(),
+        )))
+        .unwrap_or(first);
+    egui::Frame::new()
+        .fill(theme.colors.filter_input_inactive_bg)
+        .corner_radius(8)
+        .inner_margin(egui::Margin::same(8))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                if ui.small_button("◀").clicked()
+                    && let Some(previous) = first.pred_opt().map(|previous_month| {
+                        (previous_month.year(), previous_month.month())
+                    })
+                {
+                    schedule.view_month = previous;
+                }
+                ui.label(
+                    egui::RichText::new(format!(
+                        "{} {year}",
+                        MONTHS[(month as usize - 1).min(11)]
+                    ))
+                    .strong(),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("▶").clicked()
+                        && let Some(next) = first.checked_add_months(chrono::Months::new(1)).map(
+                            |next_month| (next_month.year(), next_month.month()),
+                        )
+                    {
+                        schedule.view_month = next;
+                    }
+                });
+            });
+
+            egui::Grid::new(("schedule-calendar", year, month))
+                .min_col_width(0.0)
+                .spacing([2.0, 2.0])
+                .show(ui, |ui| {
+                    for day in WEEKDAYS {
+                        ui.add_sized(
+                            [40.0, 18.0],
+                            egui::Label::new(
+                                egui::RichText::new(day)
+                                    .size(theme.typography.small)
+                                    .color(theme.colors.dialogs_date_fg),
+                            )
+                            .selectable(false),
+                        );
+                    }
+                    ui.end_row();
+                    for week in 0..6usize {
+                        for day_offset in 0..7usize {
+                            let Some(date) = grid_start
+                                .checked_add_days(chrono::Days::new(
+                                    (week * 7 + day_offset) as u64,
+                                ))
+                            else {
+                                ui.label("");
+                                continue;
+                            };
+                            let same_month = date.month() == month && date.year() == year;
+                            let selected = date == schedule.day;
+                            let label = egui::RichText::new(date.day().to_string())
+                                .size(theme.typography.small)
+                                .color(if selected || same_month {
+                                    theme.colors.window_fg
+                                } else {
+                                    theme.colors.dialogs_date_fg
+                                });
+                            let button = egui::Button::new(label)
+                                .fill(if selected {
+                                    theme.colors.dialogs_bg_active
+                                } else {
+                                    Color32::TRANSPARENT
+                                })
+                                .corner_radius(6.0);
+                            if ui.add_sized([40.0, 26.0], button).clicked() {
+                                schedule.day = date;
+                                schedule.view_month = (date.year(), date.month());
+                                schedule.error = None;
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+        });
 }
 
 #[derive(Clone, Copy)]
@@ -4461,6 +4554,7 @@ fn online_worker(
                 peer,
                 paths,
                 caption,
+                captions,
                 reply,
                 send_as_id,
                 group_as_album,
@@ -4474,6 +4568,7 @@ fn online_worker(
                         peer,
                         paths,
                         &caption,
+                        &captions,
                         reply,
                         send_as_id,
                         AttachmentOptions {
@@ -5110,11 +5205,25 @@ async fn send_attachments(
     peer: i64,
     paths: Vec<PathBuf>,
     caption: &str,
+    captions: &[String],
     reply: Option<i32>,
     send_as_id: Option<i64>,
     options: AttachmentOptions,
 ) -> Result<Vec<MessageRow>, String> {
     let album = options.group_as_album && paths.len() > 1;
+    // Per-file captions from the SendFilesBox; the first one doubles as the
+    // album caption, matching tdesktop's box.
+    let caption_for = |index: usize| -> String {
+        captions
+            .get(index)
+            .filter(|entry| !entry.trim().is_empty())
+            .cloned()
+            .unwrap_or_else(|| (index == 0).then(|| caption.to_owned()).unwrap_or_default())
+    };
+    let album_caption = captions
+        .iter()
+        .find(|entry| !entry.trim().is_empty())
+        .map_or(caption.to_owned(), |entry| entry.clone());
     static NEXT_UPLOAD: AtomicU64 = AtomicU64::new(0);
     let upload_group = NEXT_UPLOAD.fetch_add(1, Ordering::Relaxed);
     let mut tokens = Vec::with_capacity(paths.len());
@@ -5155,7 +5264,7 @@ async fn send_attachments(
             let file = actions::OutgoingFile {
                 peer_id: peer,
                 name,
-                caption: if rows.is_empty() { caption } else { "" }.to_owned(),
+                caption: caption_for(index),
                 reply_to: reply.filter(|_| rows.is_empty()),
                 as_photo,
                 token: String::new(),
@@ -5173,7 +5282,7 @@ async fn send_attachments(
     }
 
     if album {
-        actions::send_album_as(telegram, peer, items, caption, reply, send_as_id)
+        actions::send_album_as(telegram, peer, items, &album_caption, reply, send_as_id)
             .await
             .map_err(live_error)
     } else {
@@ -6045,6 +6154,8 @@ struct MessageStash {
     draft: ComposerDraft,
     composing: Option<(i32, bool)>,
     attachments: Vec<PathBuf>,
+    /// Per-file captions, parallel to `attachments`.
+    captions: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -7092,6 +7203,8 @@ pub struct CacheChat {
     voice: Option<VoiceDraft>,
     voice_sequence: u64,
     attachments: HashMap<i64, Vec<PathBuf>>,
+    /// Per-file captions, parallel to the peer's `attachments` queue.
+    attachment_captions: HashMap<i64, Vec<String>>,
     attachment_options: HashMap<i64, AttachmentOptions>,
     attachment_thumbnails: HashMap<PathBuf, Option<TextureHandle>>,
     picker: PickerState,
@@ -7870,6 +7983,7 @@ impl CacheChat {
             voice: None,
             voice_sequence: 0,
             attachments: HashMap::new(),
+            attachment_captions: HashMap::new(),
             attachment_options: HashMap::new(),
             attachment_thumbnails: HashMap::new(),
             picker: PickerState::new(ctx),
@@ -10119,6 +10233,7 @@ impl CacheChat {
         self.sending = None;
         self.sending_closed_edit_draft = None;
         self.attachments.clear();
+        self.attachment_captions.clear();
         self.attachment_options.clear();
         self.attachment_thumbnails.clear();
         self.picker = PickerState::new(ctx);
@@ -10875,6 +10990,7 @@ impl CacheChat {
                                     self.drafts.remove(&peer);
                                 }
                                 self.attachments.remove(&peer);
+                                self.attachment_captions.remove(&peer);
                             }
                             if self.peer == Some(peer) {
                                 self.composing = None;
@@ -10922,6 +11038,7 @@ impl CacheChat {
                                 self.drafts.remove(&peer);
                             }
                             self.attachments.remove(&peer);
+                            self.attachment_captions.remove(&peer);
                             self.attachment_options.remove(&peer);
                             self.attachment_thumbnails.clear();
                             if self.peer == Some(peer) {
@@ -11479,9 +11596,11 @@ impl CacheChat {
             .get(&peer)
             .filter(|queue| !queue.is_empty())
         {
+            sync_attachment_captions(self.attachment_captions.entry(peer).or_default(), queue);
             clamp_attachment_options(self.attachment_options.entry(peer).or_default(), queue);
         } else {
             self.attachments.remove(&peer);
+            self.attachment_captions.remove(&peer);
             self.attachment_options.remove(&peer);
             self.attachment_thumbnails.clear();
         }
@@ -11627,6 +11746,11 @@ impl CacheChat {
             draft: self.drafts.get(&peer).cloned().unwrap_or_default(),
             composing: self.composing,
             attachments: self.attachments.get(&peer).cloned().unwrap_or_default(),
+            captions: self
+                .attachment_captions
+                .get(&peer)
+                .cloned()
+                .unwrap_or_default(),
         };
         let stashed = self.draft_stashes.remove(&peer);
         if current.has_content() {
@@ -11636,6 +11760,7 @@ impl CacheChat {
         self.drafts.remove(&peer);
         self.composing = None;
         self.attachments.remove(&peer);
+        self.attachment_captions.remove(&peer);
 
         if let Some(stashed) = stashed {
             if stashed.draft.has_content() {
@@ -11644,6 +11769,7 @@ impl CacheChat {
             self.composing = stashed.composing;
             if !stashed.attachments.is_empty() {
                 self.attachments.insert(peer, stashed.attachments);
+                self.attachment_captions.insert(peer, stashed.captions);
             }
             self.notify("Rascunho anterior restaurado");
         } else {
@@ -12463,23 +12589,65 @@ impl CacheChat {
                     refocus_editor = true;
                 }
             }
+            // Spoiler and Pre have no upstream glyph in the bundled icon
+            // set, so they draw tdesktop's shapes directly.
+            for (format, hint) in [
+                (ComposerFormat::Spoiler, "Spoiler"),
+                (ComposerFormat::Pre, "Bloco de código · ```"),
+            ] {
+                let (rect, response) = ui.allocate_exact_size(
+                    vec2(32.0, 27.0),
+                    egui::Sense::click(),
+                );
+                let response = response.on_hover_text(hint);
+                let active = draft.is_active(format);
+                let hovered = response.hovered();
+                if active {
+                    ui.painter().rect_filled(
+                        rect,
+                        6.0,
+                        theme.colors.dialogs_bg_active,
+                    );
+                } else if hovered {
+                    ui.painter().rect_filled(
+                        rect,
+                        6.0,
+                        theme.colors.dialogs_bg_over,
+                    );
+                }
+                let glyph_color = if active {
+                    theme.colors.window_fg
+                } else if hovered {
+                    theme.colors.window_active_text_fg
+                } else {
+                    theme.colors.menu_icon_fg
+                };
+                draw_composer_glyph(ui, rect.center(), format, 17.0, glyph_color);
+                if response.clicked() {
+                    draft.toggle(format);
+                    refocus_editor = true;
+                }
+            }
             ui.separator();
-            let fill = if draft.is_active(ComposerFormat::Link) {
-                theme.colors.dialogs_bg_active
+            let (link_rect, _) =
+                ui.allocate_exact_size(vec2(32.0, 27.0), egui::Sense::hover());
+            let link_button = icon_button(
+                ui,
+                Rect::from_center_size(link_rect.center(), vec2(32.0, 27.0)),
+                "composer-link",
+                Icon::Link,
+                theme.colors.menu_icon_fg,
+                true,
+            );
+            let link_button = if draft.is_active(ComposerFormat::Link) {
+                ui.painter().rect_filled(link_rect, 6.0, theme.colors.dialogs_bg_active);
+                link_button
             } else {
-                Color32::TRANSPARENT
+                link_button
             };
-            if ui
-                .add_sized(
-                    [32.0, 27.0],
-                    egui::Button::new("🔗")
-                        .fill(fill)
-                        .corner_radius(6.0),
-                )
-                .on_hover_text("Inserir link · Ctrl+K")
-                .clicked()
-            {
+            if link_button.on_hover_text("Inserir link · Ctrl+K").clicked() {
                 draft.link_selection = draft.selection;
+                draft.link_text = draft.selected_text();
                 draft.link_url = draft.link_url_for_selection().unwrap_or_default();
                 draft.link_open = !draft.link_open;
                 draft.link_focus_pending = draft.link_open;
@@ -12488,24 +12656,31 @@ impl CacheChat {
 
         if draft.link_open {
             ui.horizontal(|ui| {
+                ui.label("Texto");
+                let label_field = ui.add_sized(
+                    [150.0, 27.0],
+                    egui::TextEdit::singleline(&mut draft.link_text)
+                        .hint_text("Texto exibido"),
+                );
                 ui.label("Link");
                 let url = ui.add_sized(
-                    [240.0, 27.0],
+                    [190.0, 27.0],
                     egui::TextEdit::singleline(&mut draft.link_url)
                         .hint_text("https://exemplo.com")
-                        .desired_width(240.0),
+                        .desired_width(190.0),
                 );
                 if draft.link_focus_pending {
-                    url.request_focus();
+                    label_field.request_focus();
                     draft.link_focus_pending = false;
                 }
                 let apply = ui.button("Aplicar").clicked();
-                let enter = url.lost_focus()
+                let enter = (url.lost_focus() || label_field.lost_focus())
                     && ui.input(|input| input.key_pressed(egui::Key::Enter));
                 if apply || enter {
                     let link = draft.link_url.clone();
+                    let label = draft.link_text.clone();
                     let selection = draft.link_selection;
-                    draft.apply_link(&link, selection);
+                    draft.apply_link(&link, &label, selection);
                     draft.link_open = false;
                     draft.link_focus_pending = false;
                     refocus_editor = true;
@@ -12539,6 +12714,10 @@ impl CacheChat {
                     .get(&peer)
                     .filter(|queue| !queue.is_empty())
                 {
+                    sync_attachment_captions(
+                        self.attachment_captions.entry(peer).or_default(),
+                        queue,
+                    );
                     clamp_attachment_options(
                         self.attachment_options.entry(peer).or_default(),
                         queue,
@@ -12550,35 +12729,12 @@ impl CacheChat {
         if send_as_id.is_some() && !queued_attachments.is_empty() {
             ui.weak("A seleção de remetente vale para texto; remova os anexos para enviar.");
         }
-        if send_as_id.is_some() && !queued_attachments.is_empty() {
-            ui.weak("A seleção de remetente vale para texto; remova os anexos para enviar.");
-        }
-        let mut options = self
+        // The album and compress choices live in the SendFilesBox modal.
+        let options = self
             .attachment_options
             .get(&peer)
             .copied()
             .unwrap_or_default();
-        let removed = if can_attach && !queued_attachments.is_empty() {
-            attachment_preview_box(
-                ui,
-                peer,
-                &queued_attachments,
-                &mut options,
-                &mut self.attachment_thumbnails,
-            )
-        } else {
-            None
-        };
-        self.attachment_options.insert(peer, options);
-        if let Some(index) = removed {
-            drop_attachment(
-                &mut self.attachments,
-                &mut self.attachment_options,
-                &mut self.attachment_thumbnails,
-                peer,
-                index,
-            );
-        }
         let mut begin_voice = false;
         // Set when the send button dispatched an immediate text send; the
         // pending bubble is entered after the closure, which holds the draft
@@ -12687,6 +12843,26 @@ impl CacheChat {
             let max_draft_height =
                 (ui.text_style_height(&egui::TextStyle::Body) * 6.0).max(button_size);
             let entities = draft.entities.clone();
+            // tdesktop's ``` toggles the pre block over a selection; egui
+            // would replace the selection with the typed characters, so the
+            // backticks are filtered out of the editor's input and applied
+            // through the entity model instead.
+            let backtick_selection = editor_has_focus
+                && draft.selection.0 != draft.selection.1
+                && ui.input_mut(|input| {
+                    let had_backtick = input
+                        .events
+                        .iter()
+                        .any(|event| matches!(event, egui::Event::Text(text) if text == "`"));
+                    input.events.retain(|event| {
+                        !matches!(event, egui::Event::Text(text) if text == "`")
+                    });
+                    had_backtick
+                });
+            if backtick_selection {
+                draft.toggle(ComposerFormat::Pre);
+                refocus_editor = true;
+            }
             let mut layouter = |ui: &Ui, buffer: &dyn egui::TextBuffer, wrap_width: f32| {
                 let (job, _, _) = crate::rich_text::build_message_job_with_theme(
                     ui.ctx(),
@@ -12739,6 +12915,11 @@ impl CacheChat {
             } else if output.response.changed() {
                 let edited_text = draft.text.clone();
                 draft.sync_text_edit(&edited_text, cursor);
+                // tdesktop's input replacements: doubled markers wrap the
+                // word or the opened span and are consumed from the text.
+                if draft.consume_input_markers() {
+                    refocus_editor = true;
+                }
             } else {
                 draft.selection = cursor;
             }
@@ -12913,6 +13094,7 @@ impl CacheChat {
                     draft.toggle(format);
                 } else {
                     draft.link_selection = draft.selection;
+                    draft.link_text = draft.selected_text();
                     draft.link_url = draft.link_url_for_selection().unwrap_or_default();
                     draft.link_open = true;
                     draft.link_focus_pending = true;
@@ -12991,14 +13173,26 @@ impl CacheChat {
             };
             if clicked {
                 let text = draft.text.clone();
+                // Toolbar entities and input replacements ride the wire as
+                // typing markers; the core parser turns them into entities.
+                let wire_text = draft.markdown_text();
                 let attachment_paths = if can_attach {
                     self.attachments.get(&peer).cloned().unwrap_or_default()
                 } else {
                     Vec::new()
                 };
+                let attachment_captions = self
+                    .attachment_captions
+                    .get(&peer)
+                    .cloned()
+                    .unwrap_or_default();
                 let mut immediate_send = None;
                 let request = match self.composing {
-                    Some((id, true)) => Request::Edit { peer, id, text },
+                    Some((id, true)) => Request::Edit {
+                        peer,
+                        id,
+                        text: wire_text,
+                    },
                     reply => {
                         let reply = reply.map(|(id, _)| id);
                         match attachment_paths {
@@ -13006,16 +13200,17 @@ impl CacheChat {
                                 peer,
                                 paths,
                                 caption: text,
+                                captions: attachment_captions,
                                 reply,
                                 send_as_id,
                                 group_as_album: options.group_as_album,
                                 compress_photos: options.compress_photos,
                             },
                             _ => {
-                                immediate_send = Some((text.clone(), reply));
+                                immediate_send = Some((wire_text.clone(), reply));
                                 Request::Send {
                                     peer,
-                                    text,
+                                    text: wire_text,
                                     reply,
                                     schedule_date: None,
                                     send_as_id,
@@ -13040,7 +13235,7 @@ impl CacheChat {
                     .map(|(id, _)| id);
                 self.schedule_dialog = Some(ScheduleDialog::new(
                     peer,
-                    draft.text.clone(),
+                    draft.markdown_text(),
                     reply,
                     send_as_id,
                 ));
@@ -13059,7 +13254,320 @@ impl CacheChat {
             .composing
             .filter(|(_, editing)| !editing)
             .map(|(id, _)| id);
+        // tdesktop's drag hint: files over the window highlight the composer.
+        if can_attach && ui.input(|input| !input.raw.hovered_files.is_empty()) {
+            let rect = ui.min_rect();
+            ui.painter().rect_filled(rect, 9.0, Color32::from_black_alpha(110));
+            ui.painter().rect_stroke(
+                rect,
+                9.0,
+                egui::Stroke::new(1.6, theme.colors.window_active_text_fg),
+                egui::StrokeKind::Outside,
+            );
+            ui.painter().text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                "Solte para anexar",
+                FontId::proportional(15.0),
+                theme.colors.window_fg,
+            );
+        }
+        self.send_files_box(ui.ctx(), peer, send_as_id, reply_to, can_attach);
         self.poll_composer_window(ui.ctx(), peer, reply_to, send_as_id, send_as_ready);
+    }
+
+    /// tdesktop's SendFilesBox: one modal over the composer with a tile per
+    /// queued file — thumbnail or file-type glyph, caption field, reorder
+    /// and remove controls, the album and compress choices. It shows as
+    /// soon as the chat has queued files (pick or drop) and sends through
+    /// the same `Request::Attach` the composer uses.
+    fn send_files_box(
+        &mut self,
+        ctx: &egui::Context,
+        peer: i64,
+        send_as_id: Option<i64>,
+        reply: Option<i32>,
+        can_attach: bool,
+    ) {
+        let Some(paths) = self
+            .attachments
+            .get(&peer)
+            .filter(|queue| !queue.is_empty())
+            .cloned()
+        else {
+            return;
+        };
+        let mut captions = self
+            .attachment_captions
+            .get(&peer)
+            .cloned()
+            .unwrap_or_default();
+        sync_attachment_captions(&mut captions, &paths);
+        let mut options = self
+            .attachment_options
+            .get(&peer)
+            .copied()
+            .unwrap_or_default();
+        let theme = crate::theme::current(ctx);
+        let sending = self.sending == Some(peer);
+        let album = options.group_as_album && paths.len() > 1;
+        let all_photos = paths.iter().all(|path| attachment_is_photo(path));
+        let mut remove = None;
+        let mut shift = None;
+        let mut send = false;
+        let mut cancel = false;
+
+        egui::Modal::new(egui::Id::unique(("send-files-box", peer)))
+            .frame(
+                egui::Frame::popup(&ctx.global_style())
+                    .fill(theme.colors.window_bg)
+                    .inner_margin(egui::Margin::same(16))
+                    .corner_radius(10)
+                    .stroke(egui::Stroke::new(1.0, theme.colors.border)),
+            )
+            .backdrop_color(Color32::from_black_alpha(160))
+            .show(ctx, |ui| {
+                ui.set_width(560.0);
+                let count_label = if paths.len() == 1 {
+                    "1 arquivo".to_owned()
+                } else {
+                    format!("{} arquivos", paths.len())
+                };
+                let size_label = format_cache_size(
+                    paths
+                        .iter()
+                        .filter_map(|path| path.metadata().ok())
+                        .map(|metadata| metadata.len())
+                        .sum(),
+                );
+                ui.horizontal(|ui| {
+                    ui.heading("Enviar arquivos");
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            egui::RichText::new(format!("{count_label} · {size_label}"))
+                                .color(theme.colors.dialogs_text_fg),
+                        );
+                    });
+                });
+                ui.add_space(6.0);
+
+                egui::ScrollArea::vertical()
+                    .id_salt(("send-files-tiles", peer))
+                    .max_height(300.0)
+                    .show(ui, |ui| {
+                        for (index, path) in paths.iter().enumerate() {
+                            ui.push_id(index, |ui| {
+                                egui::Frame::new()
+                                    .fill(theme.colors.filter_input_inactive_bg)
+                                    .corner_radius(8)
+                                    .inner_margin(egui::Margin::same(8))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            // Thumbnail for photos, the file-type
+                                            // glyph for everything else.
+                                            let tile_size = vec2(96.0, 64.0);
+                                            let (tile_rect, _) = ui.allocate_exact_size(
+                                                tile_size,
+                                                egui::Sense::hover(),
+                                            );
+                                            ui.painter().rect_filled(
+                                                tile_rect,
+                                                6.0,
+                                                theme.colors.window_bg,
+                                            );
+                                            match attachment_thumbnail(
+                                                ui,
+                                                &mut self.attachment_thumbnails,
+                                                path,
+                                            ) {
+                                                Some(texture) => {
+                                                    ui.painter().image(
+                                                        texture.id(),
+                                                        tile_rect,
+                                                        Rect::from_min_max(
+                                                            Pos2::ZERO,
+                                                            Pos2::new(1.0, 1.0),
+                                                        ),
+                                                        Color32::WHITE,
+                                                    );
+                                                }
+                                                None => crate::icons::draw(
+                                                    ui.painter(),
+                                                    tile_rect.center(),
+                                                    attachment_kind_icon(path),
+                                                    30.0,
+                                                    theme.colors.menu_icon_fg,
+                                                ),
+                                            }
+                                            ui.vertical(|ui| {
+                                                let name = path
+                                                    .file_name()
+                                                    .map(|name| name.to_string_lossy())
+                                                    .unwrap_or_else(|| "arquivo".into());
+                                                ui.add(
+                                                    egui::Label::new(name).truncate(),
+                                                );
+                                                let extension = path
+                                                    .extension()
+                                                    .and_then(|extension| {
+                                                        extension.to_str()
+                                                    })
+                                                    .unwrap_or("ARQ")
+                                                    .to_ascii_uppercase();
+                                                let details = path
+                                                    .metadata()
+                                                    .ok()
+                                                    .filter(|metadata| metadata.is_file())
+                                                    .map_or(extension.clone(), |metadata| {
+                                                        format!(
+                                                            "{extension} · {}",
+                                                            format_cache_size(metadata.len())
+                                                        )
+                                                    });
+                                                ui.label(
+                                                    egui::RichText::new(details)
+                                                        .size(theme.typography.small)
+                                                        .color(theme.colors.dialogs_text_fg),
+                                                );
+                                            });
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if ui
+                                                        .small_button("×")
+                                                        .on_hover_text("Remover este arquivo")
+                                                        .clicked()
+                                                    {
+                                                        remove = Some(index);
+                                                    }
+                                                    if ui
+                                                        .add_enabled(
+                                                            index + 1 < paths.len(),
+                                                            egui::Button::new("↓"),
+                                                        )
+                                                        .on_hover_text("Mover para baixo")
+                                                        .clicked()
+                                                    {
+                                                        shift = Some((index, false));
+                                                    }
+                                                    if ui
+                                                        .add_enabled(
+                                                            index > 0,
+                                                            egui::Button::new("↑"),
+                                                        )
+                                                        .on_hover_text("Mover para cima")
+                                                        .clicked()
+                                                    {
+                                                        shift = Some((index, true));
+                                                    }
+                                                },
+                                            );
+                                        });
+                                        if !album {
+                                            ui.add(
+                                                egui::TextEdit::singleline(&mut captions[index])
+                                                    .desired_width(ui.available_width())
+                                                    .hint_text("Legenda…"),
+                                            );
+                                        }
+                                    });
+                            });
+                        }
+                    });
+
+                if album {
+                    ui.add_space(4.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut captions[0])
+                            .desired_width(ui.available_width())
+                            .hint_text("Legenda do álbum…"),
+                    );
+                }
+
+                ui.add_space(8.0);
+                ui.horizontal_wrapped(|ui| {
+                    if paths.len() > 1 {
+                        ui.checkbox(&mut options.group_as_album, "Agrupar como álbum");
+                        ui.separator();
+                    }
+                    ui.add_enabled(
+                        all_photos,
+                        egui::Checkbox::new(&mut options.compress_photos, "Enviar como foto"),
+                    )
+                    .on_hover_text("Só para imagens");
+                });
+
+                ui.add_space(10.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let send_label = if paths.len() == 1 {
+                        "Enviar arquivo".to_owned()
+                    } else {
+                        format!("Enviar {} arquivos", paths.len())
+                    };
+                    if ui
+                        .add_enabled(
+                            can_attach && !sending,
+                            egui::Button::new(send_label),
+                        )
+                        .clicked()
+                    {
+                        send = true;
+                    }
+                    if ui.button("Cancelar").clicked() {
+                        cancel = true;
+                    }
+                });
+            });
+
+        if let Some(index) = remove {
+            drop_attachment(
+                &mut self.attachments,
+                &mut self.attachment_captions,
+                &mut self.attachment_options,
+                &mut self.attachment_thumbnails,
+                peer,
+                index,
+            );
+            return;
+        }
+        if let Some((index, up)) = shift {
+            if let Some(queue) = self.attachments.get_mut(&peer) {
+                let target = if up { index.saturating_sub(1) } else { (index + 1).min(queue.len() - 1) };
+                queue.swap(index, target);
+            }
+            if let Some(entry) = self.attachment_captions.get_mut(&peer) {
+                let target = if up { index.saturating_sub(1) } else { (index + 1).min(entry.len() - 1) };
+                entry.swap(index, target);
+            }
+            return;
+        }
+        if cancel {
+            self.attachments.remove(&peer);
+            self.attachment_captions.remove(&peer);
+            self.attachment_options.remove(&peer);
+            self.attachment_thumbnails.clear();
+            return;
+        }
+        self.attachment_captions.insert(peer, captions.clone());
+        self.attachment_options.insert(peer, options);
+        if send {
+            let request = Request::Attach {
+                peer,
+                paths,
+                caption: captions.first().cloned().unwrap_or_default(),
+                captions,
+                reply,
+                send_as_id,
+                group_as_album: options.group_as_album,
+                compress_photos: options.compress_photos,
+            };
+            if self.request.send(request).is_ok() {
+                self.sending = Some(peer);
+                self.sending_closed_edit_draft = None;
+            } else {
+                self.error = Some("Não foi possível iniciar o envio.".into());
+            }
+        }
     }
 
     fn poll_composer_window(
@@ -13254,25 +13762,63 @@ impl CacheChat {
                 ui.add_space(14.0);
                 ui.label(egui::RichText::new("Data e horário locais").strong());
                 ui.add_space(4.0);
-                ui.horizontal(|ui| {
-                    ui.label("Data");
-                    let date = ui.add(
-                        egui::TextEdit::singleline(&mut schedule.date)
-                            .desired_width(150.0)
-                            .hint_text("AAAA-MM-DD"),
-                    );
-                    ui.label("Hora");
-                    let time = ui.add(
-                        egui::TextEdit::singleline(&mut schedule.time)
-                            .desired_width(86.0)
-                            .hint_text("HH:MM"),
-                    );
-                    if date.changed() || time.changed() {
-                        schedule.error = None;
+
+                // tdesktop's quick slots: one click, done.
+                ui.horizontal_wrapped(|ui| {
+                    for (label, day, hour, minute) in ScheduleDialog::quick_slots() {
+                        let slot = format!("{label} · {hour:02}:{minute:02}");
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new(slot)
+                                        .size(theme.typography.small),
+                                )
+                                .corner_radius(6.0),
+                            )
+                            .clicked()
+                        {
+                            schedule.day = day;
+                            schedule.hour = hour;
+                            schedule.minute = minute;
+                            schedule.view_month = (day.year(), day.month());
+                            schedule.error = None;
+                        }
                     }
                 });
+
+                schedule_calendar(ui, &mut schedule, &theme);
+
+                ui.horizontal(|ui| {
+                    let stepper = |ui: &mut Ui, label: &str, value: u32| {
+                        ui.label(label);
+                        if ui.small_button("−").clicked() {
+                            return value.saturating_sub(1);
+                        }
+                        ui.label(egui::RichText::new(format!("{value:02}")).strong());
+                        if ui.small_button("+").clicked() {
+                            return value + 1;
+                        }
+                        value
+                    };
+                    let hour = stepper(ui, "Hora", schedule.hour);
+                    schedule.hour = hour % 24;
+                    ui.separator();
+                    let minute = stepper(ui, "Minuto", schedule.minute);
+                    schedule.minute = minute % 60;
+                });
                 ui.add_space(4.0);
-                ui.weak("Use AAAA-MM-DD e HH:MM no fuso deste dispositivo.");
+                let picked = format!(
+                    "{} · {:02}:{:02}",
+                    crate::rich_text::format_day_pill(schedule.day),
+                    schedule.hour,
+                    schedule.minute,
+                );
+                ui.label(
+                    egui::RichText::new(picked)
+                        .size(theme.typography.small)
+                        .color(theme.colors.dialogs_text_fg),
+                );
+                ui.weak("Envio no fuso deste dispositivo.");
                 let validation = schedule.timestamp();
                 if let Err(error) = &validation {
                     ui.colored_label(theme.colors.attention_button_fg, error);
@@ -19836,24 +20382,16 @@ impl CacheChat {
                 0.0
             };
             let preview_height = if self.composing.is_some() { 60.0 } else { 0.0 };
-            let attachment_height = if self
-                .peer
-                .and_then(|peer| self.attachments.get(&peer))
-                .is_some_and(|queue| !queue.is_empty())
-            {
-                ATTACHMENT_BOX_HEIGHT
-            } else {
-                0.0
-            };
             let selecting = !self.selection.is_empty();
             let panel_height = if selecting {
                 // The selection strip replaces the whole composer block at
                 // top-bar height.
                 crate::theme::current(ui.ctx()).metrics.top_bar_height
             } else {
+                // The attachment box is a modal (SendFilesBox), so it takes
+                // no space in the composer panel.
                 composer_height.max(line_height * draft_rows as f32 + 12.0)
                     + 40.0
-                    + attachment_height
                     + voice_height
                     + preview_height
                     + if link_open { 32.0 } else { 0.0 }

@@ -136,6 +136,7 @@ fn main() -> eframe::Result {
     let settings_language_fixture = std::env::args()
         .any(|arg| arg == "--fixture-settings-language");
     let selection_mode_fixture = std::env::args().any(|arg| arg == "--fixture-selection-mode");
+    let send_states_fixture = std::env::args().any(|arg| arg == "--fixture-send-states");
     let blocked_users_fixture = std::env::args()
         .any(|arg| arg == "--fixture-settings-blocked-users");
     let new_messages_fixture = std::env::args().any(|arg| arg == "--fixture-new-messages");
@@ -212,6 +213,7 @@ fn main() -> eframe::Result {
         || scheduled_message_fixture
         || emoji_picker_fixture
         || sticker_picker_fixture
+        || send_states_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
     let title = if poll_composer_fixture {
@@ -240,6 +242,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · language settings preview"
     } else if selection_mode_fixture {
         "Oxigram · egui · seleção de mensagens de demonstração"
+    } else if send_states_fixture {
+        "Oxigram · egui · estados de envio de demonstração"
     } else if my_account_fixture {
         "Oxigram · egui · My Account preview"
     } else if blocked_users_fixture {
@@ -382,6 +386,8 @@ fn main() -> eframe::Result {
         "app.oxigram.egui.voice-recording-preview"
     } else if read_state_menu_fixture {
         "app.oxigram.egui.read-state-menu-preview"
+    } else if send_states_fixture {
+        "app.oxigram.egui.send-states-preview"
     } else if chat_context_actions_fixture {
         "app.oxigram.egui.chat-context-actions-preview"
     } else if message_context_menu_fixture {
@@ -557,6 +563,7 @@ fn main() -> eframe::Result {
                     settings_sections_fixture,
                     settings_language_fixture,
                     selection_mode_fixture,
+                    send_states_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

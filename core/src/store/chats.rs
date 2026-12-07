@@ -70,6 +70,34 @@ pub struct Presence {
     pub at: i64,
 }
 
+/// How far an outgoing message got, as the front end tracks it while the
+/// session confirms the send. The server cache only stores acknowledged
+/// messages, so rows loaded from disk are always `Sent`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SendState {
+    /// Acknowledged by the server (or unknown): draw the sent/read ticks.
+    #[default]
+    Sent,
+    /// Sent, not yet acknowledged: draw the pending clock.
+    Pending,
+    /// Refused by the session: draw the failed mark.
+    Failed,
+}
+
+impl SendState {
+    /// The message has no row in the server cache yet, so the front end owns
+    /// it until it is acknowledged or retried.
+    pub fn is_transient(self) -> bool {
+        self != Self::Sent
+    }
+
+    /// Serialization skip for acknowledged rows, which stay byte-identical.
+    pub fn is_sent(&self) -> bool {
+        *self == Self::Sent
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MessageRow {
@@ -95,6 +123,9 @@ pub struct MessageRow {
     pub special_media: Option<SpecialMediaDetails>,
     pub outgoing: bool,
     pub edited: bool,
+    /// Send acknowledgement, set by the front end while a send is in flight.
+    #[serde(skip_serializing_if = "SendState::is_sent")]
+    pub send_state: SendState,
     /// Size of the picture `message_image` can fetch; 0 when there is none.
     pub image_w: i32,
     pub image_h: i32,
@@ -640,6 +671,7 @@ pub fn load_messages(
                 special_media: None,
                 outgoing: row.get(7)?,
                 edited: row.get(8)?,
+                send_state: SendState::Sent,
                 image_w: row.get(9)?,
                 image_h: row.get(10)?,
                 file_name: row.get(11)?,
@@ -709,6 +741,7 @@ mod tests {
             special_media: None,
             outgoing: id % 2 == 0,
             edited: false,
+            send_state: SendState::Sent,
             image_w: 0,
             image_h: 0,
             file_name: String::new(),

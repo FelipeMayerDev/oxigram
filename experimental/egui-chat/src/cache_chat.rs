@@ -1407,6 +1407,13 @@ enum ChatListAction {
     DeleteChat,
 }
 
+/// What a refused send was trying to deliver, so the "!" click can retry it
+/// through the same request the composer uses.
+struct FailedSend {
+    text: String,
+    reply: Option<i32>,
+}
+
 #[derive(Clone)]
 struct ChatActionConfirmation {
     peer: i64,
@@ -2198,6 +2205,93 @@ fn reply_preview_fixture_data() -> (DialogRow, Vec<MessageRow>) {
         can_post: true,
     };
     (dialog, vec![reply_target, edit_target, last])
+}
+
+/// One conversation showing every send state: an acknowledged but unread
+/// send (single tick), a read one (double tick), a message still waiting
+/// for the server (clock) and one the session refused (failed "!").
+fn send_states_fixture_data() -> (DialogRow, Vec<MessageRow>) {
+    const PEER: i64 = -87;
+    const FIXTURE_NOW: i64 = 1_796_400_000;
+
+    let mut incoming = fixture_message(
+        PEER,
+        11,
+        "Conseguiu reservar a sala para a demo?",
+        FIXTURE_NOW - 90,
+    );
+    incoming.sender_id = Some(-87);
+    incoming.sender_name = "Rafael Nunes".into();
+
+    // Acknowledged but not read yet: single tick.
+    let mut sent = fixture_message(
+        PEER,
+        12,
+        "Reservei! A sala B fica livre às 15h.",
+        FIXTURE_NOW - 60,
+    );
+    sent.sender_id = Some(8_701);
+    sent.sender_name = "Você".into();
+    sent.outgoing = true;
+
+    // Read by the other side: double tick.
+    let mut read = fixture_message(
+        PEER,
+        13,
+        "Perfeito. Levo os protótipos impressos.",
+        FIXTURE_NOW - 30,
+    );
+    read.sender_id = Some(8_701);
+    read.sender_name = "Você".into();
+    read.outgoing = true;
+
+    // In flight: clock instead of ticks.
+    let mut pending = fixture_message(
+        PEER,
+        14,
+        "Ótimo, já adianto a pauta então.",
+        FIXTURE_NOW - 10,
+    );
+    pending.sender_id = Some(8_701);
+    pending.sender_name = "Você".into();
+    pending.outgoing = true;
+    pending.send_state = chats::SendState::Pending;
+
+    // Refused by the session: red "!" with the retry click.
+    let mut failed = fixture_message(
+        PEER,
+        15,
+        "Enviando também o link da chamada: https://oxigram.app/demo",
+        FIXTURE_NOW,
+    );
+    failed.sender_id = Some(8_701);
+    failed.sender_name = "Você".into();
+    failed.outgoing = true;
+    failed.send_state = chats::SendState::Failed;
+
+    let dialog = DialogRow {
+        id: PEER,
+        kind: "user".into(),
+        title: "Rafael Nunes · demonstração".into(),
+        last_text: failed.text.clone(),
+        last_date: FIXTURE_NOW,
+        last_outgoing: true,
+        last_id: failed.id,
+        unread: 0,
+        read_inbox: Some(0),
+        details: Default::default(),
+        pinned: false,
+        archived: false,
+        photo_id: None,
+        read_outbox: 13,
+        unread_reactions: 0,
+        muted: false,
+        contact: true,
+        bot: false,
+        presence: None,
+        can_post: true,
+    };
+    (dialog, vec![incoming, sent, read, pending, failed])
 }
 
 fn poll_fixture_data() -> (DialogRow, Vec<MessageRow>) {
@@ -2994,6 +3088,7 @@ fn fixture_message(peer: i64, id: i32, text: &str, date: i64) -> MessageRow {
         special_media: None,
         outgoing,
         edited: false,
+        send_state: chats::SendState::Sent,
         image_w: 0,
         image_h: 0,
         file_name: String::new(),
@@ -6639,6 +6734,9 @@ pub struct CacheChat {
     editing_draft: ComposerDraft,
     closed_edit_drafts: HashMap<i64, ComposerDraft>,
     sending: Option<i64>,
+    /// Sends the session refused, kept per peer for the failed "!" retry
+    /// click, as tdesktop keeps failed messages until retried or deleted.
+    failed_sends: HashMap<i64, FailedSend>,
     poll_composer: Option<PollComposer>,
     sending_closed_edit_draft: Option<i64>,
     voice: Option<VoiceDraft>,
@@ -6958,6 +7056,7 @@ impl CacheChat {
         settings_sections_fixture: bool,
         settings_language_fixture: bool,
         selection_mode_fixture: bool,
+        send_states_fixture: bool,
     ) -> Self {
         let mut shortcut_bindings = if shortcut_editor_fixture {
             BTreeMap::new()
@@ -7060,7 +7159,8 @@ impl CacheChat {
             || folder_editor_fixture
             || settings_sections_fixture
             || settings_language_fixture
-            || selection_mode_fixture;
+            || selection_mode_fixture
+            || send_states_fixture;
         let sticker_fixture_without_isolated_home = sticker_history_fixture
             && std::env::var_os("OXIGRAM_HOME").is_none();
         let local_cache_root = if viewer_filmstrip_fixture {
@@ -7105,6 +7205,7 @@ impl CacheChat {
             || folder_editor_fixture
             || settings_sections_fixture
             || settings_language_fixture
+            || send_states_fixture
         {
             None
         } else {
@@ -7394,6 +7495,7 @@ impl CacheChat {
             editing_draft: ComposerDraft::default(),
             closed_edit_drafts: HashMap::new(),
             sending: None,
+            failed_sends: HashMap::new(),
             poll_composer: None,
             sending_closed_edit_draft: None,
             voice: None,
@@ -7646,6 +7748,27 @@ impl CacheChat {
             app.history = history;
             app.history_established = true;
             app.history_latest_id = app.history.last().map(|row| row.id);
+            app.filter();
+            app.more = false;
+        } else if send_states_fixture {
+            let (dialog, history) = send_states_fixture_data();
+            let peer = dialog.id;
+            app.peer = Some(peer);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            // The failed message offers the same retry as a real refused send.
+            let text = app.history.last().map(|row| row.text.clone());
+            if let Some(text) = text {
+                app.failed_sends.insert(
+                    peer,
+                    FailedSend {
+                        text,
+                        reply: None,
+                    },
+                );
+            }
             app.filter();
             app.more = false;
         } else if message_context_menu_fixture {
@@ -10081,6 +10204,9 @@ impl CacheChat {
                     let closed_edit_draft = self.sending_closed_edit_draft.take() == Some(peer);
                     match result {
                         Ok(row) => {
+                            // The optimistic row leaves once the server named
+                            // the message; the acknowledged row replaces it.
+                            self.clear_transient_sends(peer);
                             if row.is_some() {
                                 if closed_edit_draft {
                                     self.closed_edit_drafts.remove(&peer);
@@ -10097,7 +10223,10 @@ impl CacheChat {
                                 self.force_latest = true;
                             }
                         }
-                        Err(error) => self.error = Some(error),
+                        Err(error) => {
+                            self.fail_pending_send(peer);
+                            self.error = Some(error);
+                        }
                     }
                 }
                 Update::PollSent { peer, result } => {
@@ -10451,6 +10580,141 @@ impl CacheChat {
             Err(index) => self.history.insert(index, row),
         }
         self.layout.clear();
+    }
+
+    /// Send state shown for a dialog's last message: the pending clock while
+    /// a send is in flight, the failed "!" after a refusal, ticks otherwise.
+    /// Read by the chat-list row paint, which the send-state painters serve.
+    #[allow(dead_code)]
+    fn dialog_send_state(&self, peer: i64) -> chats::SendState {
+        if self.failed_sends.contains_key(&peer) {
+            chats::SendState::Failed
+        } else if self.sending == Some(peer) {
+            chats::SendState::Pending
+        } else {
+            chats::SendState::Sent
+        }
+    }
+
+    /// Enters an outgoing text message as a pending bubble, like tdesktop's
+    /// optimistic send: the bubble carries the clock until the server names
+    /// the message in `Update::Sent`. Only the composer's immediate send
+    /// does this; voice, stickers and attachments keep their own progress
+    /// UIs.
+    fn begin_pending_send(&mut self, peer: i64, text: String, reply: Option<i32>) {
+        if self.peer != Some(peer) {
+            return;
+        }
+        let row = MessageRow {
+            id: self.history.last().map_or(1, |row| row.id.max(0) + 1),
+            peer_id: peer,
+            sender_id: None,
+            sender_name: "Você".into(),
+            sender_photo: None,
+            unread_mention: false,
+            sender_rank: String::new(),
+            date: Local::now().timestamp(),
+            // The markup markers only become entities on the acknowledged
+            // row, so the optimistic bubble shows the plain text as typed.
+            text: oxigram_core::markup::parse(&text).0,
+            kind: "text".into(),
+            special_media: None,
+            outgoing: true,
+            edited: false,
+            send_state: chats::SendState::Pending,
+            image_w: 0,
+            image_h: 0,
+            file_name: String::new(),
+            file_size: 0,
+            playable: false,
+            duration: 0,
+            waveform: Vec::new(),
+            track: String::new(),
+            grouped_id: None,
+            reactions: Vec::new(),
+            reply_to_id: reply,
+            comments: 0,
+            entities: Vec::new(),
+            web: None,
+            buttons: Vec::new(),
+            poll: None,
+        };
+        self.upsert(row);
+    }
+
+    /// Drops a peer's transient rows and failure entry once the session
+    /// confirms the send (or the chat state resets).
+    fn clear_transient_sends(&mut self, peer: i64) {
+        self.failed_sends.remove(&peer);
+        if self.peer != Some(peer) {
+            return;
+        }
+        let before = self.history.len();
+        self.history
+            .retain(|row| row.peer_id != peer || !row.send_state.is_transient());
+        if self.history.len() != before {
+            self.layout.clear();
+        }
+    }
+
+    /// A send was refused: its pending bubble becomes the failed "!" and the
+    /// text is kept for the retry click. Without a pending bubble (the chat
+    /// was switched away mid-send) there is nothing to mark.
+    fn fail_pending_send(&mut self, peer: i64) {
+        let failed = self
+            .history
+            .iter_mut()
+            .find(|row| row.peer_id == peer && row.send_state == chats::SendState::Pending)
+            .map(|row| {
+                row.send_state = chats::SendState::Failed;
+                (row.text.clone(), row.reply_to_id)
+            });
+        if let Some((text, reply)) = failed {
+            self.layout.clear();
+            self.failed_sends
+                .entry(peer)
+                .or_insert(FailedSend { text, reply });
+        }
+    }
+
+    /// The failed "!" click: retries the send through the same request the
+    /// composer uses, turning the bubble back into the pending clock. If the
+    /// request cannot be issued the bubble stays failed and a toast explains.
+    fn retry_failed_send(&mut self, peer: i64) {
+        let Some(send) = self.failed_sends.remove(&peer) else {
+            return;
+        };
+        if let Some(row) = self
+            .history
+            .iter_mut()
+            .find(|row| row.peer_id == peer && row.send_state == chats::SendState::Failed)
+        {
+            row.send_state = chats::SendState::Pending;
+            self.layout.clear();
+        }
+        // The request consumes the text; the retry keeps its copy in case the
+        // request cannot be issued at all.
+        let dispatch = self.request.send(Request::Send {
+            peer,
+            text: send.text.clone(),
+            reply: send.reply,
+            schedule_date: None,
+            send_as_id: None,
+        });
+        if dispatch.is_ok() {
+            self.sending = Some(peer);
+        } else {
+            if let Some(row) = self
+                .history
+                .iter_mut()
+                .find(|row| row.peer_id == peer && row.send_state == chats::SendState::Pending)
+            {
+                row.send_state = chats::SendState::Failed;
+                self.layout.clear();
+            }
+            self.failed_sends.insert(peer, send);
+            self.notify("Não foi possível enviar a mensagem. Tente novamente.");
+        }
     }
 
     fn event(&mut self, event: UiEvent) {
@@ -11655,6 +11919,10 @@ impl CacheChat {
             );
         }
         let mut begin_voice = false;
+        // Set when the send button dispatched an immediate text send; the
+        // pending bubble is entered after the closure, which holds the draft
+        // borrow.
+        let mut pending_send = None;
         ui.horizontal_centered(|ui| {
             let button_size = composer_height - 12.0;
             let (attach_rect, _) = ui.allocate_exact_size(
@@ -12067,6 +12335,7 @@ impl CacheChat {
                 } else {
                     Vec::new()
                 };
+                let mut immediate_send = None;
                 let request = match self.composing {
                     Some((id, true)) => Request::Edit { peer, id, text },
                     reply => {
@@ -12081,19 +12350,26 @@ impl CacheChat {
                                 group_as_album: options.group_as_album,
                                 compress_photos: options.compress_photos,
                             },
-                            _ => Request::Send {
-                                peer,
-                                text,
-                                reply,
-                                schedule_date: None,
-                                send_as_id,
-                            },
+                            _ => {
+                                immediate_send = Some((text.clone(), reply));
+                                Request::Send {
+                                    peer,
+                                    text,
+                                    reply,
+                                    schedule_date: None,
+                                    send_as_id,
+                                }
+                            }
                         }
                     }
                 };
                 if self.request.send(request).is_ok() {
                     self.sending = Some(peer);
                     self.sending_closed_edit_draft = using_closed_edit_draft.then_some(peer);
+                    // The immediate text send enters as a pending bubble with
+                    // the clock until the session confirms it. Call after the
+                    // composer closure: it still holds the draft borrow.
+                    pending_send = immediate_send;
                 }
             }
             if schedule_clicked {
@@ -12111,6 +12387,9 @@ impl CacheChat {
         });
         if attachment_queue_full {
             self.notify(format!("A fila aceita até {MAX_ATTACHMENT_FILES} arquivos."));
+        }
+        if let Some((text, reply)) = pending_send {
+            self.begin_pending_send(peer, text, reply);
         }
         if begin_voice {
             self.start_voice(peer);
@@ -18929,6 +19208,7 @@ impl CacheChat {
         self.prepend = 0;
         let mut jump_to_reply = None;
         let mut open_comments = None;
+        let mut retry_send = None;
         let mut first_visible_date = None;
         let previous_style = ui.style().clone();
         let style = ui.style_mut();
@@ -19186,6 +19466,20 @@ impl CacheChat {
                         .clicked()
                 {
                     open_comments = Some(key);
+                }
+                if let Some(retry_rect) = output.retry_rect
+                    && appearance::on_hover_text(
+                        ui.interact(
+                            retry_rect,
+                            ui.scope_id().with((key, "send_retry")),
+                            egui::Sense::click(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand),
+                        "Não foi possível enviar. Clique para tentar de novo",
+                    )
+                        .clicked()
+                {
+                    retry_send = Some(key.0);
                 }
                 if has_spoiler
                     && !self.revealed_spoilers.contains(&key)
@@ -19595,6 +19889,9 @@ impl CacheChat {
         }
         if let Some(key) = open_comments {
             self.open_comments(key, ui.ctx());
+        }
+        if let Some(peer) = retry_send {
+            self.retry_failed_send(peer);
         }
     }
 }

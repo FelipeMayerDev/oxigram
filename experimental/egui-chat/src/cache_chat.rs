@@ -2653,6 +2653,187 @@ fn locale_formatting_fixture_data() -> (DialogRow, Vec<MessageRow>) {
     (dialog, history)
 }
 
+/// Synthetic group history for `--fixture-sender-avatars`. Senders alternate in
+/// chains, so only each chain's tail draws the avatar, like tdesktop's group
+/// grouping; one sender carries no photo to show the initials fallback.
+fn sender_avatars_fixture_data() -> (DialogRow, Vec<MessageRow>) {
+    const PEER: i64 = -97;
+    const FIXTURE_NOW: i64 = 1_796_400_000;
+    // (sender name, sender id, photo id, outgoing, text)
+    let script: [(&str, i64, Option<i64>, bool, &str); 8] = [
+        (
+            "Marina Costa",
+            -841,
+            Some(7),
+            false,
+            "Pessoal, o protótipo da lista já está no ramo.",
+        ),
+        (
+            "Marina Costa",
+            -841,
+            Some(7),
+            false,
+            "Falta só o histórico dos grupos.",
+        ),
+        (
+            "Bruno Rocha",
+            -842,
+            Some(8),
+            false,
+            "Achei! O avatar aparece na última mensagem do bloco.",
+        ),
+        (
+            "Bruno Rocha",
+            -842,
+            Some(8),
+            false,
+            "Igual ao agrupamento do tdesktop.",
+        ),
+        (
+            "Ana Prado",
+            -843,
+            None,
+            false,
+            "E quem não tem foto ganha as iniciais coloridas.",
+        ),
+        (
+            "Você",
+            -71,
+            None,
+            true,
+            "Isso, nas conversas individuais não há avatar.",
+        ),
+        ("Você", -71, None, true, "Vou capturar as telas para o PR."),
+        (
+            "Marina Costa",
+            -841,
+            Some(7),
+            false,
+            "Perfeito, reviso o conjunto depois.",
+        ),
+    ];
+    let history = script
+        .into_iter()
+        .enumerate()
+        .map(|(index, (name, sender, photo, outgoing, text))| {
+            let mut row = fixture_message(
+                PEER,
+                (index + 1) as i32,
+                text,
+                FIXTURE_NOW - (script.len() - index - 1) as i64 * 300,
+            );
+            row.outgoing = outgoing;
+            row.sender_id = Some(sender);
+            row.sender_name = name.into();
+            row.sender_photo = photo.map(|photo| photo.to_string());
+            row
+        })
+        .collect::<Vec<_>>();
+    let last = history.last().expect("avatar fixture has messages");
+    let dialog = DialogRow {
+        id: PEER,
+        kind: "group".into(),
+        title: "Equipe Aurora · avatares".into(),
+        last_text: last.text.clone(),
+        last_date: last.date,
+        last_outgoing: last.outgoing,
+        last_id: last.id,
+        unread: 0,
+        read_inbox: Some(last.id),
+        details: Default::default(),
+        pinned: false,
+        archived: false,
+        photo_id: None,
+        read_outbox: last.id,
+        unread_reactions: 0,
+        muted: false,
+        contact: false,
+        bot: false,
+        presence: None,
+        can_post: true,
+    };
+    (dialog, history)
+}
+
+/// Background chat-list rows for `--fixture-sender-avatars`: an unread chat
+/// with presence, a muted group and a chat that holds a draft, so the list
+/// screenshot shows the shipped row polish (badges, ticks, "Rascunho:").
+fn sender_avatars_list_fixture_data(now: i64) -> Vec<DialogRow> {
+    use oxigram_core::store::chats::Presence;
+
+    vec![
+        DialogRow {
+            id: -95,
+            kind: "user".into(),
+            title: "Marina Costa · demonstração".into(),
+            last_text: "A captura está pronta para conferência.".into(),
+            last_date: now - 1_200,
+            last_outgoing: false,
+            last_id: 9,
+            unread: 3,
+            read_inbox: Some(6),
+            details: Default::default(),
+            pinned: false,
+            archived: false,
+            photo_id: None,
+            read_outbox: 6,
+            unread_reactions: 0,
+            muted: false,
+            contact: true,
+            bot: false,
+            presence: Some(Presence {
+                kind: "online",
+                at: now + 60,
+            }),
+            can_post: true,
+        },
+        DialogRow {
+            id: -93,
+            kind: "group".into(),
+            title: "Planejamento · demonstração".into(),
+            last_text: "Bianca: a pauta da semana está anotada.".into(),
+            last_date: now - 1_800,
+            last_outgoing: false,
+            last_id: 4,
+            unread: 12,
+            read_inbox: Some(2),
+            details: Default::default(),
+            pinned: false,
+            archived: false,
+            photo_id: None,
+            read_outbox: 2,
+            unread_reactions: 0,
+            muted: true,
+            contact: false,
+            bot: false,
+            presence: None,
+            can_post: true,
+        },
+        DialogRow {
+            id: -94,
+            kind: "user".into(),
+            title: "Paulo Freire · demonstração".into(),
+            last_text: "O relatório final foi enviado ontem.".into(),
+            last_date: now - 600,
+            last_outgoing: false,
+            last_id: 2,
+            unread: 0,
+            read_inbox: Some(2),
+            details: Default::default(),
+            pinned: false,
+            archived: false,
+            photo_id: None,
+            read_outbox: 2,
+            unread_reactions: 0,
+            muted: false,
+            contact: true,
+            bot: false,
+            presence: None,
+            can_post: true,
+        },
+    ]
+}
+
 fn unread_divider_fixture_data() -> (DialogRow, Vec<MessageRow>) {
     const PEER: i64 = -84;
     const FIXTURE_NOW: i64 = 1_796_400_000;
@@ -6958,6 +7139,7 @@ impl CacheChat {
         settings_sections_fixture: bool,
         settings_language_fixture: bool,
         selection_mode_fixture: bool,
+        sender_avatars_fixture: bool,
     ) -> Self {
         let mut shortcut_bindings = if shortcut_editor_fixture {
             BTreeMap::new()
@@ -7060,7 +7242,8 @@ impl CacheChat {
             || folder_editor_fixture
             || settings_sections_fixture
             || settings_language_fixture
-            || selection_mode_fixture;
+            || selection_mode_fixture
+            || sender_avatars_fixture;
         let sticker_fixture_without_isolated_home = sticker_history_fixture
             && std::env::var_os("OXIGRAM_HOME").is_none();
         let local_cache_root = if viewer_filmstrip_fixture {
@@ -7105,6 +7288,7 @@ impl CacheChat {
             || folder_editor_fixture
             || settings_sections_fixture
             || settings_language_fixture
+            || sender_avatars_fixture
         {
             None
         } else {
@@ -8212,6 +8396,46 @@ impl CacheChat {
             app.at_bottom = false;
             app.filter();
             app.more = false;
+        }
+        if sender_avatars_fixture {
+            let (dialog, history) = sender_avatars_fixture_data();
+            app.peer = Some(dialog.id);
+            let mut dialogs = sender_avatars_list_fixture_data(dialog.last_date);
+            dialogs.push(dialog);
+            app.dialogs = dialogs;
+            app.history = history;
+            // The generic synthetic fallback above seeds the pinned bar for
+            // every unmatched fixture; this chat has no pinned message.
+            app.pinned = Pinned::default();
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            app.filter();
+            app.more = false;
+            // A draft on a background chat exercises the shipped "Rascunho:"
+            // preview label without touching the open conversation.
+            app.drafts.insert(
+                -94,
+                ComposerDraft {
+                    text: "Segue o resumo da reunião de hoje.".into(),
+                    ..Default::default()
+                },
+            );
+            // Fixture mode has no worker to answer Request::Avatar (the
+            // synthetic channels above are dummies), so the shared avatar
+            // cache is seeded directly for the two senders that have photos.
+            for (key, bytes, name) in [
+                (
+                    (-841, 7),
+                    PICKER_STICKER_PEACH,
+                    "Avatar de Marina (sintético)",
+                ),
+                ((-842, 8), PICKER_STICKER_SKY, "Avatar de Bruno (sintético)"),
+            ] {
+                if let Some(texture) = fixture_texture(ctx, name, bytes) {
+                    app.avatars.insert(key, Some(texture));
+                    app.avatar_order.push_back(key);
+                }
+            }
         }
         if locale_formatting_fixture {
             let (dialog, history) = locale_formatting_fixture_data();
@@ -18969,6 +19193,27 @@ impl CacheChat {
             }
             let mut interaction_targets = Vec::new();
             for layout_index in visible_rows {
+                // Group tails carry the sender's avatar (tdesktop). The flag is
+                // laid out in `bubble::measure`; feed the photo through the
+                // shared avatar cache and fall back to the peer-coloured
+                // initials the bubble paints while it loads (or on rows from
+                // disk, which carry no `sender_photo`).
+                let avatar_key = if self.layout[layout_index].avatar {
+                    self.history[layout_index].sender_id.zip(
+                        self.history[layout_index]
+                            .sender_photo
+                            .as_deref()
+                            .and_then(|photo| photo.parse::<i64>().ok()),
+                    )
+                } else {
+                    None
+                };
+                if let Some((sender, photo)) = avatar_key {
+                    self.request_avatar_photo(sender, photo);
+                }
+                let sender_avatar = avatar_key
+                    .and_then(|key| self.avatars.get(&key))
+                    .and_then(|cached| cached.as_ref());
                 let bubble = &self.layout[layout_index];
                 if bubble.is_hidden() {
                     continue;
@@ -19026,7 +19271,7 @@ impl CacheChat {
                     rect.top() + self.offsets[layout_index],
                     row,
                     image,
-                    None,
+                    sender_avatar,
                     read_outbox,
                     0.0,
                     theme,

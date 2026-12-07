@@ -134,6 +134,7 @@ fn main() -> eframe::Result {
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
     let settings_fixture = std::env::args().any(|arg| arg == "--fixture-settings");
+    let light_theme_fixture = std::env::args().any(|arg| arg == "--fixture-light-theme");
     let settings_sections_fixture = std::env::args()
         .any(|arg| arg == "--fixture-settings-sections");
     let settings_language_fixture = std::env::args()
@@ -233,6 +234,7 @@ fn main() -> eframe::Result {
         || emoji_picker_fixture
         || sticker_picker_fixture
         || send_states_fixture
+        || light_theme_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
     let title = if group_creator_fixture {
@@ -241,6 +243,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · novo canal de demonstração"
     } else if poll_composer_fixture {
         "Oxigram · egui · enquete de demonstração"
+    } else if light_theme_fixture {
+        "Oxigram · egui · tema claro de demonstração"
     } else if locale_formatting_fixture {
         "Oxigram · egui · prévia de formatação de locale"
     } else if about_fixture {
@@ -358,6 +362,8 @@ fn main() -> eframe::Result {
     };
     let app_id = if poll_composer_fixture {
         "app.oxigram.egui.poll-composer-preview"
+    } else if light_theme_fixture {
+        "app.oxigram.egui.light-theme-preview"
     } else if about_fixture {
         "app.oxigram.egui.about-preview"
     } else if scheduled_message_fixture {
@@ -480,7 +486,8 @@ fn main() -> eframe::Result {
                         || selection_mode_fixture
                         || discussion_header_fixture
                         || sender_avatars_fixture
-                        || message_search_fixture,
+                        || message_search_fixture
+                        || light_theme_fixture,
                 )
                 .with_min_inner_size(if responsive_columns_fixture {
                     [360.0, 430.0]
@@ -535,6 +542,14 @@ fn main() -> eframe::Result {
                             )
                         })
                         .unwrap_or_default()
+                };
+                let preferences = if light_theme_fixture {
+                    layout::Preferences {
+                        night_mode: false,
+                        ..preferences
+                    }
+                } else {
+                    preferences
                 };
                 Ok(Box::new(cache_chat::CacheChat::new(
                     ctx,
@@ -614,7 +629,9 @@ fn main() -> eframe::Result {
                     message_search_fixture,
                     album_voice_fixture,
                     group_creator_fixture,
-                    channel_creator_fixture,                )))
+                    channel_creator_fixture,
+                    light_theme_fixture,
+                )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))
             }

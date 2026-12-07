@@ -4377,6 +4377,8 @@ fn online_worker(
             return;
         }
     };
+    // Animated stickers fetch their `.tgs` files through these handles.
+    crate::sticker_anim::init(telegram.clone(), runtime.handle().clone());
     telegram.ui.attach(Box::new(sink.clone()));
     let mut connected = false;
     for request in requests {
@@ -7077,11 +7079,19 @@ impl PickerState {
                                         )]
                                     };
                                 let mut found = false;
-                                for (texture, label, placeholder) in fixtures {
+                                for (tile, (texture, label, placeholder)) in
+                                    fixtures.into_iter().enumerate()
+                                {
                                     if !query.is_empty() && !label.to_lowercase().contains(&query) {
                                         continue;
                                     }
                                     found = true;
+                                    let texture =
+                                        if tab == PickerTab::Stickers {
+                                            crate::sticker_anim::fixture_frame(ui.ctx(), tile, texture)
+                                        } else {
+                                            texture
+                                        };
                                     picker_tile(
                                         ui,
                                         texture.as_ref(),
@@ -7214,12 +7224,20 @@ impl PickerState {
     ) {
         ui.horizontal_wrapped(|ui| {
             for (index, asset) in assets.iter().enumerate() {
-                let texture = self.thumbnails.get(&asset.id).cloned();
+                let mut texture = self.thumbnails.get(&asset.id).cloned();
                 if texture.is_none()
                     && self.pending_thumbnails.insert(asset.id)
                     && request.send(Request::PickerThumbnail(asset.clone())).is_err()
                 {
                     self.pending_thumbnails.remove(&asset.id);
+                }
+                if tab == PickerTab::Stickers {
+                    texture = crate::sticker_anim::panel_frame(
+                        ui.ctx(),
+                        asset,
+                        PICKER_TILE_SIZE,
+                        texture,
+                    );
                 }
                 let label = if asset.label.is_empty() {
                     format!("{} {}", tab.label(), index + 1)

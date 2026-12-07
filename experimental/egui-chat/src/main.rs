@@ -21,6 +21,7 @@ mod layout;
 mod notifications;
 mod photo_menu;
 mod rich_text;
+mod sticker_anim;
 #[path = "../../../native/src/voice_recording.rs"]
 mod voice_recording;
 #[allow(dead_code)]

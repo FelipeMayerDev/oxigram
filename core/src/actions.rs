@@ -955,6 +955,38 @@ pub async fn composer_thumbnail(tg: &Telegram, media: &ComposerMedia) -> Result<
     Ok(path.to_string_lossy().into_owned())
 }
 
+/// Path of the full animated-sticker (Lottie `.tgs`) file behind a picker
+/// sticker, downloading it on first use. Errors for static stickers, which
+/// have no animation to fetch; the panel keeps their preview picture then.
+pub async fn composer_sticker_file(tg: &Telegram, media: &ComposerMedia) -> Result<String, UiError> {
+    if media.raw.mime_type != "application/x-tgsticker" {
+        return Err(UiError::new("MEDIA_EMPTY", "the sticker is not animated"));
+    }
+    let dir = tg.cache_dir.join("picker");
+    let path = dir.join(format!("{}.tgs", media.id));
+    if !path.is_file() {
+        let handles = tg.handles().await?;
+        let source = crate::media::ImageSource {
+            location: tl::types::InputDocumentFileLocation {
+                id: media.raw.id,
+                access_hash: media.raw.access_hash,
+                file_reference: media.raw.file_reference.clone(),
+                thumb_size: String::new(),
+            }
+            .into(),
+            dc_id: Some(media.raw.dc_id),
+            width: 0,
+            height: 0,
+            ext: "tgs",
+        };
+        let _permit = tg.downloads.acquire().await.map_err(UiError::internal)?;
+        if !path.is_file() {
+            crate::media::fetch(&handles.client, &source, &path).await?;
+        }
+    }
+    Ok(path.to_string_lossy().into_owned())
+}
+
 pub async fn send_picker_media(
     tg: &Telegram,
     peer_id: i64,

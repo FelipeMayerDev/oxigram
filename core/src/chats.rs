@@ -1169,7 +1169,7 @@ pub async fn message_file(
 /// contacting Telegram. `cache_dir` is the root passed to [`Telegram::new`].
 pub fn cached_message_file(cache_dir: &Path, peer_id: i64, message_id: i32) -> Option<PathBuf> {
     [
-        "mp4", "webm", "ogg", "mp3", "m4a", "wav", "jpg", "png", "webp", "gif",
+        "mp4", "webm", "ogg", "mp3", "m4a", "wav", "jpg", "png", "webp", "gif", "tgs",
     ]
         .into_iter()
         .map(|ext| {

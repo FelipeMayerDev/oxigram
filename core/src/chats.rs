@@ -1153,6 +1153,54 @@ pub async fn custom_emoji(tg: &Telegram, id: &str) -> Result<String, UiError> {
     Ok(path_string(path))
 }
 
+/// Path of the full file behind a custom emoji — the animated (Lottie)
+/// `.tgs` when the emoji moves, the `.webp` itself when it is still —
+/// downloading it on first use.
+pub async fn custom_emoji_file(tg: &Telegram, document_id: i64) -> Result<String, UiError> {
+    let path_of = |ext: &str| tg.cache_dir.join("emoji").join(format!("{document_id}.{ext}"));
+    if let Some(path) = ["tgs", "webp"].into_iter().map(path_of).find(|path| path.is_file()) {
+        return Ok(path_string(path));
+    }
+
+    let handles = tg.handles().await?;
+    let _permit = tg.downloads.acquire().await.map_err(UiError::internal)?;
+    let documents = handles
+        .client
+        .invoke(&tl::functions::messages::GetCustomEmojiDocuments {
+            document_id: vec![document_id],
+        })
+        .await?;
+    let document = documents
+        .iter()
+        .find_map(|document| match document {
+            tl::enums::Document::Document(document) => Some(document),
+            tl::enums::Document::Empty(_) => None,
+        })
+        .ok_or_else(no_picture)?;
+    let source = if document.mime_type == "application/x-tgsticker" {
+        // The animation is the document itself; a thumbnail would only be
+        // its preview frame.
+        media::ImageSource {
+            location: tl::types::InputDocumentFileLocation {
+                id: document.id,
+                access_hash: document.access_hash,
+                file_reference: document.file_reference.clone(),
+                thumb_size: String::new(),
+            }
+            .into(),
+            dc_id: Some(document.dc_id),
+            width: 100,
+            height: 100,
+            ext: "tgs",
+        }
+    } else {
+        media::custom_emoji(document).ok_or_else(no_picture)?
+    };
+    let path = path_of(source.ext);
+    media::fetch(&handles.client, &source, &path).await?;
+    Ok(path_string(path))
+}
+
 /// Path of the full file behind a message (video, audio, original photo),
 /// downloading it on first use.
 /// Downloads the full file behind a message into the cache, reporting the
@@ -2164,6 +2212,11 @@ fn entities(list: &[tl::enums::MessageEntity]) -> Vec<cache::Entity> {
                 E::Email(e) => span("email", e.offset, e.length, None),
                 E::Phone(e) => span("phone", e.offset, e.length, None),
                 E::BotCommand(e) => span("command", e.offset, e.length, None),
+                // The document rides in `target`; the front end animates it
+                // inline and falls back to the alt text without it.
+                E::CustomEmoji(e) => {
+                    span("customEmoji", e.offset, e.length, Some(e.document_id.to_string()))
+                }
                 _ => return None,
             })
         })

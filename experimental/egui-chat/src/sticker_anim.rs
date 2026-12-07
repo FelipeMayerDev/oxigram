@@ -1,4 +1,5 @@
-//! Animated (Lottie `.tgs`) sticker playback for the egui front end.
+//! Animated (Lottie `.tgs`) sticker and custom-emoji playback for the egui
+//! front end.
 //!
 //! tdesktop renders tgs stickers with rlottie; this module does the same
 //! under the performance contract agreed for the feature:
@@ -13,6 +14,13 @@
 //! 3. At most [`ACTIVE_LIMIT`] stickers animate at once; the rest — and any
 //!    sticker whose fetch, parse or render fails — keep the static preview.
 //!    The first failure is logged once, then things fail quietly.
+//!
+//! Custom emoji ride the same machinery ([`emoji_frame`]): one document id,
+//! one player. Inline emoji render at the text line's size instead of the
+//! bubble size, so their frame LRU may hold a whole loop (the frames are a
+//! fraction of a sticker's); a still emoji decodes into a single frame and
+//! releases its worker right after. Entities with no document — or whose
+//! fetch, parse or render fails — keep the alt glyph, never blank.
 //!
 //! Frame identity rides in [`MessageRow`] (`peer_id` + `id`) for history
 //! bubbles and in `ComposerMedia::id` for the sticker panel, so the render
@@ -45,6 +53,11 @@ const FRAME_CACHE_FRAMES: usize = 64;
 /// bubble size (~194 KB/frame) the 64-frame cap binds; at the 512 px max
 /// (1 MiB/frame) the byte cap does.
 const FRAME_CACHE_BYTES: usize = 16 * 1024 * 1024;
+/// Inline custom emoji render at the text line's size, so one frame costs a
+/// fraction of a sticker's — a 64 px frame is ~16 KiB — and their LRU may
+/// therefore hold a whole loop of a long animation. The byte budget above
+/// still bounds the memory.
+const FRAME_CACHE_FRAMES_INLINE: usize = 256;
 /// A sticker nobody has painted for this long stops animating.
 const IDLE_SHUTDOWN: Duration = Duration::from_secs(10);
 /// A sticker demoted by the active limit waits this long for another slot,
@@ -63,6 +76,9 @@ enum Source {
     /// A panel sticker: `actions::composer_sticker_file`
     /// (`picker/{document}.tgs`).
     Panel(i64, Arc<ComposerMedia>),
+    /// A custom-emoji document: `chats::custom_emoji_file`
+    /// (`emoji/{document}.{tgs|webp}`).
+    Emoji(i64),
     /// A local file for fixtures, bypassing fetches.
     Fixture(PathBuf),
 }
@@ -71,6 +87,7 @@ enum Source {
 enum Key {
     Message(i64, i32),
     Panel(i64),
+    Emoji(i64),
     Fixture(u8),
 }
 
@@ -96,6 +113,9 @@ struct Player {
 /// Shared between the UI thread and one worker thread.
 struct Worker {
     stop: AtomicBool,
+    /// Set when the worker produced its only frame (a still custom emoji)
+    /// and is about to exit; the UI thread then releases the active slot.
+    done: AtomicBool,
     frames: Mutex<VecDeque<Frame>>,
 }
 
@@ -106,18 +126,20 @@ struct Frame {
     render_ms: f64,
 }
 
-/// Decoded frames kept for loop replay, per sticker: an LRU bounded to
-/// [`FRAME_CACHE_FRAMES`] entries or [`FRAME_CACHE_BYTES`] bytes, whichever
-/// fills first. Hits move to the back; eviction always takes the front.
-/// Lives on the worker thread only, so there is no locking.
+/// Decoded frames kept for loop replay, per player: an LRU bounded to
+/// `max_frames` entries or [`FRAME_CACHE_BYTES`] bytes, whichever fills
+/// first. Hits move to the back; eviction always takes the front. Lives on
+/// the worker thread only, so there is no locking.
 struct FrameCache {
+    max_frames: usize,
     entries: VecDeque<(usize, ColorImage)>,
     bytes: usize,
 }
 
 impl FrameCache {
-    fn new() -> Self {
+    fn new(max_frames: usize) -> Self {
         Self {
+            max_frames,
             entries: VecDeque::new(),
             bytes: 0,
         }
@@ -137,7 +159,7 @@ impl FrameCache {
             return;
         }
         while self.bytes + frame_bytes > FRAME_CACHE_BYTES
-            || self.entries.len() >= FRAME_CACHE_FRAMES
+            || self.entries.len() >= self.max_frames
         {
             let (_, evicted) = self.entries.pop_front().unwrap();
             self.bytes -= evicted.pixels.len() * 4;
@@ -290,6 +312,17 @@ pub fn fixture_frame(
     frame(ctx, key, Source::Fixture(path), 58.0).or(fallback)
 }
 
+/// The animated frame for an inline custom-emoji entity, sized to the text
+/// line it sits on (`side` in points). `None` keeps the entity's alt glyph:
+/// the fallback is never blank, on the way up or on failure.
+pub fn emoji_frame(ctx: &Context, document_id: i64, side: f32) -> Option<TextureHandle> {
+    if document_id <= 0 {
+        return None;
+    }
+    let source = fixture_file().map_or(Source::Emoji(document_id), Source::Fixture);
+    frame(ctx, Key::Emoji(document_id), source, side)
+}
+
 fn is_tgs(file_name: &str) -> bool {
     std::path::Path::new(file_name)
         .extension()
@@ -309,6 +342,7 @@ fn frame(ctx: &Context, key: Key, source: Source, side: f32) -> Option<TextureHa
 
     let mut texture = None;
     let mut repaint_after = None;
+    let mut animating = false;
     {
         let mut manager = manager().lock().unwrap();
         sweep(&mut manager, now);
@@ -336,15 +370,16 @@ fn frame(ctx: &Context, key: Key, source: Source, side: f32) -> Option<TextureHa
         if !player.failed {
             start_if_needed(player, wanted, ctx.clone(), telegram, io);
             collect(ctx, player, &mut texture, &mut repaint_after);
+            animating = player.worker.is_some();
         }
     }
     if PERF_LOG.load(Ordering::Relaxed) {
         log_perf();
     }
+    // Playback paces repaints only while a worker is alive: a still frame
+    // that already settled (a static emoji) leaves the UI's own cadence.
     if let Some(after) = repaint_after.or_else(|| {
-        texture
-            .is_some()
-            .then(|| Duration::from_secs_f64(1.0 / FPS_CAP))
+        (texture.is_some() && animating).then(|| Duration::from_secs_f64(1.0 / FPS_CAP))
     }) {
         ctx.request_repaint_after(after);
     }
@@ -423,21 +458,29 @@ fn start_if_needed(
     }
     player.rendered_at = wanted;
     let key = player.key;
+    // Inline emoji render a fraction of a sticker's size, so their whole
+    // loop fits the LRU without nearing the shared byte budget.
+    let max_frames = match key {
+        Key::Emoji(_) => FRAME_CACHE_FRAMES_INLINE,
+        _ => FRAME_CACHE_FRAMES,
+    };
     let task = match &player.source {
         Source::Fixture(path) => {
             let path = path.clone();
             let worker = Arc::new(Worker {
                 stop: AtomicBool::new(false),
+                done: AtomicBool::new(false),
                 frames: Mutex::new(VecDeque::with_capacity(FRAME_RING)),
             });
             player.worker = Some(worker.clone());
             let _ = std::thread::Builder::new()
                 .name(format!("sticker-anim-{key:?}"))
-                .spawn(move || run_worker(key, path, wanted, ctx, worker));
+                .spawn(move || run_worker(key, path, wanted, ctx, worker, max_frames));
             return;
         }
-        Source::Message(peer, id) => (Some((*peer, *id)), None),
-        Source::Panel(_, media) => (None, Some(media.clone())),
+        Source::Message(peer, id) => (Some((*peer, *id)), None, None),
+        Source::Panel(_, media) => (None, Some(media.clone()), None),
+        Source::Emoji(document_id) => (None, None, Some(*document_id)),
     };
     let Some(telegram) = telegram else {
         // Not connected yet: the static preview stays; this retries once the
@@ -448,7 +491,7 @@ fn start_if_needed(
         return;
     };
     player.fetching = true;
-    let (message, panel) = task;
+    let (message, panel, emoji) = task;
     io.spawn(async move {
         let outcome = if let Some((peer, id)) = message {
             oxigram_core::chats::message_file(&telegram, peer, id, |_| {})
@@ -458,11 +501,15 @@ fn start_if_needed(
             oxigram_core::actions::composer_sticker_file(&telegram, &media)
                 .await
                 .map(PathBuf::from)
+        } else if let Some(document_id) = emoji {
+            oxigram_core::chats::custom_emoji_file(&telegram, document_id)
+                .await
+                .map(PathBuf::from)
         } else {
             unreachable!()
         };
         match outcome {
-            Ok(path) => spawn_worker(key, path, wanted, ctx),
+            Ok(path) => spawn_worker(key, path, wanted, ctx, max_frames),
             Err(error) => fail(key, &format!("fetch failed: {}", error.message)),
         }
     });
@@ -471,9 +518,10 @@ fn start_if_needed(
 /// Spawns the per-sticker render worker once the `.tgs` is on disk. The
 /// worker is registered before the thread starts, so no frame races the
 /// registration.
-fn spawn_worker(key: Key, path: PathBuf, size: (u32, u32), ctx: Context) {
+fn spawn_worker(key: Key, path: PathBuf, size: (u32, u32), ctx: Context, max_frames: usize) {
     let worker = Arc::new(Worker {
         stop: AtomicBool::new(false),
+        done: AtomicBool::new(false),
         frames: Mutex::new(VecDeque::with_capacity(FRAME_RING)),
     });
     let mut manager = manager().lock().unwrap();
@@ -486,7 +534,7 @@ fn spawn_worker(key: Key, path: PathBuf, size: (u32, u32), ctx: Context) {
     drop(manager);
     let _ = std::thread::Builder::new()
         .name(format!("sticker-anim-{key:?}"))
-        .spawn(move || run_worker(key, path, size, ctx, worker));
+        .spawn(move || run_worker(key, path, size, ctx, worker, max_frames));
 }
 
 fn fail(key: Key, message: &str) {
@@ -507,37 +555,53 @@ fn log_once(message: &str) {
     }
 }
 
-/// Drains the worker's ring into egui textures, keeping the newest.
+/// Drains the worker's ring into egui textures, keeping the newest. A still
+/// emoji's worker signals `done` after its single frame: the active slot is
+/// released while the settled texture keeps painting.
 fn collect(
     ctx: &Context,
     player: &mut Player,
     texture: &mut Option<TextureHandle>,
     repaint_after: &mut Option<Duration>,
 ) {
-    let Some(worker) = &player.worker else {
+    let Some(worker) = player.worker.clone() else {
         *texture = player.texture.as_ref().map(|(texture, _)| texture.clone());
         return;
     };
-    let mut ring = worker.frames.lock().unwrap();
-    while let Some(frame) = ring.pop_front() {
-        let started = Instant::now();
-        let handle = ctx.load_texture(
-            format!("sticker anim {:?} #{}", player.key, frame.number),
-            frame.image,
-            TextureOptions::LINEAR,
-        );
-        let upload = started.elapsed().as_secs_f64() * 1000.0;
-        PERF.add(frame.render_ms, upload);
-        player.texture = Some((handle, frame.number));
-        // Stay on the playback pace: the cap, not the declared framerate.
-        *repaint_after = Some(Duration::from_secs_f64(1.0 / FPS_CAP));
+    {
+        let mut ring = worker.frames.lock().unwrap();
+        while let Some(frame) = ring.pop_front() {
+            let started = Instant::now();
+            let handle = ctx.load_texture(
+                format!("sticker anim {:?} #{}", player.key, frame.number),
+                frame.image,
+                TextureOptions::LINEAR,
+            );
+            let upload = started.elapsed().as_secs_f64() * 1000.0;
+            PERF.add(frame.render_ms, upload);
+            player.texture = Some((handle, frame.number));
+            // Stay on the playback pace: the cap, not the declared framerate.
+            *repaint_after = Some(Duration::from_secs_f64(1.0 / FPS_CAP));
+        }
+    }
+    if worker.done.load(Ordering::Relaxed) {
+        player.worker = None;
     }
     *texture = player.texture.as_ref().map(|(texture, _)| texture.clone());
 }
 
 /// Renders frames on its own thread until stopped. `Animation` is `!Send`,
-/// so it is parsed and dropped here and never crosses threads.
-fn run_worker(key: Key, path: PathBuf, size: (u32, u32), ctx: Context, worker: Arc<Worker>) {
+/// so it is parsed and dropped here and never crosses threads. A custom
+/// emoji that turns out to be a still picture instead of a Lottie file
+/// decodes into one frame and the worker settles on it and exits.
+fn run_worker(
+    key: Key,
+    path: PathBuf,
+    size: (u32, u32),
+    ctx: Context,
+    worker: Arc<Worker>,
+    max_frames: usize,
+) {
     // Sealed cache files go through the vault, like every other media read.
     let bytes = match oxigram_core::vault::read_media(&path) {
         Ok(bytes) => bytes,
@@ -545,7 +609,26 @@ fn run_worker(key: Key, path: PathBuf, size: (u32, u32), ctx: Context, worker: A
     };
     let json = match gunzip(&bytes) {
         Ok(json) => json,
-        Err(error) => return fail(key, &error),
+        // Not gzipped Lottie: a still emoji is its own picture.
+        Err(_) => {
+            return match still_frame(&bytes, size) {
+                Some(image) => {
+                    let mut ring = worker.frames.lock().unwrap();
+                    if ring.len() >= FRAME_RING {
+                        ring.pop_front();
+                    }
+                    ring.push_back(Frame {
+                        number: 0,
+                        image,
+                        render_ms: 0.0,
+                    });
+                    drop(ring);
+                    worker.done.store(true, Ordering::Relaxed);
+                    ctx.request_repaint();
+                }
+                None => fail(key, "neither a Lottie file nor a decodable picture"),
+            };
+        }
     };
     let fps = head_framerate(&json).unwrap_or(FPS_CAP).min(FPS_CAP);
     let mut animation = match rlottie::Animation::from_data(json, "sticker", "") {
@@ -559,7 +642,7 @@ fn run_worker(key: Key, path: PathBuf, size: (u32, u32), ctx: Context, worker: A
     });
     let started = Instant::now();
     let mut last = None;
-    let mut cache = FrameCache::new();
+    let mut cache = FrameCache::new(max_frames);
     while !worker.stop.load(Ordering::Relaxed)
         && manager().lock().unwrap().players.contains_key(&key)
     {
@@ -604,6 +687,14 @@ fn gunzip(bytes: &[u8]) -> Result<String, String> {
     std::io::Read::read_to_string(&mut decoder, &mut json)
         .map_err(|error| format!("gunzip failed: {error}"))?;
     Ok(json)
+}
+
+/// Decodes a still custom emoji (a `.webp` document) into one frame at
+/// `size`, the way the UI thread would show a downloaded picture.
+fn still_frame(bytes: &[u8], size: (u32, u32)) -> Option<ColorImage> {
+    let image = image::load_from_memory(bytes).ok()?.to_rgba8();
+    let scaled = image::imageops::thumbnail(&image, size.0, size.1);
+    Some(crate::color_image(scaled))
 }
 
 /// Declared framerate from the Lottie header, without an `Animation`.
@@ -710,6 +801,7 @@ mod tests {
         let ctx = Context::default();
         let worker = Arc::new(Worker {
             stop: AtomicBool::new(false),
+            done: AtomicBool::new(false),
             frames: Mutex::new((0..FRAME_RING + 2)
                 .map(|number| Frame {
                     number,
@@ -737,6 +829,63 @@ mod tests {
         assert!(texture.is_some());
         // The wake-up matches the cap, not the sticker's 60 fps.
         assert_eq!(repaint, Some(Duration::from_secs_f64(1.0 / FPS_CAP)));
+    }
+
+    #[test]
+    fn a_finished_still_worker_releases_its_active_slot() {
+        let ctx = Context::default();
+        let worker = Arc::new(Worker {
+            stop: AtomicBool::new(false),
+            done: AtomicBool::new(true),
+            frames: Mutex::new((0..2)
+                .map(|number| Frame {
+                    number,
+                    image: ColorImage::new([4, 4], vec![Color32::WHITE; 16]),
+                    render_ms: 1.0,
+                })
+                .collect()),
+        });
+        let mut player = Player {
+            key: Key::Emoji(1001),
+            source: Source::Emoji(1001),
+            fetching: false,
+            failed: false,
+            demoted_until: None,
+            worker: Some(worker),
+            texture: None,
+            rendered_at: (32, 32),
+            last_seen: Instant::now(),
+        };
+        let mut texture = None;
+        let mut repaint = None;
+        collect(&ctx, &mut player, &mut texture, &mut repaint);
+        // The newest frame stays visible while the worker goes away: no
+        // active slot is held and the settled texture keeps painting.
+        assert!(player.worker.is_none());
+        assert!(player.texture.is_some());
+        assert!(texture.is_some());
+    }
+
+    #[test]
+    fn decodes_a_still_emoji_into_one_frame() {
+        let image = image::RgbaImage::from_pixel(48, 48, image::Rgba([10, 200, 30, 255]));
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(image)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let frame = still_frame(&png, (32, 32)).expect("a picture decodes");
+        assert_eq!(frame.size, [32, 32]);
+        let painted = frame.pixels.iter().filter(|pixel| pixel.a() > 0).count();
+        assert!(painted > 0, "the thumbnail must keep the picture");
+        // Not a gzipped payload: the Lottie path would refuse it.
+        assert!(gunzip(&png).is_err());
+    }
+
+    #[test]
+    fn rejects_emoji_without_a_document() {
+        let ctx = Context::default();
+        assert!(emoji_frame(&ctx, 0, 24.0).is_none());
+        assert!(emoji_frame(&ctx, -7, 24.0).is_none());
     }
 
     #[test]
@@ -798,7 +947,7 @@ mod tests {
     #[test]
     fn frame_cache_evicts_lru_and_honors_both_bounds() {
         let frame_at = |tint: u8| ColorImage::new([4, 4], vec![Color32::from_gray(tint); 16]);
-        let mut cache = FrameCache::new();
+        let mut cache = FrameCache::new(FRAME_CACHE_FRAMES);
         // Fill to the frame cap: a hit keeps a frame alive past its turn.
         for number in 0..FRAME_CACHE_FRAMES {
             cache.put(number, frame_at(number as u8));
@@ -817,11 +966,30 @@ mod tests {
         cache.put(999, huge);
         assert!(cache.get(999).is_none());
         // The byte bound: 1 MiB frames cap the cache at 16 entries.
-        let mut big = FrameCache::new();
+        let mut big = FrameCache::new(FRAME_CACHE_FRAMES);
         let mib = ColorImage::new([512, 512], vec![Color32::WHITE; 512 * 512]);
         for number in 0..24 {
             big.put(number, mib.clone());
         }
         assert_eq!(big.len(), FRAME_CACHE_BYTES / (512 * 512 * 4));
+    }
+
+    #[test]
+    fn inline_emoji_cache_holds_whole_small_loops() {
+        let frame_at = |tint: u8| ColorImage::new([4, 4], vec![Color32::from_gray(tint); 16]);
+        let mut cache = FrameCache::new(FRAME_CACHE_FRAMES_INLINE);
+        // A long inline loop (a 5 s animation at 60 fps) fits entirely.
+        for number in 0..FRAME_CACHE_FRAMES_INLINE {
+            cache.put(number, frame_at(number as u8));
+        }
+        assert_eq!(cache.len(), FRAME_CACHE_FRAMES_INLINE);
+        assert!(cache.get(0).is_some());
+        assert!(cache.get(FRAME_CACHE_FRAMES_INLINE - 1).is_some());
+        // The shared byte budget still rules over big frames.
+        let mib = ColorImage::new([512, 512], vec![Color32::WHITE; 512 * 512]);
+        for number in 0..24 {
+            cache.put(number, mib.clone());
+        }
+        assert_eq!(cache.len(), FRAME_CACHE_BYTES / (512 * 512 * 4));
     }
 }

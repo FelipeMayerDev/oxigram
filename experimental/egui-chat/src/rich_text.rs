@@ -17,6 +17,17 @@ pub struct LinkSpan {
     pub end: usize,
 }
 
+/// A custom-emoji entity surfaced to the renderer: the document to animate
+/// and the byte range its alt glyph occupies in the laid-out job (the same
+/// coordinates as [`LinkSpan`]). The glyph is the fallback until a frame of
+/// the document exists.
+#[derive(Clone, Copy, Debug)]
+pub struct EmojiSpan {
+    pub document_id: i64,
+    pub start: usize,
+    pub end: usize,
+}
+
 #[derive(Clone, Copy, Debug)]
 struct FormatLocale {
     english: bool,
@@ -106,7 +117,7 @@ pub fn build_message_job(
     revealed_spoiler: bool,
     max_width: f32,
     colors: Palette,
-) -> (LayoutJob, Vec<LinkSpan>, bool) {
+) -> (LayoutJob, Vec<LinkSpan>, Vec<EmojiSpan>, bool) {
     build_message_job_with_fonts(
         text,
         entities,
@@ -129,7 +140,7 @@ pub fn build_message_job_with_theme(
     max_width: f32,
     colors: Palette,
     message_scale: f32,
-) -> (LayoutJob, Vec<LinkSpan>, bool) {
+) -> (LayoutJob, Vec<LinkSpan>, Vec<EmojiSpan>, bool) {
     let mut message = appearance::themed_font(ctx, appearance::STYLE_MESSAGE);
     let mut strong_message = appearance::themed_font(ctx, appearance::STYLE_MESSAGE_STRONG);
     let mut monospace = appearance::themed_font(ctx, appearance::STYLE_MONOSPACE);
@@ -257,7 +268,7 @@ pub fn marked_spans(
     max_width: f32,
     colors: Palette,
 ) -> Vec<(usize, usize, &'static str)> {
-    let (_, _, _, marks) = build(
+    let (_, _, _, _, marks) = build(
         text,
         entities,
         outgoing,
@@ -281,8 +292,8 @@ fn build_message_job_with_fonts(
     message_font: FontId,
     bold_message_font: FontId,
     monospace_font: FontId,
-) -> (LayoutJob, Vec<LinkSpan>, bool) {
-    let (job, links, has_spoiler, _) = build(
+) -> (LayoutJob, Vec<LinkSpan>, Vec<EmojiSpan>, bool) {
+    let (job, links, emojis, has_spoiler, _) = build(
         text,
         entities,
         outgoing,
@@ -293,7 +304,7 @@ fn build_message_job_with_fonts(
         bold_message_font,
         monospace_font,
     );
-    (job, links, has_spoiler)
+    (job, links, emojis, has_spoiler)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -307,7 +318,7 @@ fn build(
     message_font: FontId,
     bold_message_font: FontId,
     monospace_font: FontId,
-) -> (LayoutJob, Vec<LinkSpan>, bool, Vec<(usize, usize, &'static str)>) {
+) -> (LayoutJob, Vec<LinkSpan>, Vec<EmojiSpan>, bool, Vec<(usize, usize, &'static str)>) {
     let fg = if outgoing { colors.history_text_out_fg } else { colors.window_fg };
     let link_fg = if outgoing { colors.history_link_out_fg } else { colors.history_link_in_fg };
     let mention_fg = if outgoing {
@@ -336,7 +347,7 @@ fn build(
                 ..Default::default()
             },
         );
-        return (job, links, false, Vec::new());
+        return (job, links, Vec::new(), false, Vec::new());
     }
 
     let mut cuts = vec![0usize, text.len()];
@@ -471,6 +482,18 @@ fn build(
         link.start = mapped(link.start, false);
         link.end = mapped(link.end, true);
     }
+    let emojis = spans
+        .iter()
+        .filter(|s| s.kind == "customEmoji")
+        .filter_map(|s| {
+            let document_id = s.target.as_deref()?.parse().ok()?;
+            Some(EmojiSpan {
+                document_id,
+                start: mapped(s.start, false),
+                end: mapped(s.end, true),
+            })
+        })
+        .collect::<Vec<_>>();
     let marks = spans
         .iter()
         .filter(|s| matches!(s.kind, "spoiler" | "pre" | "quote"))
@@ -484,7 +507,7 @@ fn build(
         })
         .collect::<Vec<_>>();
 
-    (job, links, has_spoiler, marks)
+    (job, links, emojis, has_spoiler, marks)
 }
 
 fn push(job: &mut LayoutJob, inserted: &mut Vec<(usize, isize)>, at: usize, piece: &str, fmt: TextFormat) {
@@ -722,7 +745,7 @@ mod tests {
             Entity { kind: "spoiler".into(), offset: 10, length: 7, target: None },
             Entity { kind: "url".into(), offset: 18, length: 19, target: None },
         ];
-        let (hidden, links, has_spoiler) =
+        let (hidden, links, _, has_spoiler) =
             build_message_job(text, &entities, false, false, 300.0, DEFAULT_THEME.colors);
         assert!(has_spoiler);
         assert_eq!(links.len(), 1);
@@ -731,10 +754,55 @@ mod tests {
         let spoiler_sec = hidden.sections.iter().find(|s| &hidden.text[s.byte_range.start.0..s.byte_range.end.0] == "secreto").unwrap();
         assert_eq!(spoiler_sec.format.color, spoiler_sec.format.background);
 
-        let (shown, _, _) =
+        let (shown, _, _, _) =
             build_message_job(text, &entities, false, true, 300.0, DEFAULT_THEME.colors);
         let revealed_sec = shown.sections.iter().find(|s| shown.text[s.byte_range.start.0..s.byte_range.end.0].contains("secreto")).unwrap();
         assert_eq!(revealed_sec.format.color, DEFAULT_THEME.colors.window_fg);
+    }
+
+    #[test]
+    fn surfaces_custom_emoji_entities_with_their_document() {
+        let text = "Subiu 🚀 e 🔥 no board";
+        let rocket_at = text.find("🚀").unwrap();
+        let fire_at = text.find("🔥").unwrap();
+        let entities = vec![
+            Entity {
+                kind: "customEmoji".into(),
+                offset: text[..rocket_at].encode_utf16().count() as i32,
+                length: 2,
+                target: Some("1001".into()),
+            },
+            Entity {
+                kind: "customEmoji".into(),
+                offset: text[..fire_at].encode_utf16().count() as i32,
+                length: 2,
+                target: Some("1002".into()),
+            },
+            // A broken target falls back to the alt glyph silently.
+            Entity {
+                kind: "customEmoji".into(),
+                offset: 0,
+                length: 5,
+                target: None,
+            },
+        ];
+        let (job, _, emojis, _) =
+            build_message_job(text, &entities, false, false, 300.0, DEFAULT_THEME.colors);
+        // Only entities that carry a document surface; the alt glyph stays
+        // as the fallback for the rest.
+        assert_eq!(emojis.len(), 2);
+        assert_eq!(emojis[0].document_id, 1001);
+        assert_eq!(&job.text[emojis[0].start..emojis[0].end], "🚀");
+        assert_eq!(emojis[1].document_id, 1002);
+        assert_eq!(&job.text[emojis[1].start..emojis[1].end], "🔥");
+        // The emoji keeps regular text formatting, not link colors. egui
+        // merges same-format neighbors, so look up the covering section.
+        let covering = job
+            .sections
+            .iter()
+            .find(|s| s.byte_range.start.0 <= emojis[0].start && emojis[0].end <= s.byte_range.end.0)
+            .expect("the emoji bytes sit in a section");
+        assert_eq!(covering.format.color, DEFAULT_THEME.colors.window_fg);
     }
 
     #[test]
@@ -765,7 +833,7 @@ mod tests {
             length: 7,
             target: None,
         };
-        let (job, links, _, marks) = build(text, &[mention_entity], false, true, 400.0, d, a, b, c);
+        let (job, links, _, _, marks) = build(text, &[mention_entity], false, true, 400.0, d, a, b, c);
         assert_eq!(job.text, "Run \n fn main() {}\n then @marina ok");
         let mention = links.iter().find(|l| l.url == "https://t.me/marina").unwrap();
         assert_eq!(&job.text[mention.start..mention.end], "@marina");
@@ -776,7 +844,7 @@ mod tests {
         let quote = "Hi\n> answer\nbye";
         let entities = vec![Entity { kind: "quote".into(), offset: 3, length: 9, target: None }];
         let (a, b, c, d) = fonts(DEFAULT_THEME.colors);
-        let (job, _, _, marks) = build(quote, &entities, false, true, 400.0, d, a, b, c);
+        let (job, _, _, _, marks) = build(quote, &entities, false, true, 400.0, d, a, b, c);
         assert_eq!(job.text, "Hi\n > answer\nbye");
         assert_eq!(marks[0].2, "quote");
     }

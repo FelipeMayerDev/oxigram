@@ -58,6 +58,7 @@ fn main() -> eframe::Result {
         std::env::args().any(|arg| arg == "--fixture-settings-autostart");
     let my_account_fixture = std::env::args().any(|arg| arg == "--fixture-my-account");
     let sticker_history_fixture = std::env::args().any(|arg| arg == "--fixture-sticker-history");
+    let custom_emoji_fixture = std::env::args().any(|arg| arg == "--fixture-custom-emoji");
     let voice_recording_fixture = std::env::args().any(|arg| arg == "--fixture-voice-recording");
     let viewer_filmstrip_fixture = std::env::args().any(|arg| arg == "--fixture-viewer-filmstrip");
     let read_state_menu_fixture = std::env::args().any(|arg| arg == "--fixture-read-state-menu");
@@ -199,6 +200,7 @@ fn main() -> eframe::Result {
         || mute_durations_fixture
         || audio_fixture
         || sticker_history_fixture
+        || custom_emoji_fixture
         || voice_recording_fixture
         || read_state_menu_fixture
         || chat_context_actions_fixture
@@ -331,6 +333,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · confirmação de demonstração"
     } else if sticker_history_fixture {
         "Oxigram · egui · stickers de demonstração"
+    } else if custom_emoji_fixture {
+        "Oxigram · egui · emoji customizados de demonstração"
     } else if proxy_settings_fixture {
         "Oxigram · egui · proxies de demonstração"
     } else if notifications_fixture {
@@ -445,6 +449,8 @@ fn main() -> eframe::Result {
         "app.oxigram.egui.chat-confirmation-preview"
     } else if sticker_history_fixture {
         "app.oxigram.egui.sticker-history-preview"
+    } else if custom_emoji_fixture {
+        "app.oxigram.egui.custom-emoji-preview"
     } else if proxy_settings_fixture {
         "app.oxigram.egui.proxy-settings-preview"
     } else if notifications_fixture {
@@ -582,6 +588,7 @@ fn main() -> eframe::Result {
                     mute_durations_fixture,
                     audio_fixture,
                     sticker_history_fixture,
+                    custom_emoji_fixture,
                     folder_unread_fixture,
                     folder_editor_fixture,
                     read_state_menu_fixture,

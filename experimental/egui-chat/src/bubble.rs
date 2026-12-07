@@ -9,7 +9,7 @@ use oxigram_core::store::chats::{self, InlineButton, MessageRow, SpecialMediaDet
 
 use crate::appearance;
 use crate::theme::Theme;
-use crate::rich_text::{self, LinkSpan};
+use crate::rich_text::{self, EmojiSpan, LinkSpan};
 use crate::{appearance::Icon, icons};
 
 pub const UNREAD_DIVIDER_HEIGHT: f32 = 30.0;
@@ -43,6 +43,9 @@ pub struct Bubble {
     poll_card: Option<PollCard>,
     pub links: Vec<LinkSpan>,
     marks: Vec<(usize, usize, &'static str)>,
+    /// Custom-emoji entities in the body: job byte ranges of the alt glyphs
+    /// and the document each animates (`paint` swaps textures over them).
+    emoji: Vec<EmojiSpan>,
     /// Job byte ranges of search matches in the body, with the active flag.
     search_marks: Vec<(usize, usize, bool)>,
     spoiler_hidden: bool,
@@ -1305,6 +1308,7 @@ impl Bubble {
                 links: Vec::new(),
                 has_spoiler: false,
                 marks: Vec::new(),
+                emoji: Vec::new(),
                 search_marks: Vec::new(),
                 spoiler_hidden: false,
                 preview: Vec::new(),
@@ -1436,6 +1440,7 @@ impl Bubble {
         let special_media_card = SpecialMediaCard::measure(ui, row, inner, theme);
 
         let mut links = Vec::new();
+        let mut emoji_spans = Vec::new();
         let mut has_spoiler = false;
         let mut marks = Vec::new();
         let mut search_marks = Vec::new();
@@ -1452,7 +1457,7 @@ impl Bubble {
                 } else {
                     1.0
                 };
-            let (job, found_links, spoiler) = rich_text::build_message_job_with_theme(
+            let (job, found_links, found_emoji, spoiler) = rich_text::build_message_job_with_theme(
                 ui.ctx(),
                 &row.text,
                 &row.entities,
@@ -1463,6 +1468,7 @@ impl Bubble {
                 message_scale,
             );
             links = found_links;
+            emoji_spans = found_emoji;
             has_spoiler = spoiler;
             marks = rich_text::marked_spans(&row.text, &row.entities, row.outgoing, body_inner, colors);
             if let Some(search) = search {
@@ -1885,6 +1891,7 @@ impl Bubble {
             links,
             has_spoiler,
             marks,
+            emoji: emoji_spans,
             search_marks,
             spoiler_hidden: has_spoiler && !revealed_spoiler,
             preview,
@@ -2638,6 +2645,9 @@ impl Bubble {
                 }
                 let b_rect = Rect::from_min_size(origin, body.size());
                 p.galley(origin, body.clone(), colors.window_fg);
+                // Animated custom emoji replace their alt glyphs once a
+                // frame exists; until then the glyph is the fallback.
+                paint_custom_emoji(ui, &body, &self.emoji, origin, bubble_fill, &marks);
                 body_rect = Some(b_rect);
                 for &(start, end, rect, kind) in &marks {
                     match kind {
@@ -3414,6 +3424,58 @@ fn mark_rects<T: Copy>(
             rect.is_positive().then_some((start, end, rect, kind))
         })
         .collect()
+}
+
+/// Paints animated custom-emoji frames over their laid-out alt glyphs, the
+/// way tdesktop draws the entity's document inline at the text size. The
+/// glyph stays until the off-thread player hands over a frame, and only
+/// glyphs with a ready frame are covered: the fallback is never blank.
+/// Emoji inside `pre`/`quote` blocks keep the glyph — covering it would
+/// punch a hole in the block background.
+fn paint_custom_emoji(
+    ui: &Ui,
+    body: &Galley,
+    spans: &[EmojiSpan],
+    origin: Pos2,
+    cover: Color32,
+    marks: &[(usize, usize, Rect, &'static str)],
+) {
+    if spans.is_empty() {
+        return;
+    }
+    let p = ui.painter();
+    let text = &body.job.text;
+    let chars = |bytes: usize| text.get(..bytes).map(|head| head.chars().count());
+    for &span in spans {
+        let (Some(first), Some(last)) = (
+            chars(span.start).map(|at| body.pos_from_cursor(CCursor::new(at))),
+            chars(span.end).map(|at| body.pos_from_cursor(CCursor::new(at))),
+        ) else {
+            continue;
+        };
+        // An emoji never wraps: a range across rows keeps its glyph.
+        if (first.min.y - last.min.y).abs() > 1.0 {
+            continue;
+        }
+        let glyph = Rect::from_two_pos(first.min, last.max).translate(origin.to_vec2());
+        if marks
+            .iter()
+            .any(|(_, _, rect, kind)| *kind != "spoiler" && rect.intersects(glyph))
+        {
+            continue;
+        }
+        // The line's box is the emoji's square, as tdesktop sizes it.
+        let line = glyph.height().max(12.0);
+        let Some(texture) = crate::sticker_anim::emoji_frame(ui.ctx(), span.document_id, line)
+        else {
+            continue;
+        };
+        let area = Rect::from_center_size(glyph.center(), vec2(line, line));
+        // Hide the glyph under the bubble fill before drawing the frame, so
+        // no anti-aliased edge of the old glyph bleeds through.
+        p.rect_filled(area.expand2(vec2(1.0, 1.0)), 0, cover);
+        egui::Image::new((texture.id(), area.size())).paint_at(ui, area);
+    }
 }
 
 #[cfg(test)]

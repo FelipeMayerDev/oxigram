@@ -261,3 +261,36 @@ fixes; the spike crate makes re-running this evaluation a one-command job.
 - Windows/macOS — all evidence is Arch/Linux; the packing/bundling story
   for ffmpeg or libav on other OSes is tdesktop-shaped but unproven here.
 - 10/12-bit VP9 profiles 2–3 — not used by Telegram stickers.
+
+## Wiring update: what the integration changed (webm stickers PR)
+
+The spike's generated clips had no alpha, so the alpha claims rested on the
+ffmpeg CLI. Wiring the real thing surfaced two corrections, both verified
+against production-shaped files (VP9 + `alpha_mode=1`, alpha in
+`BlockAdditional`, ffmpeg 9.1 on the same machine):
+
+1. **The native VP9 decoder ignores WebM alpha.** `avcodec_find_decoder`
+   picks the native decoder, which prints *"Ignoring unsupported WebM alpha
+   channel side data; use the libvpx-vp9 decoder to decode it"* and outputs
+   `yuv420p` — stickers would render with black boxes. The libvpx decoder
+   (`avcodec_find_decoder_by_name("libvpx-vp9")`) decodes the
+   `BlockAdditional` alpha and outputs `yuva420p`. The app therefore
+   prefers the libvpx decoders for sticker codecs and falls back to the
+   native ones when libvpx is not in the build. The spike's "the VP9
+   decoder emits yuva420p" holds only for the libvpx decoder.
+2. **ffmpeg 9.1 still cannot encode alpha stickers.** `-c:v libvpx-vp9
+   -pix_fmt yuva420p` muxes `ALPHA_MODE=1` and empty `BlockAdditional`s
+   while dropping the alpha plane (libvpx's VP9 encode API has no alpha).
+   Test artifacts were built by muxing a separate alpha VP9 stream into
+   `BlockGroup`/`BlockAdditions` (`BlockMore` `0xA6`, `BlockAdditional`
+   `0xA5`, `BlockAddID` 1) — the structure ffmpeg's own muxer and Telegram
+   produce.
+
+Per-frame cost shifts accordingly: decode now runs on libvpx software (the
+native decoder is faster but alpha-less). Measured in-process with the
+shipped fixtures (`cargo test --release bench_decode -- --ignored
+--nocapture` in `experimental/egui-chat`): a 512×512 VP9+alpha sticker
+decodes at ~1.4 ms/frame at native size and ~1.1 ms/frame end-to-end scaled
+into a 220 px bubble; a 240p clip decodes at ~0.8 ms/frame. Still an order
+of magnitude inside the 30 fps sticker bar; the video playback
+recommendation (GStreamer `playbin`) is unchanged.

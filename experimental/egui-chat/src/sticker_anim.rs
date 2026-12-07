@@ -1,8 +1,9 @@
-//! Animated (Lottie `.tgs`) sticker and custom-emoji playback for the egui
-//! front end.
+//! Animated (Lottie `.tgs`) and video (webm/VP9) sticker and custom-emoji
+//! playback for the egui front end.
 //!
-//! tdesktop renders tgs stickers with rlottie; this module does the same
-//! under the performance contract agreed for the feature:
+//! tdesktop renders tgs stickers with rlottie and decodes webm stickers
+//! in-process with libav; this module does the same under the performance
+//! contract agreed for the feature:
 //!
 //! 1. Frames are rendered by background worker threads (one per animating
 //!    sticker); the UI thread only uploads ready frames as egui textures.
@@ -25,8 +26,9 @@
 //! Frame identity rides in [`MessageRow`] (`peer_id` + `id`) for history
 //! bubbles and in `ComposerMedia::id` for the sticker panel, so the render
 //! call sites stay call-site swaps. `OXIGRAM_STICKER_PERF=1` prints rolling
-//! render/upload timings; `OXIGRAM_STICKER_FIXTURE_TGS=<file>` animates the
-//! fixture stickers from a local `.tgs` without a connection.
+//! render/upload timings; `OXIGRAM_STICKER_FIXTURE_TGS=<file>` (Lottie) and
+//! `OXIGRAM_STICKER_FIXTURE_WEBM=<file>` (video stickers) animate the
+//! fixture stickers from local files without a connection.
 
 use std::collections::HashMap;
 use std::collections::VecDeque;
@@ -68,13 +70,14 @@ const MAX_RENDER_SIDE: u32 = 512;
 /// Longest side of a history sticker in points (`bubble.rs` clamps to 220).
 const BUBBLE_SIDE: f32 = 220.0;
 
-/// Where a sticker's `.tgs` comes from.
+/// Where a sticker's animation file comes from.
 enum Source {
-    /// A sticker message: the full `.tgs` comes from `chats::message_file`,
-    /// the existing fetch/cache path (`files/{peer}_{id}.tgs`).
+    /// A sticker message: the full `.tgs`/`.webm` comes from
+    /// `chats::message_file`, the existing fetch/cache path
+    /// (`files/{peer}_{id}.{tgs|webm}`).
     Message(i64, i32),
-    /// A panel sticker: `actions::composer_sticker_file`
-    /// (`picker/{document}.tgs`).
+    /// A panel sticker: `actions::composer_sticker_animation_file`
+    /// (`picker/{document}.{tgs|webm}`).
     Panel(i64, Arc<ComposerMedia>),
     /// A custom-emoji document: `chats::custom_emoji_file`
     /// (`emoji/{document}.{tgs|webp}`).
@@ -266,20 +269,28 @@ fn fixture_file() -> Option<PathBuf> {
     path.is_file().then_some(path)
 }
 
+/// Same fixture trick for video stickers: a local `.webm` animates the
+/// fixture stickers without a connection.
+fn webm_fixture_file() -> Option<PathBuf> {
+    let path = PathBuf::from(std::env::var_os("OXIGRAM_STICKER_FIXTURE_WEBM")?);
+    path.is_file().then_some(path)
+}
+
 /// The animated frame for a sticker message bubble, or `None` to keep the
 /// static preview (or the placeholder while the first frames render).
 pub fn bubble_frame(ctx: &Context, area: egui::Rect, row: &MessageRow) -> Option<TextureHandle> {
     if row.kind != "sticker" {
         return None;
     }
-    let fixture = fixture_file();
-    let source = if let Some(path) = fixture {
+    let source = if let Some(path) = fixture_file() {
         // Fixture rows carry no real document: animate the configured file.
         Source::Fixture(path)
-    } else if is_tgs(&row.file_name) {
+    } else if let Some(path) = webm_fixture_file() {
+        Source::Fixture(path)
+    } else if is_tgs(&row.file_name) || is_webm(&row.file_name) {
         Source::Message(row.peer_id, row.id)
     } else {
-        // WebM video stickers stay on their static preview in this pass.
+        // Static stickers (webp) and anything else keep their preview.
         return None;
     };
     let side = area.width().min(area.height()).min(BUBBLE_SIDE);
@@ -299,14 +310,26 @@ pub fn panel_frame(
     frame(ctx, Key::Panel(media.id), source, side).or(fallback)
 }
 
-/// The animated frame for one offline fixture panel tile.
+/// The animated frame for one offline fixture panel tile. With both
+/// fixtures configured the tiles alternate (even Lottie, odd webm) so one
+/// panel shows both engines animating side by side.
 pub fn fixture_frame(
     ctx: &Context,
     index: usize,
     fallback: Option<TextureHandle>,
 ) -> Option<TextureHandle> {
-    let Some(path) = fixture_file() else {
-        return fallback;
+    let webm = webm_fixture_file();
+    let path = match (fixture_file(), webm) {
+        (Some(tgs), Some(webm)) => {
+            if index % 2 == 0 {
+                tgs
+            } else {
+                webm
+            }
+        }
+        (Some(tgs), None) => tgs,
+        (None, Some(webm)) => webm,
+        (None, None) => return fallback,
     };
     let key = Key::Fixture(index as u8);
     frame(ctx, key, Source::Fixture(path), 58.0).or(fallback)
@@ -328,6 +351,13 @@ fn is_tgs(file_name: &str) -> bool {
         .extension()
         .and_then(|extension| extension.to_str())
         .is_some_and(|extension| extension.eq_ignore_ascii_case("tgs"))
+}
+
+fn is_webm(file_name: &str) -> bool {
+    std::path::Path::new(file_name)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("webm"))
 }
 
 /// Registers interest, uploads any freshly rendered frame and returns the
@@ -498,7 +528,10 @@ fn start_if_needed(
                 .await
                 .map(PathBuf::from)
         } else if let Some(media) = panel {
-            oxigram_core::actions::composer_sticker_file(&telegram, &media)
+            // Animated stickers only: the Lottie `.tgs` for animated ones,
+            // the full `.webm` for video stickers; static ones error and
+            // keep their preview picture.
+            oxigram_core::actions::composer_sticker_animation_file(&telegram, &media)
                 .await
                 .map(PathBuf::from)
         } else if let Some(document_id) = emoji {
@@ -515,9 +548,9 @@ fn start_if_needed(
     });
 }
 
-/// Spawns the per-sticker render worker once the `.tgs` is on disk. The
-/// worker is registered before the thread starts, so no frame races the
-/// registration.
+/// Spawns the per-sticker render worker once the sticker file is on disk.
+/// The worker is registered before the thread starts, so no frame races
+/// the registration.
 fn spawn_worker(key: Key, path: PathBuf, size: (u32, u32), ctx: Context, max_frames: usize) {
     let worker = Arc::new(Worker {
         stop: AtomicBool::new(false),
@@ -591,9 +624,10 @@ fn collect(
 }
 
 /// Renders frames on its own thread until stopped. `Animation` is `!Send`,
-/// so it is parsed and dropped here and never crosses threads. A custom
-/// emoji that turns out to be a still picture instead of a Lottie file
-/// decodes into one frame and the worker settles on it and exits.
+/// so it is parsed and dropped here and never crosses threads — same for
+/// the webm decoder, which is created and used only inside this thread.
+/// A custom emoji that turns out to be a still picture instead of a Lottie
+/// file decodes into one frame and the worker settles on it and exits.
 fn run_worker(
     key: Key,
     path: PathBuf,
@@ -607,6 +641,10 @@ fn run_worker(
         Ok(bytes) => bytes,
         Err(error) => return fail(key, format!("read failed: {error}").as_str()),
     };
+    // Video stickers: a webm container, decoded by libav on this thread.
+    if crate::webm_decode::is_webm(&bytes) {
+        return run_webm_worker(key, bytes, size, ctx, worker, max_frames);
+    }
     let json = match gunzip(&bytes) {
         Ok(json) => json,
         // Not gzipped Lottie: a still emoji is its own picture.
@@ -673,6 +711,70 @@ fn run_worker(
         }
         // Sleep to the next declared frame boundary, waking early enough to
         // check `stop`.
+        let next = started + Duration::from_secs_f64((elapsed * fps + 1.0) / fps);
+        let now = Instant::now();
+        let wait = if next > now { next - now } else { Duration::ZERO };
+        std::thread::sleep(wait.min(Duration::from_millis(20)).max(Duration::from_millis(2)));
+    }
+}
+
+/// Decodes and paces a video sticker: same worker shape as the Lottie
+/// loop, but frames come from the libav pull decoder and the loop position
+/// is a frame index the decoder seeks to (rewinds included). The LRU fills
+/// on the first pass, so later loop passes replay from cache and rarely
+/// touch the decoder.
+fn run_webm_worker(
+    key: Key,
+    bytes: Vec<u8>,
+    size: (u32, u32),
+    ctx: Context,
+    worker: Arc<Worker>,
+    max_frames: usize,
+) {
+    let mut decoder = match crate::webm_decode::StickerDecoder::open(bytes, size.0, size.1) {
+        Ok(decoder) => decoder,
+        Err(error) => return fail(key, &error),
+    };
+    let fps = if decoder.fps() > 0.0 {
+        decoder.fps().min(FPS_CAP)
+    } else {
+        FPS_CAP
+    };
+    let started = Instant::now();
+    let mut last = None;
+    let mut cache = FrameCache::new(max_frames);
+    while !worker.stop.load(Ordering::Relaxed)
+        && manager().lock().unwrap().players.contains_key(&key)
+    {
+        let elapsed = started.elapsed().as_secs_f64();
+        let number = ((elapsed * fps) as usize) % decoder.frames();
+        if last != Some(number) {
+            let (image, render_ms) = if let Some(image) = cache.get(number) {
+                PERF.cache_hits.fetch_add(1, Ordering::Relaxed);
+                (image, 0.0)
+            } else {
+                let started_frame = Instant::now();
+                let image = match decoder.frame_at(number) {
+                    Ok(image) => image,
+                    // A mid-loop decode failure puts the sticker back on
+                    // its static preview; nothing blocks, nothing panics.
+                    Err(error) => return fail(key, &error),
+                };
+                let render_ms = started_frame.elapsed().as_secs_f64() * 1000.0;
+                cache.put(number, image.clone());
+                (image, render_ms)
+            };
+            let mut ring = worker.frames.lock().unwrap();
+            if ring.len() >= FRAME_RING {
+                ring.pop_front();
+            }
+            ring.push_back(Frame { number, image, render_ms });
+            drop(ring);
+            last = Some(number);
+            ctx.request_repaint();
+        }
+        // Sleep to the next frame boundary, waking early enough to check
+        // `stop` (identical pacing to the Lottie loop).
         let next = started + Duration::from_secs_f64((elapsed * fps + 1.0) / fps);
         let now = Instant::now();
         let wait = if next > now { next - now } else { Duration::ZERO };

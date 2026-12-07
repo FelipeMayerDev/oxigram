@@ -987,6 +987,43 @@ pub async fn composer_sticker_file(tg: &Telegram, media: &ComposerMedia) -> Resu
     Ok(path.to_string_lossy().into_owned())
 }
 
+/// Path of the animatable sticker file behind a picker sticker — the Lottie
+/// `.tgs` for animated ones, the full `.webm` document for video stickers —
+/// downloading it on first use. Errors for static stickers, which have no
+/// animation to fetch; the panel keeps their preview picture then.
+pub async fn composer_sticker_animation_file(
+    tg: &Telegram,
+    media: &ComposerMedia,
+) -> Result<String, UiError> {
+    if media.raw.mime_type == "video/webm" {
+        // Video stickers animate the document itself, not a thumbnail.
+        let dir = tg.cache_dir.join("picker");
+        let path = dir.join(format!("{}.webm", media.id));
+        if !path.is_file() {
+            let handles = tg.handles().await?;
+            let source = crate::media::ImageSource {
+                location: tl::types::InputDocumentFileLocation {
+                    id: media.raw.id,
+                    access_hash: media.raw.access_hash,
+                    file_reference: media.raw.file_reference.clone(),
+                    thumb_size: String::new(),
+                }
+                .into(),
+                dc_id: Some(media.raw.dc_id),
+                width: 0,
+                height: 0,
+                ext: "webm",
+            };
+            let _permit = tg.downloads.acquire().await.map_err(UiError::internal)?;
+            if !path.is_file() {
+                crate::media::fetch(&handles.client, &source, &path).await?;
+            }
+        }
+        return Ok(path.to_string_lossy().into_owned());
+    }
+    composer_sticker_file(tg, media).await
+}
+
 pub async fn send_picker_media(
     tg: &Telegram,
     peer_id: i64,

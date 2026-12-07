@@ -432,6 +432,8 @@ pub struct Contact {
     pub id: i64,
     pub title: String,
     pub username: Option<String>,
+    /// What the contact shares of their phone number ("5511…"), if any.
+    pub phone: Option<String>,
     pub photo_id: Option<String>,
     pub presence: Option<cache::Presence>,
 }
@@ -483,6 +485,7 @@ pub async fn contacts(tg: &Telegram) -> Result<Vec<Contact>, UiError> {
                 id,
                 title,
                 username: user.username.filter(|username| !username.is_empty()),
+                phone: user.phone.filter(|phone| !phone.is_empty()),
                 photo_id,
                 presence,
             })
@@ -1519,6 +1522,46 @@ pub async fn search_global(
     let mut iter = handles
         .client
         .search_all_messages()
+        .query(query)
+        .limit(limit.clamp(1, 100));
+    let mut found = Vec::new();
+    while let Some(message) = iter.next().await? {
+        let peer_id = chats::dialog_id(message.peer_id());
+        found.push(FoundMessage {
+            message: chats::message_row(&message, peer_id),
+            peer: chats::peer_summary(message.peer()),
+        });
+    }
+    let total = iter.total().await.unwrap_or(found.len()).max(found.len());
+    Ok((found, total))
+}
+
+/// Messages of one media kind in all chats, matching `query`, newest first.
+/// `kind` is one of "file", "link", "audio" (music) or "voice", as in the
+/// global search tabs. The shape follows [`search_global`].
+pub async fn search_global_media(
+    tg: &Telegram,
+    query: &str,
+    kind: &str,
+    limit: usize,
+) -> Result<(Vec<FoundMessage>, usize), UiError> {
+    use tl::enums::MessagesFilter as F;
+    let filter = match kind {
+        "file" => F::InputMessagesFilterDocument,
+        "link" => F::InputMessagesFilterUrl,
+        "audio" => F::InputMessagesFilterMusic,
+        "voice" => F::InputMessagesFilterVoice,
+        _ => return Err(UiError::new("BAD_REQUEST", "unknown media kind")),
+    };
+    let query = query.trim();
+    if query.chars().count() < 2 {
+        return Ok((Vec::new(), 0));
+    }
+    let handles = tg.handles().await?;
+    let mut iter = handles
+        .client
+        .search_all_messages()
+        .filter(filter)
         .query(query)
         .limit(limit.clamp(1, 100));
     let mut found = Vec::new();

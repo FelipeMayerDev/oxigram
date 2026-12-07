@@ -22,7 +22,7 @@ use rusqlite::{Connection, OpenFlags};
 use zeroize::Zeroize;
 
 use crate::appearance::{self, FolderAvatar, Icon, icon_button};
-use crate::bubble::Bubble;
+use crate::bubble::{Bubble, SearchHighlight, search_match_ranges};
 use crate::color_image;
 use crate::composer_format::{Draft as ComposerDraft, Format as ComposerFormat};
 use crate::photo_menu;
@@ -37,6 +37,10 @@ const REPLY_JUMP_HIGHLIGHT_FOR: Duration = Duration::from_millis(1_500);
 const GLOBAL_SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
 const DIALOG_TYPING_TTL: Duration = Duration::from_secs(6);
 const PINNED_LIMIT: usize = 50;
+
+/// eframe storage key for the global search's recent queries, separate from
+/// [`crate::layout::PREFERENCES_KEY`] (Preferences stays in layout.rs).
+const SEARCH_RECENTS_KEY: &str = "cache-chat-global-search-recents";
 const COMPOSER_CHARACTER_LIMIT: usize = 255;
 const COMPOSER_COUNTER_VISIBLE_AT: usize = 240;
 const MAX_ATTACHMENT_FILES: usize = 10;
@@ -625,6 +629,46 @@ enum GlobalSearchTab {
     #[default]
     Chats,
     Messages,
+    Files,
+    Links,
+    Music,
+    Voice,
+}
+
+impl GlobalSearchTab {
+    fn label(self) -> &'static str {
+        match self {
+            GlobalSearchTab::Chats => "Chats",
+            GlobalSearchTab::Messages => "Messages",
+            GlobalSearchTab::Files => "Files",
+            GlobalSearchTab::Links => "Links",
+            GlobalSearchTab::Music => "Music",
+            GlobalSearchTab::Voice => "Voice",
+        }
+    }
+
+    /// The core shared-media kind behind the tab; `None` for the two
+    /// text-driven tabs.
+    fn kind(self) -> Option<&'static str> {
+        match self {
+            GlobalSearchTab::Chats | GlobalSearchTab::Messages => None,
+            GlobalSearchTab::Files => Some("file"),
+            GlobalSearchTab::Links => Some("link"),
+            GlobalSearchTab::Music => Some("audio"),
+            GlobalSearchTab::Voice => Some("voice"),
+        }
+    }
+
+    fn empty_result(self) -> &'static str {
+        match self {
+            GlobalSearchTab::Chats => "No chats found.",
+            GlobalSearchTab::Messages => "No messages found.",
+            GlobalSearchTab::Files => "No files found.",
+            GlobalSearchTab::Links => "No links found.",
+            GlobalSearchTab::Music => "No music found.",
+            GlobalSearchTab::Voice => "No voice messages found.",
+        }
+    }
 }
 
 struct GlobalChatResult {
@@ -716,8 +760,15 @@ fn global_search_fixture_data() -> (Vec<GlobalChatResult>, Vec<GlobalMessageResu
     ];
     let messages = samples
         .into_iter()
-        .map(|(peer, chat_title, sender, id, text)| {
-            let mut message = fixture_message(peer, id, text, 1_765_000_000 - i64::from(id));
+        .enumerate()
+        .map(|(day, (peer, chat_title, sender, id, text))| {
+            // One result per day, so the date headers show.
+            let mut message = fixture_message(
+                peer,
+                id,
+                text,
+                1_765_000_000 - day as i64 * 86_400 - i64::from(id),
+            );
             message.sender_id = Some(i64::from(id) + 10_000);
             message.sender_name = sender.into();
             message.outgoing = false;
@@ -3006,6 +3057,7 @@ fn contacts_fixture_data() -> Vec<actions::Contact> {
         id,
         title: title.into(),
         username: Some(username.into()),
+        phone: None,
         photo_id: None,
         presence: presence.map(|(kind, at)| Presence { kind, at }),
     })
@@ -4715,6 +4767,21 @@ fn online_worker(
                                     .collect();
                                 Ok(GlobalSearchResults::Messages(messages, total))
                             }
+                            kind => {
+                                let kind = kind.kind().unwrap_or_default();
+                                let (messages, total) =
+                                    actions::search_global_media(&telegram, &query, kind, 30).await?;
+                                let messages = messages
+                                    .into_iter()
+                                    .map(|found| GlobalMessageResult {
+                                        message: found.message,
+                                        chat_title: found.peer.title,
+                                        chat_kind: found.peer.kind,
+                                        photo_id: found.peer.photo_id,
+                                    })
+                                    .collect();
+                                Ok(GlobalSearchResults::Messages(messages, total))
+                            }
                         }
                     }
                     .await
@@ -5530,6 +5597,82 @@ fn list_line_parts(ui: &Ui, start: Pos2, width: f32, parts: &[(&str, FontId, Col
     job.wrap.break_anywhere = true;
     let galley = ui.painter().layout_job(job);
     ui.painter().galley(start, galley, *color);
+}
+
+/// One clipped list line with `ranges` (byte ranges of the matched query)
+/// painted over the highlight tint, as in tdesktop's chat-list search.
+fn list_line_highlighted(
+    ui: &Ui,
+    start: Pos2,
+    width: f32,
+    value: &str,
+    ranges: &[(usize, usize)],
+    font: FontId,
+    color: Color32,
+    highlight: Color32,
+) {
+    if width <= 0.0 {
+        return;
+    }
+    let mut job = egui::text::LayoutJob::default();
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
+    let mut fmt = egui::TextFormat {
+        font_id: font.clone(),
+        color,
+        ..Default::default()
+    };
+    let mut push = |job: &mut egui::text::LayoutJob, piece: &str, matched: bool| {
+        if piece.is_empty() {
+            return;
+        }
+        fmt.background = if matched { highlight } else { Color32::TRANSPARENT };
+        job.append(piece, 0.0, fmt.clone());
+    };
+    let mut cursor = 0;
+    for (start_, end_) in ranges {
+        if *start_ < cursor || *end_ > value.len() {
+            continue;
+        }
+        push(&mut job, &value[cursor..*start_], false);
+        push(&mut job, &value[*start_..*end_], true);
+        cursor = *end_;
+    }
+    push(&mut job, &value[cursor..], false);
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(start, galley, color);
+}
+
+/// A small square chevron button, as in tdesktop's search "N of M" bar.
+fn chevron_button(ui: &mut Ui, up: bool) -> bool {
+    let (rect, response) = ui.allocate_exact_size(vec2(24.0, 22.0), egui::Sense::click());
+    let colors = crate::theme::current(ui.ctx()).colors;
+    let color = if response.hovered() {
+        ui.painter().rect_filled(rect, 4, colors.dialogs_bg_over);
+        colors.window_active_text_fg
+    } else {
+        colors.menu_icon_fg
+    };
+    let center = rect.center();
+    let (apex, left, right) = if up {
+        (
+            pos2(center.x, center.y - 3.0),
+            pos2(center.x - 4.5, center.y + 3.0),
+            pos2(center.x + 4.5, center.y + 3.0),
+        )
+    } else {
+        (
+            pos2(center.x, center.y + 3.0),
+            pos2(center.x - 4.5, center.y - 3.0),
+            pos2(center.x + 4.5, center.y - 3.0),
+        )
+    };
+    let stroke = egui::Stroke::new(1.6, color);
+    ui.painter().line_segment([left, apex], stroke);
+    ui.painter().line_segment([apex, right], stroke);
+    response
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .clicked()
 }
 
 fn drawer_row(
@@ -6788,6 +6931,9 @@ pub struct CacheChat {
     offsets: Vec<f32>,
     layout_width: f32,
     layout_unread_index: Option<usize>,
+    /// The search highlight the bubble layout was built with; a change
+    /// re-measures the history.
+    layout_search: Option<SearchHighlight>,
     layout_scale: f32,
     layout_theme: Option<crate::theme::Theme>,
     layout_message_text_size: crate::layout::MessageTextSize,
@@ -6956,6 +7102,14 @@ pub struct CacheChat {
     /// Focus the header search field once, when it opens.
     message_search_focus: bool,
     search_results: Vec<MessageRow>,
+    /// The active match as (message id, occurrence in it), or none yet.
+    search_active: Option<(i32, usize)>,
+    /// The query the current `search_results` answer; Enter re-navigates
+    /// instead of searching again while it matches the field.
+    search_submitted: Option<String>,
+    /// The chat-list search expands over the header, like the in-chat one.
+    list_search_open: bool,
+    list_search_focus: bool,
     global_search_fixture: bool,
     mute_durations_fixture: bool,
     global_search_open: bool,
@@ -6969,6 +7123,9 @@ pub struct CacheChat {
     global_messages: Vec<GlobalMessageResult>,
     global_total: usize,
     global_focus_requested: bool,
+    /// Last global search strings, newest first (tdesktop's recent searches).
+    global_recents: Vec<String>,
+    recents_loaded: bool,
     #[cfg(target_os = "linux")]
     autoplay: bool,
     #[cfg(target_os = "linux")]
@@ -7239,6 +7396,7 @@ impl CacheChat {
         selection_mode_fixture: bool,
         send_states_fixture: bool,
         sender_avatars_fixture: bool,
+        message_search_fixture: bool,
     ) -> Self {
         let mut shortcut_bindings = if shortcut_editor_fixture {
             BTreeMap::new()
@@ -7527,6 +7685,7 @@ impl CacheChat {
             offsets: vec![0.0],
             layout_width: 0.0,
             layout_unread_index: None,
+            layout_search: None,
             layout_scale: 0.0,
             layout_theme: None,
             layout_message_text_size: crate::layout::MessageTextSize::Normal,
@@ -7721,6 +7880,10 @@ impl CacheChat {
             message_query: String::new(),
             message_search_focus: false,
             search_results: Vec::new(),
+            search_active: None,
+            search_submitted: None,
+            list_search_open: false,
+            list_search_focus: false,
             global_search_fixture,
             mute_durations_fixture,
             global_search_open: global_search_fixture,
@@ -7742,6 +7905,8 @@ impl CacheChat {
             global_messages: Vec::new(),
             global_total: 0,
             global_focus_requested: false,
+            global_recents: Vec::new(),
+            recents_loaded: false,
             #[cfg(target_os = "linux")]
             autoplay: true,
             #[cfg(target_os = "linux")]
@@ -8560,6 +8725,45 @@ impl CacheChat {
                 }
             }
         }
+        if message_search_fixture {
+            // In-chat search preview: results in the window, the active match
+            // highlighted inside its bubble.
+            let (dialog, mut history) = reply_preview_fixture_data();
+            for message in &mut history {
+                match message.id {
+                    11 => {
+                        message.text =
+                            "Capa do convite para a reunião de quinta; levei a pauta da reunião."
+                                .into();
+                        message.kind = "text".into();
+                        message.image_w = 0;
+                        message.image_h = 0;
+                    }
+                    12 => message.text = "A reunião começa às 15h.".into(),
+                    13 => message.text = "Confirmo a reunião e envio a versão final.".into(),
+                    _ => {}
+                }
+            }
+            let peer = dialog.id;
+            app.peer = Some(peer);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            app.search_open = true;
+            app.message_query = "reunião".into();
+            app.search_submitted = Some("reunião".into());
+            app.search_results = app
+                .history
+                .iter()
+                .filter(|row| row.text.contains("reunião"))
+                .cloned()
+                .collect();
+            app.search_results.reverse();
+            app.search_active = Some((13, 0));
+            app.filter();
+            app.more = false;
+        }
         if locale_formatting_fixture {
             let (dialog, history) = locale_formatting_fixture_data();
             app.peer = Some(dialog.id);
@@ -8729,6 +8933,92 @@ impl CacheChat {
         self.global_sequence = self.global_sequence.wrapping_add(1);
     }
 
+    /// Moves `query` to the front of the recents list, dropping duplicates
+    /// and keeping it short, like tdesktop's recent searches.
+    fn remember_global_search(&mut self, query: &str) {
+        let query = query.trim().to_owned();
+        if query.chars().count() < 2 {
+            return;
+        }
+        self.global_recents
+            .retain(|recent| !recent.eq_ignore_ascii_case(&query));
+        self.global_recents.insert(0, query);
+        self.global_recents.truncate(8);
+    }
+
+    /// tdesktop's recent searches, shown while the query is empty.
+    fn global_recents_section(&mut self, ui: &mut Ui) {
+        if self.global_recents.is_empty() {
+            return;
+        }
+        ui.add_space(14.0);
+        ui.weak("Recent");
+        ui.add_space(4.0);
+        let theme = crate::theme::current(ui.ctx());
+        let colors = theme.colors;
+        let mut picked = None;
+        let mut forgot = None;
+        for (index, recent) in self.global_recents.clone().into_iter().enumerate() {
+            let (rect, response) = ui.allocate_exact_size(
+                vec2(ui.available_width(), theme.metrics.menu_row_height),
+                egui::Sense::click(),
+            );
+            if response.hovered() {
+                ui.painter()
+                    .rect_filled(rect, theme.metrics.popup_radius, colors.dialogs_bg_over);
+            }
+            let text_rect = Rect::from_min_max(
+                rect.left_top() + vec2(16.0, 0.0),
+                rect.right_bottom() - vec2(36.0, 0.0),
+            );
+            ui.painter().text(
+                text_rect.left_center(),
+                Align2::LEFT_CENTER,
+                &recent,
+                appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_NAME),
+                colors.window_fg,
+            );
+            let forget_rect = Rect::from_center_size(
+                pos2(rect.right() - 18.0, rect.center().y),
+                vec2(28.0, 28.0),
+            );
+            let forget = ui
+                .interact(
+                    forget_rect,
+                    ui.make_persistent_id(("forget-recent", index)),
+                    egui::Sense::click(),
+                )
+                .on_hover_text("Esquecer");
+            if forget.hovered() {
+                ui.painter()
+                    .circle_filled(forget_rect.center(), 13.0, colors.dialogs_bg_over);
+            }
+            crate::icons::draw(
+                ui.painter(),
+                forget_rect.center(),
+                Icon::Close,
+                16.0,
+                colors.menu_icon_fg,
+            );
+            if forget.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                forgot = Some(index);
+            }
+            if response
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .clicked()
+            {
+                picked = Some(recent);
+            }
+        }
+        if let Some(index) = forgot {
+            self.global_recents.remove(index);
+        }
+        if let Some(recent) = picked {
+            self.global_query = recent;
+            self.schedule_global_search(ui.ctx());
+        }
+    }
+
     fn schedule_global_search(&mut self, ctx: &egui::Context) {
         self.global_sequence = self.global_sequence.wrapping_add(1);
         self.global_pending = false;
@@ -8845,6 +9135,8 @@ impl CacheChat {
     }
 
     fn open_global_chat(&mut self, chat: &GlobalChatResult, ctx: &egui::Context) {
+        let query = self.global_query.clone();
+        self.remember_global_search(&query);
         self.ensure_search_dialog(
             chat.id,
             &chat.kind,
@@ -8877,6 +9169,8 @@ impl CacheChat {
     }
 
     fn open_global_message(&mut self, result: &GlobalMessageResult, ctx: &egui::Context) {
+        let query = self.global_query.clone();
+        self.remember_global_search(&query);
         self.ensure_search_dialog(
             result.message.peer_id,
             &result.chat_kind,
@@ -8907,7 +9201,7 @@ impl CacheChat {
     }
 
     fn filter(&mut self) {
-        let query = self.search.trim().to_lowercase();
+        let query = self.search.trim().to_owned();
         let archived = self.archived;
         let chat_filter = self.chat_filter;
         let folder = self
@@ -8924,10 +9218,33 @@ impl CacheChat {
                             || chat_filter.includes(row),
                             |folder| crate::rich_text::folder_matches(row, folder),
                         ))
-                    && (query.is_empty() || dialog_title(row).to_lowercase().contains(&query))
+                    && self.dialog_matches(row, &query)
             })
             .map(|(index, _)| index)
             .collect();
+    }
+
+    /// The chat-list filter: title, or the contact's username or phone for
+    /// the chat, all case-insensitive.
+    fn dialog_matches(&self, row: &DialogRow, query: &str) -> bool {
+        if query.is_empty() {
+            return true;
+        }
+        let query = query.to_lowercase();
+        if dialog_title(row).to_lowercase().contains(&query) {
+            return true;
+        }
+        self.contacts
+            .iter()
+            .find(|contact| contact.id == row.id)
+            .is_some_and(|contact| {
+                contact.username.as_deref().is_some_and(|name| {
+                    name.trim_start_matches('@').to_lowercase().contains(&query)
+                }) || contact
+                    .phone
+                    .as_deref()
+                    .is_some_and(|phone| phone.contains(query.trim_start_matches('+')))
+            })
     }
 
     fn update_window_title(&mut self, ctx: &egui::Context) {
@@ -8999,6 +9316,8 @@ impl CacheChat {
         self.search_sequence += 1;
         self.search_pending = false;
         self.search_results.clear();
+        self.search_active = None;
+        self.search_submitted = None;
         self.message_query.clear();
         self.revision += 1;
         self.history.clear();
@@ -9179,6 +9498,8 @@ impl CacheChat {
     fn submit_message_search(&mut self, peer: i64) {
         self.search_sequence += 1;
         let query = self.message_query.trim().to_owned();
+        self.search_submitted = Some(query.clone());
+        self.search_active = None;
         self.search_pending = self
             .request
             .send(Request::Search {
@@ -9187,6 +9508,52 @@ impl CacheChat {
                 sequence: self.search_sequence,
             })
             .is_ok();
+    }
+
+    /// Every occurrence of the current query in the fetched results, as
+    /// (message id, occurrence in that message), oldest last.
+    fn search_match_list(&self) -> Vec<(i32, usize)> {
+        let query = self.message_query.trim();
+        if query.is_empty() {
+            return Vec::new();
+        }
+        let mut matches = Vec::new();
+        for row in &self.search_results {
+            for (ordinal, _) in search_match_ranges(&row.text, query).into_iter().enumerate() {
+                matches.push((row.id, ordinal));
+            }
+        }
+        matches
+    }
+
+    /// Steps through the matches (1 next, -1 previous) and jumps to them,
+    /// like tdesktop's in-chat search chevrons.
+    fn goto_search_match(&mut self, step: isize, ctx: &egui::Context) {
+        let matches = self.search_match_list();
+        if matches.is_empty() {
+            return;
+        }
+        let current = self
+            .search_active
+            .and_then(|active| matches.iter().position(|match_| *match_ == active));
+        let next = current
+            .map_or(if step < 0 { matches.len() - 1 } else { 0 }, |index| {
+                (index as isize + step).rem_euclid(matches.len() as isize) as usize
+            });
+        let (id, occurrence) = matches[next];
+        self.search_active = Some((id, occurrence));
+        if let Some(peer) = self.peer {
+            self.navigate_to_message(peer, id, ctx);
+        }
+    }
+
+    /// The search highlight the history bubbles are built with, if any.
+    fn search_highlight_state(&self) -> Option<SearchHighlight> {
+        let query = self.message_query.trim();
+        (self.search_open && !query.is_empty()).then(|| SearchHighlight {
+            query: query.to_owned(),
+            active: self.search_active,
+        })
     }
 
     fn navigate_chat(&mut self, direction: isize) {
@@ -10350,7 +10717,18 @@ impl CacheChat {
                 Update::Search { sequence, rows } if self.search_sequence == sequence => {
                     self.search_pending = false;
                     match rows {
-                        Ok(rows) => self.search_results = rows,
+                        Ok(rows) => {
+                            // Jump to the newest match, as tdesktop does on search.
+                            if let Some(row) = rows.first()
+                                && self.search_open
+                                && Some(row.peer_id) == self.peer
+                            {
+                                let (peer, id) = (row.peer_id, row.id);
+                                self.search_active = Some((id, 0));
+                                self.navigate_to_message(peer, id, ctx);
+                            }
+                            self.search_results = rows;
+                        }
                         Err(error) => self.error = Some(error),
                     }
                 }
@@ -13104,18 +13482,51 @@ impl CacheChat {
         if self.search_open
             && let Some(peer) = self.peer
         {
+            let theme = crate::theme::current(ctx);
+            let colors = theme.colors;
             let mut open = true;
             let mut jumped = None;
+            let mut stepped = None;
             egui::Window::new("Buscar na conversa")
                 .default_width(400.0)
                 .open(&mut open)
                 .show(ctx, |ui| {
-                    let ready = !self.search_pending && !self.message_query.trim().is_empty();
-                    if ui.add_enabled(ready, egui::Button::new("Buscar")).clicked() {
-                        self.submit_message_search(peer);
-                    }
-                    if self.search_pending {
-                        ui.spinner();
+                    let query = self.message_query.trim().to_owned();
+                    if !query.is_empty() {
+                        // "N of M" over every occurrence in the results.
+                        let matches = self.search_match_list();
+                        let total = matches.len();
+                        let current = self
+                            .search_active
+                            .and_then(|active| matches.iter().position(|m| *m == active))
+                            .map(|index| index + 1);
+                        ui.horizontal(|ui| {
+                            ui.label(match (current, total) {
+                                (Some(current), total) if total > 0 => {
+                                    format!("{current} de {total}")
+                                }
+                                _ => if total > 0 { format!("de {total}") } else { "0 de 0".to_owned() },
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if chevron_button(ui, false) {
+                                    stepped = Some(1);
+                                }
+                                if chevron_button(ui, true) {
+                                    stepped = Some(-1);
+                                }
+                                if self.search_pending {
+                                    ui.spinner();
+                                }
+                            });
+                        });
+                    } else {
+                        let ready = !self.search_pending;
+                        if ui.add_enabled(ready, egui::Button::new("Buscar")).clicked() {
+                            self.submit_message_search(peer);
+                        }
+                        if self.search_pending {
+                            ui.spinner();
+                        }
                     }
                     egui::ScrollArea::vertical()
                         .max_height(300.0)
@@ -13123,8 +13534,19 @@ impl CacheChat {
                             for row in &self.search_results {
                                 let masked = chats::mask_spoilers(&row.text, &row.entities);
                                 let excerpt: String = masked.chars().take(120).collect();
+                                let active =
+                                    self.search_active.is_some_and(|(id, _)| id == row.id);
+                                let label = egui::RichText::new(format!(
+                                    "{}  {excerpt}",
+                                    local_time(row.date)
+                                ))
+                                .color(if active { colors.window_active_text_fg } else { colors.window_fg });
                                 if ui
-                                    .button(format!("{}  {excerpt}", local_time(row.date)))
+                                    .add(egui::Button::new(label).fill(if active {
+                                        colors.dialogs_bg_active
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    }))
                                     .clicked()
                                 {
                                     jumped = Some(row.id);
@@ -13132,8 +13554,12 @@ impl CacheChat {
                             }
                         });
                 });
-            self.search_open = open && jumped.is_none();
+            self.search_open = open;
+            if let Some(step) = stepped {
+                self.goto_search_match(step, ctx);
+            }
             if let Some(id) = jumped {
+                self.search_active = Some((id, 0));
                 self.navigate_to_message(peer, id, ctx);
             }
         }
@@ -16749,6 +17175,16 @@ impl CacheChat {
                 self.global_focus_requested = false;
             }
             changed = edit.changed();
+            // Enter searches right away and remembers the query.
+            if edit.lost_focus()
+                && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                && self.global_query.trim().chars().count() >= 2
+            {
+                let query = self.global_query.clone();
+                self.remember_global_search(&query);
+                self.global_due = Some(Instant::now());
+                ui.ctx().request_repaint();
+            }
         }
         // Like tdesktop's cancel: clears the query, or closes the search when it is already empty.
         if icon_button(
@@ -16781,15 +17217,19 @@ impl CacheChat {
         let mut selected_tab = None;
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 6.0;
-            for (tab, label) in [
-                (GlobalSearchTab::Chats, "Chats"),
-                (GlobalSearchTab::Messages, "Messages"),
+            for tab in [
+                GlobalSearchTab::Chats,
+                GlobalSearchTab::Messages,
+                GlobalSearchTab::Files,
+                GlobalSearchTab::Links,
+                GlobalSearchTab::Music,
+                GlobalSearchTab::Voice,
             ] {
                 let selected = self.global_tab == tab;
                 if ui
                     .selectable_label(
                         selected,
-                        egui::RichText::new(label).size(theme.typography.small),
+                        egui::RichText::new(tab.label()).size(theme.typography.small),
                     )
                     .clicked()
                 {
@@ -16818,6 +17258,7 @@ impl CacheChat {
                     ui.vertical_centered(|ui| {
                         ui.weak("Type at least 2 characters to search.");
                     });
+                    self.global_recents_section(ui);
                 } else if self.global_pending || self.global_due.is_some() {
                     ui.add_space(18.0);
                     ui.vertical_centered(|ui| {
@@ -16839,7 +17280,11 @@ impl CacheChat {
                 } else {
                     match self.global_tab {
                         GlobalSearchTab::Chats => self.global_chat_rows(ui),
-                        GlobalSearchTab::Messages => self.global_message_rows(ui),
+                        GlobalSearchTab::Messages
+                        | GlobalSearchTab::Files
+                        | GlobalSearchTab::Links
+                        | GlobalSearchTab::Music
+                        | GlobalSearchTab::Voice => self.global_message_rows(ui),
                     }
                 }
             });
@@ -16849,7 +17294,7 @@ impl CacheChat {
         if self.global_chats.is_empty() {
             ui.add_space(24.0);
             ui.vertical_centered(|ui| {
-                ui.weak("No chats found.");
+                ui.weak(self.global_tab.empty_result());
             });
             return;
         }
@@ -16937,14 +17382,32 @@ impl CacheChat {
         if self.global_messages.is_empty() {
             ui.add_space(24.0);
             ui.vertical_centered(|ui| {
-                ui.weak("No messages found.");
+                ui.weak(self.global_tab.empty_result());
             });
             return;
         }
         let theme = crate::theme::current(ui.ctx());
         let colors = theme.colors;
         let mut selected = None;
+        // Messages grouped under day headers, like tdesktop's search results.
+        let mut last_day = None;
         for (index, result) in self.global_messages.iter().enumerate() {
+            let day = crate::bubble::local_date(result.message.date);
+            if day != last_day {
+                if let Some(day) = day {
+                    ui.add_space(10.0);
+                    let label = crate::rich_text::format_day_pill(day);
+                    ui.painter().text(
+                        pos2(ui.min_rect().left() + 16.0, ui.cursor().top() + 8.0),
+                        Align2::LEFT_CENTER,
+                        label,
+                        appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION_STRONG),
+                        colors.dialogs_text_fg,
+                    );
+                    ui.add_space(20.0);
+                }
+                last_day = day;
+            }
             let (rect, response) = ui.allocate_exact_size(
                 vec2(ui.available_width(), 82.0),
                 egui::Sense::click(),
@@ -16979,8 +17442,19 @@ impl CacheChat {
                 appearance::themed_font(ui.ctx(), appearance::STYLE_SENDER_NAME),
                 colors.window_active_text_fg,
             );
-            let masked = chats::mask_spoilers(&result.message.text, &result.message.entities);
-            let snippet: String = masked.chars().take(110).collect();
+            // Media tabs show the file/audio label when the caption is empty.
+            let snippet: String = if result.message.text.is_empty() {
+                crate::bubble::attachment_label(&result.message)
+                    .unwrap_or_else(|| result.message.file_name.clone())
+                    .chars()
+                    .take(110)
+                    .collect()
+            } else {
+                chats::mask_spoilers(&result.message.text, &result.message.entities)
+                    .chars()
+                    .take(110)
+                    .collect()
+            };
             list_line(
                 ui,
                 pos2(left, rect.top() + 53.0),
@@ -17070,6 +17544,95 @@ impl CacheChat {
             .clicked()
             {
                 self.enter_global_search();
+            }
+            // The local list filter: its own expanding field over the header.
+            if appearance::on_hover_text(
+                icon_button(
+                    ui,
+                    Rect::from_center_size(header.right_center() - vec2(68.0, 0.0), vec2(36.0, 36.0)),
+                    "list-search",
+                    Icon::Search,
+                    colors.menu_icon_fg,
+                    self.list_search_open,
+                ),
+                "Filtrar a lista",
+            )
+            .clicked()
+            {
+                self.list_search_open = !self.list_search_open;
+                self.list_search_focus = self.list_search_open;
+                if self.list_search_open && self.live && self.connected {
+                    // Usernames and phones come from the contacts.
+                    self.request_contacts();
+                }
+            }
+            let expand = ui
+                .ctx()
+                .animate_bool(egui::Id::unique("list-search-expand"), self.list_search_open);
+            if expand > 0.0 {
+                if expand < 1.0 {
+                    ui.ctx().request_repaint();
+                }
+                let left = header.left() + 16.0;
+                let right = egui::emath::lerp(left..=header.right() - 96.0, expand);
+                let field = Rect::from_min_max(pos2(left, header.top()), pos2(right, header.bottom()));
+                ui.interact(
+                    field,
+                    ui.scope_id().with("list-search-field"),
+                    egui::Sense::click(),
+                );
+                let painter = ui.painter().with_clip_rect(field);
+                painter.rect_filled(field, 0, colors.window_bg);
+                let pill = Rect::from_center_size(
+                    pos2(field.center().x, header.center().y),
+                    vec2(field.width(), metrics.search_height),
+                );
+                painter.rect_filled(pill, metrics.search_radius, colors.filter_input_inactive_bg);
+                let edit_rect = Rect::from_min_max(
+                    pill.left_top() + vec2(12.0, 0.0),
+                    pill.right_bottom() - vec2(36.0, 0.0),
+                );
+                if edit_rect.width() > 1.0 {
+                    let mut changed = false;
+                    let edit = ui.place(
+                        edit_rect,
+                        egui::TextEdit::singleline(&mut self.search)
+                            .id(ui.make_persistent_id("list-search-query"))
+                            .hint_text("Filtrar a lista")
+                            .background_color(Color32::TRANSPARENT)
+                            .frame(egui::Frame::NONE)
+                            .align(Align2::LEFT_CENTER)
+                            .desired_width(edit_rect.width())
+                            .min_size(vec2(0.0, pill.height())),
+                    );
+                    changed |= edit.changed();
+                    if self.list_search_focus {
+                        edit.request_focus();
+                        self.list_search_focus = false;
+                    }
+                    if changed {
+                        self.filter();
+                    }
+                    // Like the other search fields: empty query closes, otherwise clears.
+                    if icon_button(
+                        ui,
+                        Rect::from_center_size(pos2(pill.right() - 18.0, pill.center().y), vec2(28.0, 28.0)),
+                        "list-search-cancel",
+                        Icon::Close,
+                        colors.menu_icon_fg,
+                        true,
+                    )
+                    .on_hover_text("Cancelar")
+                    .clicked()
+                    {
+                        if self.search.is_empty() {
+                            self.list_search_open = false;
+                        } else {
+                            self.search.clear();
+                            self.filter();
+                        }
+                    }
+                }
             }
         }
         let mut edit_folder = None;
@@ -17209,6 +17772,7 @@ impl CacheChat {
                 metrics.dialog_row_height,
                 self.filtered.len(),
                 |ui, visible| {
+                let list_query = self.search.trim().to_owned();
                 for index in visible {
                     let row = &self.dialogs[self.filtered[index]];
                     let (rect, response) = ui.allocate_exact_size(
@@ -17347,7 +17911,25 @@ impl CacheChat {
                             appearance::STYLE_DIALOG_NAME
                         },
                     );
-                    list_line(ui, left, name_width, title, name_font.clone(), colors.window_fg);
+                    let ranges = if list_query.is_empty() {
+                        Vec::new()
+                    } else {
+                        search_match_ranges(title, &list_query)
+                    };
+                    if ranges.is_empty() {
+                        list_line(ui, left, name_width, title, name_font.clone(), colors.window_fg);
+                    } else {
+                        list_line_highlighted(
+                            ui,
+                            left,
+                            name_width,
+                            title,
+                            &ranges,
+                            name_font.clone(),
+                            colors.window_fg,
+                            colors.search_highlight_bg,
+                        );
+                    }
                     if row.details.verified {
                         let measured = p
                             .layout_no_wrap(title.to_owned(), name_font, colors.window_fg)
@@ -19125,7 +19707,18 @@ impl CacheChat {
                     && ui.input(|input| input.key_pressed(egui::Key::Enter))
                     && let Some(peer) = self.peer
                 {
-                    self.submit_message_search(peer);
+                    // Enter searches a new query and steps through an old one;
+                    // Shift+Enter goes back, like tdesktop's field.
+                    let shift = ui.input(|input| input.modifiers.shift);
+                    let query = self.message_query.trim();
+                    if !query.is_empty()
+                        && self.search_submitted.as_deref() == Some(query)
+                        && !self.search_results.is_empty()
+                    {
+                        self.goto_search_match(if shift { -1 } else { 1 }, ui.ctx());
+                    } else if !query.is_empty() {
+                        self.submit_message_search(peer);
+                    }
                 }
                 if icon_button(
                     ui,
@@ -19139,6 +19732,8 @@ impl CacheChat {
                 .clicked()
                 {
                     self.search_open = false;
+                    self.search_active = None;
+                    self.search_submitted = None;
                 }
             }
         }
@@ -19277,6 +19872,12 @@ impl CacheChat {
             self.layout.clear();
             self.layout_unread_index = unread_index;
         }
+        // The search highlight rides along with the bubble layout.
+        let search = self.search_highlight_state();
+        if self.layout_search != search {
+            self.layout.clear();
+            self.layout_search = search.clone();
+        }
         let resize = self.layout_width != width
             || self.layout_scale != scale
             || self.layout_theme != Some(theme)
@@ -19356,6 +19957,7 @@ impl CacheChat {
                         message_scale,
                         self.large_emoji,
                         unread_index,
+                        search.as_ref(),
                     );
                     measured.push(album.clone());
                     measured
@@ -19374,6 +19976,7 @@ impl CacheChat {
                         message_scale,
                         self.large_emoji,
                         unread_index,
+                        search.as_ref(),
                     ));
                     index += 1;
                 }
@@ -21303,6 +21906,12 @@ impl eframe::App for CacheChat {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.initialize_tray(ctx);
         self.handle_tray_actions(ctx);
+        if !self.recents_loaded
+            && let Some(storage) = frame.storage_mut()
+        {
+            self.global_recents = eframe::get_value(storage, SEARCH_RECENTS_KEY).unwrap_or_default();
+            self.recents_loaded = true;
+        }
         if !self.window_position_checked {
             crate::layout::restore_visible_window(ctx, frame);
             self.window_position_checked = true;
@@ -21672,6 +22281,7 @@ impl eframe::App for CacheChat {
                 auto_lock_duration: self.auto_lock_duration,
             },
         );
+        eframe::set_value(storage, SEARCH_RECENTS_KEY, &self.global_recents);
     }
 }
 

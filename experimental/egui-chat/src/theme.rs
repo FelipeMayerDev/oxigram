@@ -392,6 +392,13 @@ pub struct Palette {
     /// #EC3942 — `msgServiceBadFg`; the failed-send "!" mark.
     #[serde(deserialize_with = "color")]
     pub send_failed_fg: Color32,
+    /// #3585D44C — translucent tint behind search matches in bubbles and list
+    /// rows; egui-only, no st:: role.
+    #[serde(deserialize_with = "color")]
+    pub search_highlight_bg: Color32,
+    /// #3585D4 — solid accent behind the active search match; egui-only.
+    #[serde(deserialize_with = "color")]
+    pub search_highlight_active_bg: Color32,
 }
 
 impl Default for Palette {
@@ -774,6 +781,8 @@ pub const DEFAULT_THEME: Theme = Theme {
         selection_bar_bg: Color32::from_rgb(0x17, 0x21, 0x2B),
         selection_bar_fg: Color32::from_rgb(0xF5, 0xF5, 0xF5),
         send_failed_fg: Color32::from_rgb(0xEC, 0x39, 0x42),
+        search_highlight_bg: Color32::from_rgba_unmultiplied_const(0x35, 0x85, 0xD4, 0x4C),
+        search_highlight_active_bg: Color32::from_rgb(0x35, 0x85, 0xD4),
     },
     metrics: Metrics {
         top_bar_height: 54.0,

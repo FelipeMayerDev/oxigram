@@ -16277,17 +16277,40 @@ impl CacheChat {
         let mut rotation = self.media_viewer_transform.rotation;
         let mut flipped = self.media_viewer_transform.flipped;
 
-        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft))
+        if self.consume_shortcut(ctx, crate::shortcuts::ShortcutAction::MediaViewerPrevious)
             && let Some(previous) = previous
         {
             self.media_viewer = Some(previous);
             return;
         }
-        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight))
+        if self.consume_shortcut(ctx, crate::shortcuts::ShortcutAction::MediaViewerNext)
             && let Some(next) = next
         {
             self.media_viewer = Some(next);
             return;
+        }
+        if self.consume_shortcut(ctx, crate::shortcuts::ShortcutAction::ZoomIn) {
+            let new_zoom = (zoom * 1.25).min(6.0);
+            offset *= new_zoom / zoom;
+            zoom = new_zoom;
+        }
+        if self.consume_shortcut(ctx, crate::shortcuts::ShortcutAction::ZoomOut) {
+            let new_zoom = (zoom / 1.25).max(1.0);
+            offset *= new_zoom / zoom;
+            zoom = new_zoom;
+        }
+        if self.consume_shortcut(ctx, crate::shortcuts::ShortcutAction::ZoomReset) {
+            zoom = 1.0;
+            offset = egui::Vec2::ZERO;
+        }
+        if self.consume_shortcut(ctx, crate::shortcuts::ShortcutAction::MediaViewerRotate) {
+            rotation = (rotation + 1) % 4;
+        }
+        if self.consume_shortcut(ctx, crate::shortcuts::ShortcutAction::MediaViewerFlip) {
+            flipped = !flipped;
+        }
+        if self.consume_shortcut(ctx, crate::shortcuts::ShortcutAction::MediaViewerFullscreen) {
+            self.notify("Fullscreen media viewer is not implemented yet.");
         }
 
         // ⋮ menu picks accumulate here: applying the photo actions needs
@@ -24544,6 +24567,160 @@ impl eframe::App for CacheChat {
         if mark_read && let Some(peer) = self.peer {
             self.mark_read(peer);
         }
+        let mark_unread = can_use_global_shortcut
+            && !self.contacts_open
+            && self.peer.is_some()
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::MarkUnread);
+        if mark_unread && let Some(peer) = self.peer {
+            if self.connected {
+                let _ = self.request.send(Request::Unread(peer));
+            } else {
+                self.notify("Connect to mark this conversation as unread.");
+            }
+        }
+        let close_chat = can_use_global_shortcut
+            && !self.contacts_open
+            && self.peer.is_some()
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::CloseChat);
+        if close_chat {
+            self.peer = None;
+            self.info_open = false;
+            self.chat_menu_open = false;
+        }
+        let toggle_night_mode = can_use_global_shortcut
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::ToggleNightMode);
+        if toggle_night_mode {
+            self.set_night_mode(ui.ctx(), !self.night_mode);
+        }
+        let toggle_mute_chat = can_use_global_shortcut
+            && !self.contacts_open
+            && self.peer.is_some()
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::ToggleMuteChat);
+        if toggle_mute_chat && let Some(peer) = self.peer {
+            if let Some(muted) = self.dialogs.iter().find(|row| row.id == peer).map(|row| row.muted) {
+                if self.connected {
+                    let _ = self.request.send(Request::Mute {
+                        peer,
+                        mute_until: if muted { 0 } else { i32::MAX },
+                    });
+                } else {
+                    self.notify("Connect to change notification settings.");
+                }
+            }
+        }
+        let toggle_pin_chat = can_use_global_shortcut
+            && !self.contacts_open
+            && self.peer.is_some()
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::TogglePinChat);
+        if toggle_pin_chat && let Some(peer) = self.peer {
+            if let Some(pinned) = self.dialogs.iter().find(|row| row.id == peer).map(|row| row.pinned) {
+                if self.connected {
+                    let _ = self.request.send(Request::PinDialog {
+                        peer,
+                        pinned: !pinned,
+                    });
+                } else {
+                    self.notify("Connect to pin or unpin this conversation.");
+                }
+            }
+        }
+        let archive_chat = can_use_global_shortcut
+            && !self.contacts_open
+            && self.peer.is_some()
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::ArchiveChat);
+        if archive_chat && let Some(peer) = self.peer {
+            if let Some(archived) = self.dialogs.iter().find(|row| row.id == peer).map(|row| row.archived) {
+                if self.connected {
+                    let _ = self.request.send(Request::Archive {
+                        peer,
+                        archived: !archived,
+                    });
+                } else {
+                    self.notify("Connect to archive or unarchive this conversation.");
+                }
+            }
+        }
+        let show_settings = can_use_global_shortcut
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::ShowSettings);
+        if show_settings {
+            self.clear_settings_sections();
+            self.settings_open = true;
+            self.settings_home = true;
+        }
+        let show_shortcuts = can_use_global_shortcut
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::ShowShortcuts);
+        if show_shortcuts {
+            self.shortcuts_open = true;
+        }
+        let toggle_emoji = can_use_global_shortcut
+            && !self.contacts_open
+            && self.peer.is_some()
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::ToggleEmojiPanel);
+        if toggle_emoji {
+            self.picker.open(self.connected, &self.request);
+            self.picker_fixture_popup = true;
+        }
+        let show_scheduled = can_use_global_shortcut
+            && !self.contacts_open
+            && self.peer.is_some()
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::ShowScheduled);
+        if show_scheduled {
+            self.scheduled_window_open = true;
+        }
+        let record_voice = can_use_global_shortcut
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::RecordVoice);
+        if record_voice {
+            self.notify("Use the microphone button in the composer to record a voice message.");
+        }
+        let attach_file = can_use_global_shortcut
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::AttachFile);
+        if attach_file {
+            self.notify("Use the attach button in the composer to attach files.");
+        }
+        let media_play_pause = can_use_global_shortcut
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::MediaPlayPause);
+        if media_play_pause {
+            if let Some((key, _)) = self.audio_playing.as_ref().map(|(k, _)| (*k, ())) {
+                self.toggle_audio(key, ui.ctx());
+            } else {
+                self.notify("No audio is currently playing.");
+            }
+        }
+        let media_previous = can_use_global_shortcut
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::MediaPrevious);
+        if media_previous {
+            self.notify("Music queue navigation is not implemented yet.");
+        }
+        let media_next = can_use_global_shortcut
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::MediaNext);
+        if media_next {
+            self.notify("Music queue navigation is not implemented yet.");
+        }
+        let zoom_in = can_use_global_shortcut
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::ZoomIn);
+        let zoom_out = can_use_global_shortcut
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::ZoomOut);
+        let zoom_reset = can_use_global_shortcut
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::ZoomReset);
+        if zoom_in || zoom_out || zoom_reset {
+            let scales = crate::theme::INTERFACE_SCALES;
+            let next_scale = if zoom_reset {
+                100
+            } else {
+                let pos = scales
+                    .iter()
+                    .position(|s| *s == self.interface_scale)
+                    .unwrap_or(3);
+                if zoom_in {
+                    scales[(pos + 1).min(scales.len() - 1)]
+                } else {
+                    scales[pos.saturating_sub(1)]
+                }
+            };
+            self.interface_scale = next_scale;
+            self.interface_scale_preference = Some(next_scale);
+            crate::theme::set_user_interface_scale(ui.ctx(), next_scale);
+        }
         let show_chat_menu = can_use_global_shortcut
             && !self.contacts_open
             && self.peer.is_some()
@@ -24568,6 +24745,37 @@ impl eframe::App for CacheChat {
             self.navigate_folder(-1);
         } else if next_folder {
             self.navigate_folder(1);
+        }
+        let show_all_chats = can_use_global_shortcut
+            && !self.contacts_open
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::ShowAllChats);
+        if show_all_chats {
+            self.archived = false;
+            self.active_folder = None;
+            self.filter();
+        }
+        let folder_shortcut = if can_use_global_shortcut && !self.contacts_open {
+            [
+                (crate::shortcuts::ShortcutAction::ShowFolder1, 0usize),
+                (crate::shortcuts::ShortcutAction::ShowFolder2, 1),
+                (crate::shortcuts::ShortcutAction::ShowFolder3, 2),
+                (crate::shortcuts::ShortcutAction::ShowFolder4, 3),
+                (crate::shortcuts::ShortcutAction::ShowFolder5, 4),
+                (crate::shortcuts::ShortcutAction::ShowFolder6, 5),
+            ]
+            .into_iter()
+            .find_map(|(action, idx)| self.consume_shortcut(ui.ctx(), action).then_some(idx))
+        } else {
+            None
+        };
+        if let Some(idx) = folder_shortcut {
+            if let Some(folder) = self.folders.get(idx) {
+                self.archived = false;
+                self.active_folder = Some(folder.id);
+                self.filter();
+            } else {
+                self.notify("Folder is not configured.");
+            }
         }
         let number_shortcut = if can_use_global_shortcut && !self.contacts_open {
             [
@@ -24606,13 +24814,26 @@ impl eframe::App for CacheChat {
                 self.enter_global_search();
             }
         }
+        let search_in_chat = can_use_global_shortcut
+            && !self.contacts_open
+            && self.peer.is_some()
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::SearchInChat);
+        if search_in_chat {
+            self.open_message_search();
+        }
         let can_navigate_chat = can_use_global_shortcut;
         let previous_chat = can_navigate_chat
             && (self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::PreviousChatAlt)
-                || self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::PreviousChatPage));
+                || self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::PreviousChatPage)
+                || self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::PreviousChatTab));
         let next_chat = can_navigate_chat
             && (self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::NextChatAlt)
-                || self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::NextChatPage));
+                || self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::NextChatPage)
+                || self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::NextChatTab));
+        let previous_unread = can_navigate_chat
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::PreviousUnreadChat);
+        let next_unread = can_navigate_chat
+            && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::NextUnreadChat);
         let first_chat = can_navigate_chat
             && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::FirstChat);
         let last_chat = can_navigate_chat
@@ -24621,6 +24842,31 @@ impl eframe::App for CacheChat {
             self.navigate_chat_to_edge(false);
         } else if last_chat {
             self.navigate_chat_to_edge(true);
+        } else if previous_unread || next_unread {
+            let step: isize = if previous_unread { -1 } else { 1 };
+            let unread_indices: Vec<usize> = self
+                .filtered
+                .iter()
+                .copied()
+                .filter(|idx| self.dialogs[*idx].unread > 0)
+                .collect();
+            if unread_indices.is_empty() {
+                self.notify("No unread conversations.");
+            } else {
+                let current_pos = self.peer.and_then(|peer| {
+                    unread_indices
+                        .iter()
+                        .position(|idx| self.dialogs[*idx].id == peer)
+                });
+                let target_pos = current_pos.map_or(
+                    if step > 0 { 0 } else { unread_indices.len() - 1 },
+                    |pos| (pos as isize + step).rem_euclid(unread_indices.len() as isize) as usize,
+                );
+                let peer = self.dialogs[unread_indices[target_pos]].id;
+                if self.peer != Some(peer) {
+                    self.open(peer);
+                }
+            }
         } else if previous_chat {
             self.navigate_chat(-1);
         } else if next_chat {

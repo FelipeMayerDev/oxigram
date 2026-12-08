@@ -16,6 +16,7 @@ mod confirmation_dialog;
 #[cfg(target_os = "linux")]
 mod chat_playback;
 mod theme;
+mod visual_v2;
 mod icons;
 mod layout;
 mod notifications;
@@ -139,6 +140,8 @@ fn main() -> eframe::Result {
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
     let settings_fixture = std::env::args().any(|arg| arg == "--fixture-settings");
     let light_theme_fixture = std::env::args().any(|arg| arg == "--fixture-light-theme");
+    let visual_v2_flag = std::env::args().any(|arg| arg == "--visual-v2");
+    let visual_v2_fixture = std::env::args().any(|arg| arg == "--fixture-visual-v2");
     let settings_sections_fixture = std::env::args()
         .any(|arg| arg == "--fixture-settings-sections");
     let settings_language_fixture = std::env::args()
@@ -244,6 +247,8 @@ fn main() -> eframe::Result {
         || sticker_picker_fixture
         || send_states_fixture
         || light_theme_fixture
+        || visual_v2_flag
+        || visual_v2_fixture
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
     let title = if group_creator_fixture {
@@ -254,6 +259,8 @@ fn main() -> eframe::Result {
         "Oxigram · egui · enquete de demonstração"
     } else if light_theme_fixture {
         "Oxigram · egui · tema claro de demonstração"
+    } else if visual_v2_fixture {
+        "Oxigram · egui · Visual v2 preview"
     } else if locale_formatting_fixture {
         "Oxigram · egui · prévia de formatação de locale"
     } else if about_fixture {
@@ -381,6 +388,8 @@ fn main() -> eframe::Result {
         "app.oxigram.egui.poll-composer-preview"
     } else if light_theme_fixture {
         "app.oxigram.egui.light-theme-preview"
+    } else if visual_v2_fixture {
+        "app.oxigram.egui.visual-v2-preview"
     } else if about_fixture {
         "app.oxigram.egui.about-preview"
     } else if scheduled_message_fixture {
@@ -555,7 +564,7 @@ fn main() -> eframe::Result {
                         include_muted_chats: false,
                         ..Default::default()
                     }
-                } else if proxy_settings_fixture || tray_menu_fixture {
+                } else if proxy_settings_fixture || tray_menu_fixture || visual_v2_fixture {
                     layout::Preferences::default()
                 } else {
                     cc.storage
@@ -570,6 +579,14 @@ fn main() -> eframe::Result {
                 let preferences = if light_theme_fixture {
                     layout::Preferences {
                         night_mode: false,
+                        ..preferences
+                    }
+                } else {
+                    preferences
+                };
+                let preferences = if visual_v2_flag || visual_v2_fixture {
+                    layout::Preferences {
+                        visual_v2: true,
                         ..preferences
                     }
                 } else {
@@ -659,6 +676,7 @@ fn main() -> eframe::Result {
                     group_creator_fixture,
                     channel_creator_fixture,
                     light_theme_fixture,
+                    visual_v2_fixture,
                 )))
             } else {
                 Ok(Box::new(Chat::new(ctx, auto_bench)))

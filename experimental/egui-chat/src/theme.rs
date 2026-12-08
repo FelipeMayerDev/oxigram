@@ -1165,6 +1165,10 @@ fn night_mode_id() -> Id {
     Id::unique("oxigram-night-mode")
 }
 
+fn visual_v2_id() -> Id {
+    Id::unique("oxigram-visual-v2")
+}
+
 /// True while the night palette is active. The app ships dark-first, so a
 /// cold context (fixtures, tests) reads as night.
 pub fn night(ctx: &Context) -> bool {
@@ -1172,11 +1176,42 @@ pub fn night(ctx: &Context) -> bool {
         .unwrap_or(true)
 }
 
-/// Hot-swaps the palette between the night and day themes. The user
-/// interface scale preference is carried over, mirroring the watcher.
+/// True while Visual v2 (Telegram Web K `rounded-sections`) is active.
+/// Defaults to `false` so Classic v1 remains the cold-context default.
+pub fn is_visual_v2(ctx: &Context) -> bool {
+    ctx.data(|data| data.get_temp::<bool>(visual_v2_id()))
+        .unwrap_or(false)
+}
+
+/// Resolves the canonical theme for `(night, visual_v2)` before user scale overrides.
+pub fn resolve_theme(night: bool, visual_v2: bool) -> Theme {
+    match (visual_v2, night) {
+        (false, true) => DEFAULT_THEME,
+        (false, false) => LIGHT_THEME,
+        (true, true) => crate::visual_v2::WEB_V2_NIGHT_THEME,
+        (true, false) => crate::visual_v2::WEB_V2_DAY_THEME,
+    }
+}
+
+/// Hot-swaps between Classic v1 (`false`) and Visual v2 (`true`), preserving
+/// the active night/day mode and user interface scale preference.
+pub fn set_visual_v2(ctx: &Context, enabled: bool) {
+    ctx.data_mut(|data| data.insert_temp(visual_v2_id(), enabled));
+    let mut theme = resolve_theme(night(ctx), enabled);
+    if let Some(scale) = ctx.data(|data| data.get_temp::<u32>(user_interface_scale_id())) {
+        theme.metrics.interface_scale = scale;
+    }
+    ctx.data_mut(|data| {
+        data.insert_temp(Id::NULL, theme);
+    });
+    apply(ctx, theme);
+}
+
+/// Hot-swaps the palette between the night and day themes. Both `visual_v2`
+/// and the user interface scale preference are carried over.
 pub fn set_night(ctx: &Context, night: bool) {
     ctx.data_mut(|data| data.insert_temp(night_mode_id(), night));
-    let mut theme = if night { DEFAULT_THEME } else { LIGHT_THEME };
+    let mut theme = resolve_theme(night, is_visual_v2(ctx));
     if let Some(scale) = ctx.data(|data| data.get_temp::<u32>(user_interface_scale_id())) {
         theme.metrics.interface_scale = scale;
     }
@@ -1243,6 +1278,11 @@ impl Watcher {
     }
 
     pub fn poll(&mut self, ctx: &Context) {
+        if is_visual_v2(ctx) {
+            // `theme.json` holds Classic v1 tdesktop tokens; don't clobber an
+            // active Visual v2 session during `--dev`.
+            return;
+        }
         let now = Instant::now();
         if now < self.next_check {
             ctx.request_repaint_after(self.next_check - now);
@@ -1459,5 +1499,84 @@ mod tests {
         set_night(&ctx, true);
         assert_eq!(current(&ctx).colors.window_bg, DEFAULT_THEME.colors.window_bg);
         assert_eq!(current(&ctx).metrics.interface_scale, 200);
+    }
+
+    #[test]
+    fn visual_v2_defaults_to_false_and_preserves_classic_theme() {
+        let ctx = Context::default();
+        assert!(!is_visual_v2(&ctx));
+        assert!(night(&ctx));
+        assert_eq!(current(&ctx), DEFAULT_THEME);
+        assert_eq!(resolve_theme(true, false), DEFAULT_THEME);
+        assert_eq!(resolve_theme(false, false), LIGHT_THEME);
+
+        crate::visual_v2::WEB_V2_NIGHT_THEME.validate().unwrap();
+        crate::visual_v2::WEB_V2_DAY_THEME.validate().unwrap();
+    }
+
+    #[test]
+    fn set_visual_v2_hot_swaps_night_and_day_themes() {
+        let ctx = Context::default();
+        set_visual_v2(&ctx, true);
+        assert!(is_visual_v2(&ctx));
+        assert_eq!(current(&ctx), crate::visual_v2::WEB_V2_NIGHT_THEME);
+        assert_eq!(
+            current(&ctx).colors.window_bg,
+            Color32::from_rgb(0x21, 0x21, 0x21)
+        );
+        assert_eq!(
+            current(&ctx).colors.msg_out_bg,
+            Color32::from_rgb(0x87, 0x74, 0xE1)
+        );
+
+        set_night(&ctx, false);
+        assert!(is_visual_v2(&ctx));
+        assert!(!night(&ctx));
+        assert_eq!(current(&ctx), crate::visual_v2::WEB_V2_DAY_THEME);
+
+        set_visual_v2(&ctx, false);
+        assert!(!is_visual_v2(&ctx));
+        assert_eq!(current(&ctx), LIGHT_THEME);
+
+        set_night(&ctx, true);
+        set_visual_v2(&ctx, true);
+        assert_eq!(current(&ctx), crate::visual_v2::WEB_V2_NIGHT_THEME);
+        set_visual_v2(&ctx, false);
+        assert_eq!(current(&ctx), DEFAULT_THEME);
+    }
+
+    #[test]
+    fn set_night_preserves_visual_v2_and_interface_scale() {
+        let ctx = Context::default();
+        set_user_interface_scale(&ctx, 175);
+        set_visual_v2(&ctx, true);
+        assert!(is_visual_v2(&ctx));
+        assert_eq!(current(&ctx).metrics.interface_scale, 175);
+        assert_eq!(
+            current(&ctx).colors.history_bg,
+            crate::visual_v2::WEB_V2_NIGHT_THEME.colors.history_bg
+        );
+
+        set_night(&ctx, false);
+        assert!(is_visual_v2(&ctx));
+        assert!(!night(&ctx));
+        assert_eq!(
+            current(&ctx).colors.history_bg,
+            crate::visual_v2::WEB_V2_DAY_THEME.colors.history_bg
+        );
+        assert_eq!(
+            current(&ctx).colors.msg_out_bg,
+            crate::visual_v2::WEB_V2_DAY_THEME.colors.msg_out_bg
+        );
+        assert_eq!(current(&ctx).metrics.interface_scale, 175);
+
+        set_night(&ctx, true);
+        assert!(is_visual_v2(&ctx));
+        assert!(night(&ctx));
+        assert_eq!(
+            current(&ctx).colors.window_bg,
+            crate::visual_v2::WEB_V2_NIGHT_THEME.colors.window_bg
+        );
+        assert_eq!(current(&ctx).metrics.interface_scale, 175);
     }
 }

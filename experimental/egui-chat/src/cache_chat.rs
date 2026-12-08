@@ -7153,7 +7153,7 @@ fn settings_nav_items() -> &'static [(&'static str, Icon, &'static str, &'static
             "settings-nav-chat",
             Icon::Animations,
             "Chat Settings",
-            "chat settings appearance wallpaper interface scale message text size large emoji",
+            "chat settings appearance wallpaper interface scale message text size large emoji visual v2 telegram web rounded",
         ),
         (
             "settings-nav-language",
@@ -8438,6 +8438,8 @@ pub struct CacheChat {
     interface_scale: u32,
     interface_scale_preference: Option<u32>,
     night_mode: bool,
+    visual_v2: bool,
+    visual_v2_fixture: bool,
     large_emoji: bool,
     confirm_logout: bool,
     signing_out: bool,
@@ -8849,6 +8851,7 @@ impl CacheChat {
         group_creator_fixture: bool,
         channel_creator_fixture: bool,
         light_theme_fixture: bool,
+        visual_v2_fixture: bool,
     ) -> Self {
         let mut shortcut_bindings = if shortcut_editor_fixture {
             BTreeMap::new()
@@ -8868,6 +8871,11 @@ impl CacheChat {
         let interface_scale_preference = preferences
             .interface_scale
             .filter(|scale| crate::theme::INTERFACE_SCALES.contains(scale));
+        if let Some(scale) = interface_scale_preference {
+            crate::theme::set_user_interface_scale(ctx, scale);
+        }
+        crate::theme::set_night(ctx, preferences.night_mode);
+        crate::theme::set_visual_v2(ctx, preferences.visual_v2);
         let interface_scale = interface_scale_preference
             .unwrap_or_else(|| crate::theme::current(ctx).metrics.interface_scale);
         let auto_lock_duration = if passcode_autolock_fixture {
@@ -8886,10 +8894,6 @@ impl CacheChat {
                 .map_or("US", |country| country.iso)
         }
         .to_owned();
-        if let Some(scale) = interface_scale_preference {
-            crate::theme::set_user_interface_scale(ctx, scale);
-        }
-        crate::theme::set_night(ctx, preferences.night_mode);
         let synthetic_fixture = pinned_fixture
             || document_fixture
             || poll_fixture
@@ -8964,7 +8968,8 @@ impl CacheChat {
             || sender_avatars_fixture
             || album_voice_fixture
             || group_creator_fixture
-            || channel_creator_fixture;        let sticker_fixture_without_isolated_home = sticker_history_fixture
+            || channel_creator_fixture
+            || visual_v2_fixture;        let sticker_fixture_without_isolated_home = sticker_history_fixture
             && std::env::var_os("OXIGRAM_HOME").is_none();
         let local_cache_root = if viewer_filmstrip_fixture {
             Some(viewer_filmstrip_cache_root())
@@ -9014,6 +9019,7 @@ impl CacheChat {
             || settings_language_fixture
             || send_states_fixture
             || sender_avatars_fixture
+            || visual_v2_fixture
         {
             None
         } else {
@@ -9238,7 +9244,8 @@ impl CacheChat {
                 || my_account_fixture
                 || passcode_settings_fixture
                 || settings_sections_fixture
-                || settings_language_fixture,
+                || settings_language_fixture
+                || visual_v2_fixture,
             settings_search: String::new(),
             settings_home: settings_sections_fixture,
             settings_account: my_account_fixture,
@@ -9343,6 +9350,8 @@ impl CacheChat {
             interface_scale,
             interface_scale_preference,
             night_mode: preferences.night_mode,
+            visual_v2: preferences.visual_v2,
+            visual_v2_fixture,
             large_emoji: preferences.large_emoji,
             confirm_logout: false,
             signing_out: false,
@@ -9598,7 +9607,7 @@ impl CacheChat {
                     },
                 );
             }
-        } else if responsive_columns_fixture {
+        } else if responsive_columns_fixture || visual_v2_fixture {
             let (dialog, history, pinned) = pinned_fixture_data();
             let mut marina = dialog.clone();
             marina.id = -72;
@@ -19740,135 +19749,222 @@ impl CacheChat {
                         } else if self.settings_advanced {
                             self.advanced_settings_contents(ui, &theme);
                         } else {
-                        egui::Frame::new()
-                            .fill(theme.colors.filter_input_inactive_bg)
-                            .stroke(egui::Stroke::new(1.0, theme.colors.border))
-                            .corner_radius(10)
-                            .inner_margin(egui::Margin::same(18))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    egui::RichText::new("Interface Scale")
-                                        .size(15.0)
-                                        .strong(),
-                                );
-                                ui.add_space(4.0);
-                                ui.label(
-                                    egui::RichText::new(
-                                        "Choose the size of controls and other interface elements.",
-                                    )
-                                    .color(theme.colors.dialogs_text_fg),
-                                );
-                                ui.add_space(12.0);
-                                egui::Grid::new("interface-scale-options")
-                                    .num_columns(6)
-                                    .spacing(vec2(6.0, 6.0))
-                                    .show(ui, |ui| {
-                                        for (index, scale) in crate::theme::INTERFACE_SCALES
-                                            .into_iter()
-                                            .enumerate()
-                                        {
-                                            let button = egui::Button::new(format!("{scale}%"))
-                                                .selected(self.interface_scale == scale)
-                                                .corner_radius(7);
-                                            if ui
-                                                .add_sized(vec2(55.0, 34.0), button)
-                                                .clicked()
-                                            {
-                                                self.interface_scale = scale;
-                                                self.interface_scale_preference = Some(scale);
-                                                crate::theme::set_user_interface_scale(
-                                                    ui.ctx(),
-                                                    scale,
+                            egui::ScrollArea::vertical()
+                                .id_salt("chat-settings-scroll")
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| {
+                                    egui::Frame::new()
+                                        .fill(theme.colors.filter_input_inactive_bg)
+                                        .stroke(egui::Stroke::new(
+                                            1.0,
+                                            if self.visual_v2 {
+                                                theme.colors.window_active_text_fg
+                                            } else {
+                                                theme.colors.border
+                                            },
+                                        ))
+                                        .corner_radius(if self.visual_v2 { 16 } else { 10 })
+                                        .inner_margin(egui::Margin::same(18))
+                                        .show(ui, |ui| {
+                                            let mut desired_v2 = self.visual_v2;
+                                            let mut toggled = false;
+                                            ui.horizontal(|ui| {
+                                                if crate::visual_v2::v2_toggle_switch(
+                                                    ui,
+                                                    &mut desired_v2,
+                                                    theme.colors.window_active_text_fg,
+                                                    theme.colors.slider_bg_inactive,
+                                                )
+                                                .changed()
+                                                {
+                                                    toggled = true;
+                                                }
+                                                ui.add_space(8.0);
+                                                ui.vertical(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new("Visual v2")
+                                                            .size(15.0)
+                                                            .strong(),
+                                                    );
+                                                    ui.add_space(4.0);
+                                                    ui.label(
+                                                        egui::RichText::new(
+                                                            "Telegram Web 1:1 layout with floating rounded panels.",
+                                                        )
+                                                        .color(theme.colors.dialogs_text_fg),
+                                                    );
+                                                });
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        let button_label = if self.visual_v2 {
+                                                            "Visual v2: On"
+                                                        } else {
+                                                            "Visual v2: Off"
+                                                        };
+                                                        if crate::widgets::round_button(
+                                                            ui,
+                                                            button_label,
+                                                            self.visual_v2,
+                                                        )
+                                                        .clicked()
+                                                        {
+                                                            desired_v2 = !self.visual_v2;
+                                                            toggled = true;
+                                                        }
+                                                    },
                                                 );
+                                            });
+                                            if toggled {
+                                                self.set_visual_v2(ui.ctx(), desired_v2);
                                             }
-                                            if index % 6 == 5 {
-                                                ui.end_row();
-                                            }
-                                        }
-                                    });
-                                ui.add_space(16.0);
-                                ui.separator();
-                                ui.add_space(14.0);
-                                ui.label(
-                                    egui::RichText::new("Message Text Size")
-                                        .size(15.0)
-                                        .strong(),
-                                );
-                                ui.add_space(4.0);
-                                ui.label(
-                                    egui::RichText::new(
-                                        "Choose the size used for message text in your chats.",
-                                    )
-                                    .color(theme.colors.dialogs_text_fg),
-                                );
-                                ui.add_space(16.0);
-                                ui.horizontal(|ui| {
-                                    for size_option in crate::layout::MessageTextSize::OPTIONS {
-                                        let selected = self.message_text_size == size_option;
-                                        let button = egui::Button::new(size_option.label())
-                                            .selected(selected)
-                                            .corner_radius(7);
-                                        if ui.add_sized(vec2(76.0, 36.0), button).clicked() {
-                                            self.message_text_size = size_option;
-                                        }
-                                    }
+                                        });
+                                    ui.add_space(12.0);
+                                    egui::Frame::new()
+                                        .fill(theme.colors.filter_input_inactive_bg)
+                                        .stroke(egui::Stroke::new(1.0, theme.colors.border))
+                                        .corner_radius(if self.visual_v2 { 16 } else { 10 })
+                                        .inner_margin(egui::Margin::same(18))
+                                        .show(ui, |ui| {
+                                            ui.label(
+                                                egui::RichText::new("Interface Scale")
+                                                    .size(15.0)
+                                                    .strong(),
+                                            );
+                                            ui.add_space(4.0);
+                                            ui.label(
+                                                egui::RichText::new(
+                                                    "Choose the size of controls and other interface elements.",
+                                                )
+                                                .color(theme.colors.dialogs_text_fg),
+                                            );
+                                            ui.add_space(12.0);
+                                            egui::Grid::new("interface-scale-options")
+                                                .num_columns(6)
+                                                .spacing(vec2(6.0, 6.0))
+                                                .show(ui, |ui| {
+                                                    for (index, scale) in
+                                                        crate::theme::INTERFACE_SCALES
+                                                            .into_iter()
+                                                            .enumerate()
+                                                    {
+                                                        let button =
+                                                            egui::Button::new(format!("{scale}%"))
+                                                                .selected(
+                                                                    self.interface_scale == scale,
+                                                                )
+                                                                .corner_radius(7);
+                                                        if ui
+                                                            .add_sized(vec2(55.0, 34.0), button)
+                                                            .clicked()
+                                                        {
+                                                            self.interface_scale = scale;
+                                                            self.interface_scale_preference =
+                                                                Some(scale);
+                                                            crate::theme::set_user_interface_scale(
+                                                                ui.ctx(),
+                                                                scale,
+                                                            );
+                                                        }
+                                                        if index % 6 == 5 {
+                                                            ui.end_row();
+                                                        }
+                                                    }
+                                                });
+                                            ui.add_space(16.0);
+                                            ui.separator();
+                                            ui.add_space(14.0);
+                                            ui.label(
+                                                egui::RichText::new("Message Text Size")
+                                                    .size(15.0)
+                                                    .strong(),
+                                            );
+                                            ui.add_space(4.0);
+                                            ui.label(
+                                                egui::RichText::new(
+                                                    "Choose the size used for message text in your chats.",
+                                                )
+                                                .color(theme.colors.dialogs_text_fg),
+                                            );
+                                            ui.add_space(16.0);
+                                            ui.horizontal(|ui| {
+                                                for size_option in
+                                                    crate::layout::MessageTextSize::OPTIONS
+                                                {
+                                                    let selected =
+                                                        self.message_text_size == size_option;
+                                                    let button =
+                                                        egui::Button::new(size_option.label())
+                                                            .selected(selected)
+                                                            .corner_radius(7);
+                                                    if ui
+                                                        .add_sized(vec2(76.0, 36.0), button)
+                                                        .clicked()
+                                                    {
+                                                        self.message_text_size = size_option;
+                                                    }
+                                                }
+                                            });
+                                            ui.add_space(8.0);
+                                            let preview_size = self
+                                                .message_text_size
+                                                .scale(theme.typography.message)
+                                                * theme.typography.message;
+                                            ui.label(
+                                                egui::RichText::new("A quick message preview")
+                                                    .size(preview_size)
+                                                    .color(theme.colors.window_fg),
+                                            );
+                                            ui.add_space(18.0);
+                                            ui.separator();
+                                            ui.add_space(14.0);
+                                            ui.horizontal(|ui| {
+                                                let (toggle, response) = ui.allocate_exact_size(
+                                                    vec2(44.0, 24.0),
+                                                    egui::Sense::click(),
+                                                );
+                                                if response.clicked() {
+                                                    self.large_emoji = !self.large_emoji;
+                                                }
+                                                ui.painter().rect_filled(
+                                                    toggle,
+                                                    12,
+                                                    if self.large_emoji {
+                                                        theme.colors.window_active_text_fg
+                                                    } else {
+                                                        theme.colors.border
+                                                    },
+                                                );
+                                                let thumb_x = if self.large_emoji {
+                                                    toggle.right() - 12.0
+                                                } else {
+                                                    toggle.left() + 12.0
+                                                };
+                                                ui.painter().circle_filled(
+                                                    pos2(thumb_x, toggle.center().y),
+                                                    8.0,
+                                                    Color32::WHITE,
+                                                );
+                                                ui.add_space(8.0);
+                                                ui.vertical(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new("Large Emoji")
+                                                            .size(15.0)
+                                                            .strong(),
+                                                    );
+                                                    ui.add_space(4.0);
+                                                    ui.label(
+                                                        egui::RichText::new(
+                                                            "Show emoji-only messages at a larger size.",
+                                                        )
+                                                        .color(theme.colors.dialogs_text_fg),
+                                                    );
+                                                });
+                                            });
+                                        });
                                 });
-                                ui.add_space(8.0);
-                                let preview_size = self.message_text_size.scale(
-                                    theme.typography.message,
-                                ) * theme.typography.message;
-                                ui.label(
-                                    egui::RichText::new("A quick message preview")
-                                        .size(preview_size)
-                                        .color(theme.colors.window_fg),
-                                );
-                                ui.add_space(18.0);
-                                ui.separator();
-                                ui.add_space(14.0);
-                                ui.horizontal(|ui| {
-                                    let (toggle, response) = ui.allocate_exact_size(
-                                        vec2(44.0, 24.0),
-                                        egui::Sense::click(),
-                                    );
-                                    if response.clicked() {
-                                        self.large_emoji = !self.large_emoji;
-                                    }
-                                    ui.painter().rect_filled(
-                                        toggle,
-                                        12,
-                                        if self.large_emoji {
-                                            theme.colors.window_active_text_fg
-                                        } else {
-                                            theme.colors.border
-                                        },
-                                    );
-                                    let thumb_x = if self.large_emoji {
-                                        toggle.right() - 12.0
-                                    } else {
-                                        toggle.left() + 12.0
-                                    };
-                                    ui.painter().circle_filled(
-                                        pos2(thumb_x, toggle.center().y),
-                                        8.0,
-                                        Color32::WHITE,
-                                    );
-                                    ui.add_space(8.0);
-                                    ui.vertical(|ui| {
-                                        ui.label(
-                                            egui::RichText::new("Large Emoji")
-                                                .size(15.0)
-                                                .strong(),
-                                        );
-                                        ui.add_space(4.0);
-                                        ui.label(
-                                            egui::RichText::new(
-                                                "Show emoji-only messages at a larger size.",
-                                            )
-                                            .color(theme.colors.dialogs_text_fg),
-                                        );
-                                    });
-                                });
-                            });
                         }
             });
         if notification_preferences_changed && !self.notifications_fixture {
@@ -23050,6 +23146,19 @@ impl CacheChat {
     fn set_night_mode(&mut self, ctx: &egui::Context, night: bool) {
         self.night_mode = night;
         crate::theme::set_night(ctx, night);
+        self.layout_theme = None;
+        ctx.request_repaint();
+    }
+
+    /// Live-toggles Visual v2 (Telegram Web K `rounded-sections` mode),
+    /// invalidating cached bubble measurements and refreshing the wallpaper.
+    fn set_visual_v2(&mut self, ctx: &egui::Context, enabled: bool) {
+        self.visual_v2 = enabled;
+        crate::theme::set_visual_v2(ctx, enabled);
+        self.layout_theme = None;
+        self.layout.clear();
+        self.wallpaper = Some(appearance::wallpaper_texture(ctx, self.wallpaper_index));
+        ctx.request_repaint();
     }
 
     fn pinned_bar(&mut self, ui: &mut Ui) {
@@ -27301,6 +27410,7 @@ impl eframe::App for CacheChat {
             || self.proxy_settings_fixture
             || self.notifications_fixture
             || self.tray_menu_fixture
+            || self.visual_v2_fixture
         {
             return;
         }
@@ -27314,6 +27424,7 @@ impl eframe::App for CacheChat {
                 wallpaper_pattern: self.wallpaper_pattern,
                 wallpaper_index: self.wallpaper_index,
                 night_mode: self.night_mode,
+                visual_v2: self.visual_v2,
                 emoji_recents: self.emoji_recents.clone(),
                 emoji_skin_tone: self.emoji_skin_tone,
                 interface_scale: self.interface_scale_preference,
@@ -27694,5 +27805,74 @@ mod tests {
             })
             .contains("30 s")
         );
+    }
+
+    #[test]
+    fn settings_nav_chat_matches_visual_v2_keywords() {
+        let chat_item = settings_nav_items()
+            .iter()
+            .find(|(id, _, _, _)| *id == "settings-nav-chat")
+            .expect("settings-nav-chat item");
+        assert!(chat_item.3.contains("visual v2"));
+        assert!(chat_item.3.contains("telegram web"));
+    }
+
+    #[derive(Default)]
+    struct MapStorage(std::collections::HashMap<String, String>);
+
+    impl eframe::Storage for MapStorage {
+        fn get_string(&self, key: &str) -> Option<String> {
+            self.0.get(key).cloned()
+        }
+        fn set_string(&mut self, key: &str, value: String) {
+            self.0.insert(key.to_owned(), value);
+        }
+        fn remove_string(&mut self, key: &str) {
+            self.0.remove(key);
+        }
+        fn flush(&mut self) {}
+    }
+
+    #[test]
+    fn cache_chat_toggles_and_persists_visual_v2_while_invalidating_bubble_layout() {
+        let ctx = egui::Context::default();
+        let mut app = CacheChat::new(
+            &ctx,
+            false,
+            false,
+            crate::layout::Preferences::default(),
+            true, // pinned_fixture (offline synthetic fixture, still persists when not excluded)
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false,
+        );
+        assert!(!app.visual_v2);
+        assert!(!crate::theme::is_visual_v2(&ctx));
+        assert_eq!(crate::theme::current(&ctx), crate::theme::DEFAULT_THEME);
+
+        app.layout_theme = Some(crate::theme::DEFAULT_THEME);
+        app.set_visual_v2(&ctx, true);
+        assert!(app.visual_v2);
+        assert!(crate::theme::is_visual_v2(&ctx));
+        assert!(app.layout_theme.is_none());
+        assert_eq!(
+            crate::theme::current(&ctx),
+            crate::visual_v2::WEB_V2_NIGHT_THEME
+        );
+
+        let mut storage = MapStorage::default();
+        eframe::App::save(&mut app, &mut storage);
+        let saved: crate::layout::Preferences =
+            eframe::get_value(&storage, crate::layout::PREFERENCES_KEY).expect("saved preferences");
+        assert!(saved.visual_v2);
+
+        app.set_visual_v2(&ctx, false);
+        assert!(!app.visual_v2);
+        assert!(!crate::theme::is_visual_v2(&ctx));
+        assert_eq!(crate::theme::current(&ctx), crate::theme::DEFAULT_THEME);
     }
 }

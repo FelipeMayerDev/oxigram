@@ -1372,6 +1372,19 @@ enum Request {
         data: String,
     },
     PhotoReactions(i64),
+    /// Who reacted to a message, with the reaction each one gave.
+    WhoReacted {
+        peer: i64,
+        id: i32,
+    },
+    /// Install a sticker set (`archived` puts it in the archive).
+    StickerSetInstall {
+        short_name: String,
+        archived: bool,
+    },
+    StickerSetUninstall {
+        short_name: String,
+    },
     ExportPhoto(MediaKey, PhotoOutput),
     MessageLink(MediaKey),
     Report {
@@ -1946,6 +1959,12 @@ enum Update {
         rows: Result<Vec<MessageRow>, String>,
     },
     PhotoReactions(i64, Result<Vec<String>, String>),
+    WhoReacted {
+        peer: i64,
+        id: i32,
+        result: Result<Vec<chats::ReactionPeer>, String>,
+    },
+    StickerSetManaged(Result<(), String>),
     PhotoExport(MediaKey, Result<PhotoExport, String>),
     MessageLink(Result<String, String>),
     ButtonAnswer(Result<actions::ButtonAnswer, String>),
@@ -4447,7 +4466,10 @@ fn worker(
                 | Request::DiscussionRoot { .. }
                 | Request::PollVote { .. }
                 | Request::CreateGroup { .. }
-                | Request::CreateChannel { .. } => continue,
+                | Request::CreateChannel { .. }
+                | Request::WhoReacted { .. }
+                | Request::StickerSetInstall { .. }
+                | Request::StickerSetUninstall { .. } => continue,
                 Request::Image { key, original } => Update::Image(
                     key,
                     profile
@@ -5249,6 +5271,8 @@ fn online_worker(
                             sets.into_iter()
                                 .map(|set| PickerStickerSet {
                                     title: set.title,
+                                    short_name: set.short_name,
+                                    archived: set.archived,
                                     items: set.items.into_iter().map(Arc::new).collect(),
                                 })
                                 .collect()
@@ -5366,6 +5390,35 @@ fn online_worker(
                     }
                     .await;
                     sink.publish(Update::PhotoReactions(peer, result.map_err(live_error)));
+                });
+            }
+            Request::WhoReacted { peer, id } => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let result =
+                        online::who_reacted(&telegram, peer, id).await.map_err(live_error);
+                    sink.publish(Update::WhoReacted { peer, id, result });
+                });
+            }
+            Request::StickerSetInstall { short_name, archived } => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let result = actions::install_sticker_set(&telegram, &short_name, archived)
+                        .await
+                        .map_err(live_error);
+                    sink.publish(Update::StickerSetManaged(result));
+                });
+            }
+            Request::StickerSetUninstall { short_name } => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let result = actions::uninstall_sticker_set(&telegram, &short_name)
+                        .await
+                        .map_err(live_error);
+                    sink.publish(Update::StickerSetManaged(result));
                 });
             }
             Request::DownloadDocument(key, cancel) => {
@@ -7109,6 +7162,11 @@ impl MessageStash {
 struct PickerStickerSet {
     /// `None` for the server-side recent stickers ("Usados recentemente").
     title: Option<String>,
+    /// The set's server short name, empty for the recent stickers; the
+    /// header affordance uses it to install or remove the set.
+    short_name: String,
+    /// The set sits in the archive; the header offers to restore it.
+    archived: bool,
     items: Vec<Arc<actions::ComposerMedia>>,
 }
 
@@ -7127,6 +7185,9 @@ struct PickerState {
     sticker_sets: Option<Vec<PickerStickerSet>>,
     sets_pending: bool,
     tone_row_open: bool,
+    /// Preview mode: the sticker tab renders the server-backed set list
+    /// offline, so screenshots show the manage affordances.
+    fixture_connected: bool,
 }
 
 impl PickerState {
@@ -7153,6 +7214,7 @@ impl PickerState {
             sticker_sets: None,
             sets_pending: false,
             tone_row_open: false,
+            fixture_connected: false,
         }
     }
 
@@ -7202,8 +7264,10 @@ impl PickerState {
         refocus_editor: &mut bool,
         emoji_recents: &mut Vec<String>,
         emoji_skin_tone: &mut u8,
-    ) {
+    ) -> Option<crate::photo_menu::StickerSetAction> {
         // `st::emojiPanWidth` / `st::defaultEmojiPan` (chat_helpers.style).
+        let mut chosen_set_action = None;
+        let connected = connected || self.fixture_connected;
         ui.set_min_width(PICKER_WIDTH);
         ui.set_max_width(PICKER_WIDTH);
         ui.set_max_height(PICKER_MAX_HEIGHT);
@@ -7415,15 +7479,38 @@ impl PickerState {
                             .show(ui, |ui| {
                                 for set in &sets {
                                     ui.add_space(6.0);
-                                    ui.label(
-                                        egui::RichText::new(
-                                            set.title.as_deref().unwrap_or("Usados recentemente"),
-                                        )
-                                        .small()
-                                        .color(
-                                            crate::theme::current(ui.ctx()).colors.dialogs_text_fg,
-                                        ),
-                                    );
+                                    let set_id = ui.make_persistent_id((
+                                        "sticker-set",
+                                        set.short_name.clone(),
+                                    ));
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new(
+                                                set.title
+                                                    .as_deref()
+                                                    .unwrap_or("Usados recentemente"),
+                                            )
+                                            .small()
+                                            .color(crate::theme::current(ui.ctx())
+                                                .colors
+                                                .dialogs_text_fg),
+                                        );
+                                        if !set.short_name.is_empty() {
+                                            // The manage affordance: tdesktop's
+                                            // pack context menu (archive,
+                                            // restore, remove).
+                                            if let Some(action) = crate::photo_menu::
+                                                sticker_set_button(
+                                                ui,
+                                                set_id,
+                                                &set.short_name,
+                                                set.archived,
+                                            )
+                                            {
+                                                chosen_set_action = Some(action);
+                                            }
+                                        }
+                                    });
                                     let assets = set.items.clone();
                                     self.media_tiles(
                                         ui,
@@ -7493,6 +7580,7 @@ impl PickerState {
                 }
             }
         }
+        chosen_set_action
     }
 
     /// The sticker/GIF tile grid with its click-to-send handling. Tiles are
@@ -7738,6 +7826,7 @@ pub struct CacheChat {
     chat_context_actions_fixture: bool,
     message_context_menu_fixture: bool,
     reaction_picker_fixture: bool,
+    who_reacted_fixture: bool,
     chat_confirmation_fixture: bool,
     chat_context_menu_preview_pending: bool,
     composer_focus_pending: bool,
@@ -7934,6 +8023,16 @@ pub struct CacheChat {
     selection_anchor: Option<i32>,
     photo_reactions: HashMap<i64, Vec<String>>,
     pending_photo_reactions: HashSet<i64>,
+    /// Recent reactors per message, for the who-reacted popup; keyed
+    /// (peer, message id).
+    who_reacted: HashMap<(i64, i32), Vec<chats::ReactionPeer>>,
+    pending_who_reacted: HashSet<(i64, i32)>,
+    /// The reaction pill whose who-reacted popup is open, with the pill
+    /// rect anchoring it.
+    who_reacted_popup: Option<((i64, i32), Rect)>,
+    /// The sticker-set removal waiting for its confirmation dialog.
+    sticker_set_confirm: Option<photo_menu::StickerSetAction>,
+    sticker_set_confirm_pending: bool,
     exporting_photo: bool,
     download_progress: HashMap<MediaKey, DownloadProgress>,
     notice: Option<(String, Instant)>,
@@ -8223,7 +8322,9 @@ impl CacheChat {
         chat_context_actions_fixture: bool,
         message_context_menu_fixture: bool,
         reaction_picker_fixture: bool,
+        who_reacted_fixture: bool,
         chat_confirmation_fixture: bool,
+        sticker_manage_fixture: bool,
         history_scrollbar_fixture: bool,
         login_qr_fixture: bool,
         service_messages_fixture: bool,
@@ -8320,7 +8421,9 @@ impl CacheChat {
             || chat_context_actions_fixture
             || message_context_menu_fixture
             || reaction_picker_fixture
+            || who_reacted_fixture
             || chat_confirmation_fixture
+            || sticker_manage_fixture
             || blocked_users_fixture
             || passcode_lock_fixture
             || responsive_columns_fixture
@@ -8556,6 +8659,7 @@ impl CacheChat {
             chat_context_actions_fixture,
             message_context_menu_fixture,
             reaction_picker_fixture,
+            who_reacted_fixture,
             chat_confirmation_fixture,
             chat_context_menu_preview_pending: chat_context_actions_fixture,
             composer_focus_pending: autocomplete_fixture || composer_counter_fixture,
@@ -8790,6 +8894,11 @@ impl CacheChat {
             selection_anchor: None,
             photo_reactions: HashMap::new(),
             pending_photo_reactions: HashSet::new(),
+            who_reacted: HashMap::new(),
+            pending_who_reacted: HashSet::new(),
+            who_reacted_popup: None,
+            sticker_set_confirm: None,
+            sticker_set_confirm_pending: false,
             exporting_photo: false,
             download_progress: HashMap::new(),
             notice: None,
@@ -9068,6 +9177,57 @@ impl CacheChat {
                     .map(str::to_owned)
                     .collect(),
             );
+            app.filter();
+            app.more = false;
+        } else if who_reacted_fixture {
+            // Who-reacted preview: a group message with two reaction kinds,
+            // its popup open on the first pill showing the recent reactors.
+            const PEER: i64 = -1_000_000_000_003;
+            let (mut dialog, mut history) = reply_preview_fixture_data();
+            dialog.id = PEER;
+            dialog.kind = "group".into();
+            dialog.title = "Equipe Aurora · quem reagiu".into();
+            for message in &mut history {
+                message.peer_id = PEER;
+            }
+            let reacted_id = history.last().map(|row| row.id);
+            if let Some(reacted) = history.last_mut() {
+                reacted.reactions = vec![
+                    chats::Reaction { emoji: "🔥".into(), count: 3, mine: false },
+                    chats::Reaction { emoji: "❤".into(), count: 2, mine: true },
+                ];
+            }
+            let peer = dialog.id;
+            app.peer = Some(peer);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            if let Ok(image) = image::load_from_memory(include_bytes!("../fixtures/preview.jpg")) {
+                app.pictures.finish(ctx, (peer, 11), Some(color_image(image.to_rgba8())));
+            }
+            if let Some(reacted_id) = reacted_id {
+                app.who_reacted.insert(
+                    (peer, reacted_id),
+                    [
+                        ("Marina Costa", "🔥", false, -8001, 1_796_400_000),
+                        ("Rafael Lima", "🔥", false, -8002, 1_796_399_900),
+                        ("Ana Souza", "🔥", false, -8003, 1_796_399_500),
+                        ("Beto", "❤", true, -8004, 1_796_399_400),
+                        ("Cami", "❤", false, -8005, 1_796_399_300),
+                    ]
+                    .into_iter()
+                    .map(|(name, emoji, mine, peer_id, date)| chats::ReactionPeer {
+                        peer_id,
+                        name: name.to_owned(),
+                        photo_id: String::new(),
+                        emoji: emoji.to_owned(),
+                        mine,
+                        date,
+                    })
+                    .collect(),
+                );
+            }
             app.filter();
             app.more = false;
         } else if message_context_menu_fixture {
@@ -9497,6 +9657,48 @@ impl CacheChat {
             } else {
                 app.picker.tab = PickerTab::Stickers;
             }
+            app.picker_fixture_popup = true;
+        } else if sticker_manage_fixture {
+            // Sticker-set manage preview: server-backed sets with the "…"
+            // header affordance; the first set's menu opens without a click.
+            let (dialog, history, _) = pinned_fixture_data();
+            app.peer = Some(dialog.id);
+            app.dialogs = vec![dialog];
+            app.history = history;
+            app.pinned = Pinned::default();
+            app.history_established = true;
+            app.history_latest_id = app.history.last().map(|row| row.id);
+            app.filter();
+            app.more = false;
+            app.picker.tab = PickerTab::Stickers;
+            app.picker.loaded.insert(PickerTab::Stickers);
+            let sol = Arc::new(actions::preview_sticker(901, "Sol"));
+            let pêssego = Arc::new(actions::preview_sticker(902, "Pêssego"));
+            let céu = Arc::new(actions::preview_sticker(903, "Céu"));
+            app.picker.thumbnails.insert(901, fixture_texture(ctx, "sticker sol", PICKER_STICKER).unwrap());
+            app.picker.thumbnails.insert(902, fixture_texture(ctx, "sticker pêssego", PICKER_STICKER_PEACH).unwrap());
+            app.picker.thumbnails.insert(903, fixture_texture(ctx, "sticker céu", PICKER_STICKER_SKY).unwrap());
+            app.picker.sticker_sets = Some(vec![
+                PickerStickerSet {
+                    title: Some("Referências".into()),
+                    short_name: "referencias".into(),
+                    archived: false,
+                    items: vec![sol, pêssego, céu],
+                },
+                PickerStickerSet {
+                    title: Some("Café & Cia".into()),
+                    short_name: "cafe_e_cia".into(),
+                    archived: false,
+                    items: Vec::new(),
+                },
+                PickerStickerSet {
+                    title: Some("Pôneis Arco-íris".into()),
+                    short_name: "poneis_arco_iris".into(),
+                    archived: true,
+                    items: Vec::new(),
+                },
+            ]);
+            app.picker.fixture_connected = true;
             app.picker_fixture_popup = true;
         } else if italic_entities_fixture {
             let (dialog, history, pinned) = italic_entities_fixture_data();
@@ -11666,6 +11868,9 @@ impl CacheChat {
         self.selection_anchor = None;
         self.photo_reactions.clear();
         self.pending_photo_reactions.clear();
+        self.who_reacted.clear();
+        self.pending_who_reacted.clear();
+        self.who_reacted_popup = None;
         self.exporting_photo = false;
         self.notice = None;
         self.report = None;
@@ -12617,6 +12822,32 @@ impl CacheChat {
                     self.pending_photo_reactions.remove(&peer);
                     if let Ok(reactions) = result {
                         self.photo_reactions.insert(peer, reactions);
+                    }
+                }
+                Update::WhoReacted { peer, id, result } => {
+                    self.pending_who_reacted.remove(&(peer, id));
+                    // An empty list also settles the request, so a failing
+                    // fetch does not retry every frame.
+                    self.who_reacted
+                        .insert((peer, id), result.unwrap_or_default());
+                }
+                Update::StickerSetManaged(result) => {
+                    match result {
+                        Ok(()) => {
+                            // The set list changed on the server; drop the
+                            // cached one so the panel refetches it.
+                            self.picker.sticker_sets = None;
+                            self.picker.sets_pending = false;
+                            self.picker.loaded.remove(&PickerTab::Stickers);
+                            if self.picker.tab == PickerTab::Stickers {
+                                self.picker.select_tab(
+                                    PickerTab::Stickers,
+                                    self.connected,
+                                    &self.request,
+                                );
+                            }
+                        }
+                        Err(error) => self.picker.error = Some(error),
                     }
                 }
                 Update::DocumentSaved(key, result) => {
@@ -14310,7 +14541,7 @@ impl CacheChat {
                 .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
                 .frame(crate::photo_menu::popup_frame(ui.ctx()))
                 .show(|ui| {
-                    self.picker.show(
+                    if let Some(action) = self.picker.show(
                         ui,
                         &self.request,
                         self.connected && send_as_ready,
@@ -14322,7 +14553,28 @@ impl CacheChat {
                         &mut refocus_editor,
                         &mut self.emoji_recents,
                         &mut self.emoji_skin_tone,
-                    );
+                    ) {
+                        // `sticker_set_action` inline: the composer closure
+                        // holds the editing draft, so no `&mut self` call
+                        // may run here.
+                        if let crate::photo_menu::StickerSetAction::Remove(_) = action {
+                            self.sticker_set_confirm = Some(action);
+                            self.sticker_set_confirm_pending = true;
+                        } else {
+                            let (short_name, archived) = match &action {
+                                crate::photo_menu::StickerSetAction::Archive(short_name) => {
+                                    (short_name.clone(), true)
+                                }
+                                crate::photo_menu::StickerSetAction::Restore(short_name) => {
+                                    (short_name.clone(), false)
+                                }
+                                crate::photo_menu::StickerSetAction::Remove(_) => unreachable!(),
+                            };
+                            let _ = self
+                                .request
+                                .send(Request::StickerSetInstall { short_name, archived });
+                        }
+                    }
                 });
             let enabled = self.sending != Some(peer) && !voice_active;
             let show_schedule_button =
@@ -19175,6 +19427,60 @@ impl CacheChat {
         }
     }
 
+    /// "Remover coleção?" for the sticker-set manage menu; archiving does not
+    /// need one, so only removals land here.
+    fn sticker_set_confirmation_window(&mut self, ctx: &egui::Context) {
+        if self.sticker_set_confirm_pending {
+            self.sticker_set_confirm_pending = false;
+            ctx.request_repaint();
+            return;
+        }
+        let Some(action) = self.sticker_set_confirm.clone() else {
+            return;
+        };
+        let short_name = action.short_name().to_owned();
+        // The header title reads better than the short name in the dialog.
+        let set_title = self
+            .picker
+            .sticker_sets
+            .as_ref()
+            .and_then(|sets| {
+                sets.iter()
+                    .find(|set| set.short_name == short_name)
+                    .and_then(|set| set.title.clone())
+            })
+            .unwrap_or_else(|| short_name.clone());
+        let description = format!(
+            "Os stickers de \"{set_title}\" não ficarão mais disponíveis no seu painel."
+        );
+        let response = crate::confirmation_dialog::show(
+            ctx,
+            "confirm_sticker_set_removal",
+            crate::confirmation_dialog::ConfirmationDialog {
+                title: "Remover coleção?",
+                description: &description,
+                warning: None,
+                note: None,
+                checkbox: None,
+                cancel_label: "Cancelar",
+                confirm_label: "Remover",
+                confirm_enabled: self.connected,
+                destructive: true,
+            },
+        );
+        match response {
+            crate::confirmation_dialog::Response::Open => {}
+            crate::confirmation_dialog::Response::Confirmed => {
+                let _ = self.request.send(Request::StickerSetUninstall { short_name });
+                self.sticker_set_confirm = None;
+            }
+            crate::confirmation_dialog::Response::Cancelled
+            | crate::confirmation_dialog::Response::Dismissed => {
+                self.sticker_set_confirm = None;
+            }
+        }
+    }
+
     fn folder_editor_window(&mut self, ctx: &egui::Context) {
         let Some(mut editor) = self.folder_editor.take() else {
             return;
@@ -22872,15 +23178,12 @@ impl CacheChat {
                 }
                 for (reaction_index, (reaction_rect, emoji)) in output.reactions.iter().enumerate()
                 {
-                    if ui
-                        .interact(
-                            *reaction_rect,
-                            ui.scope_id().with((key, "reaction", reaction_index)),
-                            egui::Sense::click(),
-                        )
-                        .clicked()
-                        && self.connected
-                    {
+                    let pill = ui.interact(
+                        *reaction_rect,
+                        ui.scope_id().with((key, "reaction", reaction_index)),
+                        egui::Sense::click(),
+                    );
+                    if pill.clicked() && self.connected {
                         let selected = row
                             .reactions
                             .iter()
@@ -22894,6 +23197,76 @@ impl CacheChat {
                                 emoji.clone()
                             },
                         });
+                    }
+                    // The who-reacted popup: tdesktop's context action on a
+                    // reaction pill (left click keeps toggling the reaction).
+                    if pill.secondary_clicked()
+                        || self.who_reacted_fixture && reaction_index == 0
+                    {
+                        self.who_reacted_popup = Some((key, pill.rect));
+                        // `load_who_reacted` inline: the bubble row borrows
+                        // history, so no `&mut self` call may run here.
+                        if self.connected
+                            && !self.who_reacted.contains_key(&key)
+                            && !self.pending_who_reacted.contains(&key)
+                            && self
+                                .request
+                                .send(Request::WhoReacted { peer: key.0, id: key.1 })
+                                .is_ok()
+                        {
+                            self.pending_who_reacted.insert(key);
+                        }
+                    }
+                }
+                // The open who-reacted popup, anchored to its reaction pill.
+                if self
+                    .who_reacted_popup
+                    .as_ref()
+                    .is_some_and(|(open_key, _)| *open_key == key)
+                {
+                    let anchor = self
+                        .who_reacted_popup
+                        .as_ref()
+                        .map(|(_, anchor)| *anchor)
+                        .unwrap_or(Rect::NOTHING);
+                    let entries = self.who_reacted.get(&key).cloned().unwrap_or_default();
+                    let pending = self.pending_who_reacted.contains(&key);
+                    let total: i32 = row
+                        .reactions
+                        .iter()
+                        .map(|reaction| reaction.count)
+                        .sum();
+                    let hidden = usize::try_from(total)
+                        .unwrap_or(0)
+                        .saturating_sub(entries.len());
+                    let popup_id = ui.make_persistent_id(("who-reacted", key.0, key.1));
+                    let (should_close, avatar_requests) = photo_menu::who_reacted(
+                        ui.ctx(),
+                        anchor,
+                        ui.layer_id(),
+                        popup_id,
+                        &entries,
+                        pending,
+                        hidden,
+                        &self.avatars,
+                    );
+                    // Missing avatars join the shared avatar pipeline, again
+                    // inline for the history borrow.
+                    for (peer, photo) in avatar_requests {
+                        let avatar_key = (peer, photo);
+                        if self.avatars.get(&avatar_key).is_none()
+                            && self.pending_avatars.len() < 8
+                            && !self.pending_avatars.contains(&avatar_key)
+                            && self
+                                .request
+                                .send(Request::Avatar { peer, photo })
+                                .is_ok()
+                        {
+                            self.pending_avatars.insert(avatar_key);
+                        }
+                    }
+                    if should_close {
+                        self.who_reacted_popup = None;
                     }
                 }
                 for (button_index, (button_rect, button)) in output.buttons.iter().enumerate() {
@@ -24765,6 +25138,7 @@ impl eframe::App for CacheChat {
         self.logout_confirmation(ui.ctx());
         self.unblock_confirmation_window(ui.ctx());
         self.chat_context_confirmation_window(ui.ctx());
+        self.sticker_set_confirmation_window(ui.ctx());
         self.folder_editor_window(ui.ctx());
         self.privacy_window(ui.ctx());
         self.about_dialog(ui.ctx());

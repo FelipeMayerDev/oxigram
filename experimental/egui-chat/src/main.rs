@@ -69,6 +69,8 @@ fn main() -> eframe::Result {
         .any(|arg| arg == "--fixture-message-context-menu");
     let reaction_picker_fixture = std::env::args()
         .any(|arg| arg == "--fixture-reaction-picker");
+    let who_reacted_fixture = std::env::args().any(|arg| arg == "--fixture-who-reacted");
+    let sticker_manage_fixture = std::env::args().any(|arg| arg == "--fixture-sticker-manage");
     let chat_confirmation_fixture = std::env::args()
         .any(|arg| arg == "--fixture-chat-confirmation");
     let passcode_lock_fixture = std::env::args().any(|arg| arg == "--fixture-passcode-lock");
@@ -207,7 +209,9 @@ fn main() -> eframe::Result {
         || chat_context_actions_fixture
         || message_context_menu_fixture
         || reaction_picker_fixture
+        || who_reacted_fixture
         || chat_confirmation_fixture
+        || sticker_manage_fixture
         || passcode_lock_fixture
         || passcode_autolock_fixture
         || passcode_settings_fixture
@@ -328,6 +332,10 @@ fn main() -> eframe::Result {
         "Oxigram · egui · ações de conversa de demonstração"
     } else if reaction_picker_fixture {
         "Oxigram · egui · seletor de reações sintético"
+    } else if who_reacted_fixture {
+        "Oxigram · egui · quem reagiu (demonstração)"
+    } else if sticker_manage_fixture {
+        "Oxigram · egui · gerenciar coleções de stickers"
     } else if message_context_menu_fixture {
         "Oxigram · egui · menu de mensagem sintética"
     } else if chat_confirmation_fixture {
@@ -444,6 +452,10 @@ fn main() -> eframe::Result {
         "app.oxigram.egui.chat-context-actions-preview"
     } else if reaction_picker_fixture {
         "app.oxigram.egui.reaction-picker-preview"
+    } else if who_reacted_fixture {
+        "app.oxigram.egui.who-reacted-preview"
+    } else if sticker_manage_fixture {
+        "app.oxigram.egui.sticker-manage-preview"
     } else if message_context_menu_fixture {
         "app.oxigram.egui.message-context-menu-preview"
     } else if chat_confirmation_fixture {
@@ -494,6 +506,7 @@ fn main() -> eframe::Result {
                 .with_fullscreen(
                     message_context_menu_fixture
                         || reaction_picker_fixture
+                        || who_reacted_fixture
                         || selection_mode_fixture
                         || discussion_header_fixture
                         || sender_avatars_fixture
@@ -617,7 +630,9 @@ fn main() -> eframe::Result {
                     chat_context_actions_fixture,
                     message_context_menu_fixture,
                     reaction_picker_fixture,
+                    who_reacted_fixture,
                     chat_confirmation_fixture,
+                    sticker_manage_fixture,
                     history_scrollbar_fixture,
                     login_qr_fixture,
                     service_messages_fixture,

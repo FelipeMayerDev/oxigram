@@ -828,6 +828,32 @@ pub struct ComposerMedia {
     raw: tl::types::Document,
 }
 
+/// A synthetic picker sticker for the window's offline previews, which have
+/// no fetched document to build one from. The picture comes from the
+/// window's own fixtures; only the id and label are read there.
+pub fn preview_sticker(id: i64, label: &str) -> ComposerMedia {
+    ComposerMedia {
+        id,
+        label: label.to_owned(),
+        raw: tl::types::Document {
+            id,
+            access_hash: 0,
+            file_reference: Vec::new(),
+            date: 0,
+            mime_type: "image/webp".to_owned(),
+            size: 0,
+            thumbs: None,
+            video_thumbs: None,
+            dc_id: 2,
+            attributes: vec![tl::enums::DocumentAttribute::Filename(
+                tl::types::DocumentAttributeFilename {
+                    file_name: format!("{label}.webp"),
+                },
+            )],
+        },
+    }
+}
+
 pub async fn composer_media(tg: &Telegram, stickers: bool) -> Result<Vec<ComposerMedia>, UiError> {
     let handles = tg.handles().await?;
     let client = &handles.client;
@@ -897,11 +923,17 @@ fn composer_media_documents(
 /// for the server-side recent stickers, which the UI localizes.
 pub struct ComposerStickerSet {
     pub title: Option<String>,
+    /// The set's server short name, empty for the recent stickers, which are
+    /// not a set and cannot be installed or removed.
+    pub short_name: String,
+    /// The set sits in the archive; the panel offers to restore it.
+    pub archived: bool,
     pub items: Vec<ComposerMedia>,
 }
 
 /// Installed sticker sets for the composer panel, recent stickers first,
-/// capped like `composer_media` at 72 documents.
+/// capped like `composer_media` at 72 documents. Archived sets follow, so
+/// the panel can restore them.
 pub async fn composer_sticker_sets(tg: &Telegram) -> Result<Vec<ComposerStickerSet>, UiError> {
     let handles = tg.handles().await?;
     let client = &handles.client;
@@ -917,7 +949,12 @@ pub async fn composer_sticker_sets(tg: &Telegram) -> Result<Vec<ComposerStickerS
         let items = composer_media_documents(recent.stickers, &mut seen);
         if !items.is_empty() {
             total += items.len();
-            sets.push(ComposerStickerSet { title: None, items });
+            sets.push(ComposerStickerSet {
+                title: None,
+                short_name: String::new(),
+                archived: false,
+                items,
+            });
         }
     }
     let installed = match client.invoke(&tl::functions::messages::GetAllStickers { hash: 0 }).await? {
@@ -934,11 +971,82 @@ pub async fn composer_sticker_sets(tg: &Telegram) -> Result<Vec<ComposerStickerS
             let items = composer_media_documents(result.documents, &mut seen);
             if !items.is_empty() {
                 total += items.len();
-                sets.push(ComposerStickerSet { title: Some(pack.title), items });
+                sets.push(ComposerStickerSet {
+                    title: Some(pack.title),
+                    short_name: pack.short_name,
+                    archived: pack.archived,
+                    items,
+                });
             }
         }
     }
+    // Archived sets stay manageable: the panel lists them last with a
+    // restore affordance instead of dropping them once archived.
+    let archived = client
+        .invoke(&tl::functions::messages::GetArchivedStickers {
+            masks: false,
+            emojis: false,
+            offset_id: 0,
+            limit: 20,
+        })
+        .await
+        .map_err(UiError::internal)?;
+    let tl::enums::messages::ArchivedStickers::Stickers(archived) = archived;
+    for covered in archived.sets {
+        let (pack, items) = match covered {
+            tl::enums::StickerSetCovered::Covered(covered) => {
+                (covered.set, vec![covered.cover])
+            }
+            tl::enums::StickerSetCovered::StickerSetMultiCovered(covered) => {
+                (covered.set, covered.covers)
+            }
+            tl::enums::StickerSetCovered::StickerSetFullCovered(covered) => {
+                (covered.set, covered.documents)
+            }
+            tl::enums::StickerSetCovered::StickerSetNoCovered(_) => continue,
+        };
+        let tl::enums::StickerSet::Set(pack) = pack;
+        let items = composer_media_documents(items, &mut seen);
+        if !items.is_empty() {
+            sets.push(ComposerStickerSet {
+                title: Some(pack.title),
+                short_name: pack.short_name,
+                archived: true,
+                items,
+            });
+        }
+    }
     Ok(sets)
+}
+
+/// Installs a sticker set; with `archived` it lands in the archive, where
+/// the panel offers to restore it.
+pub async fn install_sticker_set(
+    tg: &Telegram,
+    short_name: &str,
+    archived: bool,
+) -> Result<(), UiError> {
+    let handles = tg.handles().await?;
+    let request = tl::functions::messages::InstallStickerSet {
+        stickerset: tl::types::InputStickerSetShortName {
+            short_name: short_name.to_owned(),
+        }.into(),
+        archived,
+    };
+    handles.client.invoke(&request).await?;
+    Ok(())
+}
+
+/// Removes a sticker set from the installed list.
+pub async fn uninstall_sticker_set(tg: &Telegram, short_name: &str) -> Result<(), UiError> {
+    let handles = tg.handles().await?;
+    let request = tl::functions::messages::UninstallStickerSet {
+        stickerset: tl::types::InputStickerSetShortName {
+            short_name: short_name.to_owned(),
+        }.into(),
+    };
+    handles.client.invoke(&request).await?;
+    Ok(())
 }
 
 pub async fn composer_thumbnail(tg: &Telegram, media: &ComposerMedia) -> Result<String, UiError> {

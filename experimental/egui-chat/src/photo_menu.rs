@@ -1,8 +1,12 @@
-use eframe::egui::{self, Align2, Frame, Rect, Response, Sense, Stroke, Ui, pos2, vec2};
+use std::collections::HashMap;
+
+use eframe::egui::{
+    self, Align2, Frame, Rect, Response, Sense, Stroke, TextureHandle, Ui, pos2, vec2,
+};
 
 use crate::appearance;
-use crate::theme::{self, PhotoMenuStyle};
 use crate::icons::{self, Icon};
+use crate::theme::{self, PhotoMenuStyle};
 
 pub enum Action {
     Reply,
@@ -450,6 +454,232 @@ fn reaction_button(
     })
 }
 
+/// The who-reacted popup: the recent reactors of one reaction pill, with the
+/// reaction each one gave, tagged on the right and grouped by emoji like
+/// tdesktop's who-reacted preview. Recent first (the core sorts by date);
+/// tdesktop caps the list at 50, which the fetch applies.
+///
+/// Returns whether the popup should close (clicked outside, Escape, or the
+/// popup moved offscreen with its bubble) and the reactor photo keys whose
+/// avatars are not loaded yet, for the caller's avatar pipeline.
+pub fn who_reacted(
+    ctx: &egui::Context,
+    anchor: Rect,
+    layer: egui::LayerId,
+    popup_id: egui::Id,
+    entries: &[oxigram_core::store::chats::ReactionPeer],
+    pending: bool,
+    hidden: usize,
+    avatars: &HashMap<(i64, i64), Option<TextureHandle>>,
+) -> (bool, Vec<(i64, i64)>) {
+    let style = theme::current(ctx).photo_menu;
+    let mut requests = Vec::new();
+    let menu_font = || appearance::themed_font(ctx, appearance::STYLE_MENU);
+    let response = egui::Popup::new(popup_id, ctx.clone(), anchor, layer)
+        .open(true)
+        .kind(egui::PopupKind::Menu)
+        .align(egui::RectAlign::TOP_START)
+        .align_alternatives(&[
+            egui::RectAlign::TOP_END,
+            egui::RectAlign::BOTTOM_START,
+            egui::RectAlign::BOTTOM_END,
+        ])
+        .gap(2.0)
+        .width(248.0)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .frame(popup_frame(ctx))
+        .show(|ui| {
+            ui.set_min_width(200.0);
+            ui.spacing_mut().item_spacing = vec2(0.0, 4.0);
+            if entries.is_empty() {
+                let label = if pending {
+                    ui.horizontal(|ui| {
+                        ui.spinner();
+                        ui.label(egui::RichText::new("Carregando reações…").font(menu_font()));
+                    });
+                    None
+                } else {
+                    Some("Reações recentes indisponíveis")
+                };
+                if let Some(label) = label {
+                    ui.label(
+                        egui::RichText::new(label)
+                            .font(menu_font())
+                            .color(style.muted),
+                    );
+                }
+            } else {
+                // Rows grouped by reaction emoji, each tagged with it on the
+                // right; the groups keep the order the reactions arrived in.
+                let mut groups: Vec<(&str, Vec<&oxigram_core::store::chats::ReactionPeer>)> =
+                    Vec::new();
+                for entry in entries {
+                    match groups.iter_mut().find(|(emoji, _)| *emoji == entry.emoji) {
+                        Some((_, group)) => group.push(entry),
+                        None => groups.push((&entry.emoji, vec![entry])),
+                    }
+                }
+                let viewport = ctx.content_rect().height();
+                egui::ScrollArea::vertical()
+                    .max_height((viewport * 0.5).clamp(120.0, 320.0))
+                    .show(ui, |ui| {
+                        for (emoji, group) in &groups {
+                            for entry in group.iter() {
+                                reactor_row(ui, entry, emoji, &style, avatars, &mut requests);
+                            }
+                        }
+                    });
+                if hidden > 0 {
+                    ui.label(
+                        egui::RichText::new(format!("+ {hidden} reações restantes"))
+                            .small()
+                            .color(style.muted),
+                    );
+                }
+            }
+        });
+    let should_close = response
+        .map(|response| response.response.should_close())
+        .unwrap_or(true);
+    (should_close, requests)
+}
+
+/// One reactor: avatar (texture when loaded, initials otherwise), name and
+/// the reaction they gave.
+fn reactor_row(
+    ui: &mut Ui,
+    entry: &oxigram_core::store::chats::ReactionPeer,
+    emoji: &str,
+    style: &PhotoMenuStyle,
+    avatars: &HashMap<(i64, i64), Option<TextureHandle>>,
+    requests: &mut Vec<(i64, i64)>,
+) {
+    const DIAMETER: f32 = 24.0;
+    let (row, _) =
+        ui.allocate_exact_size(vec2(ui.available_width(), style.row_height), Sense::hover());
+    let center = pos2(row.left() + 6.0 + DIAMETER * 0.5, row.center().y);
+    let photo = entry.photo_id.parse::<i64>().ok();
+    let texture = photo.and_then(|photo| avatars.get(&(entry.peer_id, photo)).cloned().flatten());
+    if let Some(texture) = texture {
+        let area = Rect::from_center_size(center, vec2(DIAMETER, DIAMETER));
+        egui::Image::new((texture.id(), area.size()))
+            .corner_radius((DIAMETER * 0.5).round() as u8)
+            .paint_at(ui, area);
+    } else {
+        if let Some(photo) = photo {
+            requests.push((entry.peer_id, photo));
+        }
+        appearance::draw_initials_avatar(
+            ui.painter(),
+            center,
+            DIAMETER * 0.5,
+            entry.peer_id,
+            if entry.name.is_empty() {
+                "Conversa"
+            } else {
+                &entry.name
+            },
+        );
+    }
+    let text_left = row.left() + 6.0 + DIAMETER + 8.0;
+    let name = if entry.name.is_empty() {
+        "Conversa"
+    } else {
+        entry.name.as_str()
+    };
+    ui.painter().text(
+        pos2(text_left, row.center().y),
+        Align2::LEFT_CENTER,
+        name,
+        appearance::themed_font(ui.ctx(), appearance::STYLE_MENU),
+        if entry.mine { style.accent } else { style.text },
+    );
+    ui.painter().text(
+        pos2(row.right() - 10.0, row.center().y),
+        Align2::RIGHT_CENTER,
+        if emoji == "❤" { "❤️" } else { emoji },
+        appearance::themed_font(ui.ctx(), appearance::STYLE_MENU),
+        style.text,
+    );
+}
+
+/// The sticker-set manage affordance: a small "…" button on a set header
+/// (tdesktop's pack context menu) opening Archive/Restore and Remove. The
+/// recent-stickers section (no short name) gets no button.
+#[derive(Clone, Debug)]
+pub enum StickerSetAction {
+    /// Put the set in the archive (`installStickerSet` archived).
+    Archive(String),
+    /// Move an archived set back to the installed list.
+    Restore(String),
+    /// Remove the set (`uninstallStickerSet`); confirmed by the caller.
+    Remove(String),
+}
+
+impl StickerSetAction {
+    pub fn short_name(&self) -> &str {
+        match self {
+            Self::Archive(short_name) | Self::Restore(short_name) | Self::Remove(short_name) => {
+                short_name
+            }
+        }
+    }
+}
+
+/// Draws the button and opens its menu when clicked, returning the chosen
+/// action for the panel to confirm or send.
+pub fn sticker_set_button(
+    ui: &mut Ui,
+    set_id: egui::Id,
+    short_name: &str,
+    archived: bool,
+) -> Option<StickerSetAction> {
+    let style = theme::current(ui.ctx()).photo_menu;
+    let (rect, response) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, "Gerenciar coleção de stickers")
+    });
+    let active = response.hovered() || response.has_focus();
+    let painter = ui.painter();
+    if active {
+        painter.rect_filled(rect, style.row_radius, style.hover);
+    }
+    icons::draw(
+        painter,
+        rect.center(),
+        Icon::More,
+        15.0,
+        if active { style.accent } else { style.muted },
+    );
+    let mut action = None;
+    egui::Popup::menu(&response)
+        .id(set_id.with("sticker-set-menu"))
+        .width(style.width)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClick)
+        .frame(popup_frame(ui.ctx()))
+        .show(|ui| {
+            ui.set_min_width(style.width - 2.0 * f32::from(style.padding));
+            ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+            let (label, restore) = if archived {
+                ("Restaurar coleção", true)
+            } else {
+                ("Arquivar coleção", false)
+            };
+            let owned = short_name.to_owned();
+            if item(ui, label, Icon::Archive, false, style) {
+                action = Some(if restore {
+                    StickerSetAction::Restore(owned)
+                } else {
+                    StickerSetAction::Archive(owned)
+                });
+            }
+            if item(ui, "Remover coleção", Icon::Delete, true, style) {
+                action = Some(StickerSetAction::Remove(short_name.to_owned()));
+            }
+        });
+    action
+}
+
 fn item(
     ui: &mut Ui,
     label: &str,
@@ -747,5 +977,158 @@ mod tests {
         frame(vec![click(target, egui::PointerButton::Primary, false)]);
         frame(vec![]);
         assert!(matches!(action, Some(Action::CopyLink)));
+    }
+
+    fn reactor(
+        name: &str,
+        emoji: &str,
+        mine: bool,
+        peer_id: i64,
+    ) -> oxigram_core::store::chats::ReactionPeer {
+        oxigram_core::store::chats::ReactionPeer {
+            peer_id,
+            name: name.to_owned(),
+            photo_id: String::new(),
+            emoji: emoji.to_owned(),
+            mine,
+            date: 0,
+        }
+    }
+
+    #[test]
+    fn who_reacted_popup_lists_recent_reactors_with_their_reaction() {
+        let ctx = egui::Context::default();
+        themed_menu_font(&ctx);
+        let pill = Rect::from_min_size(pos2(400.0, 300.0), vec2(60.0, 28.0));
+        let entries = vec![
+            reactor("Marina Costa", "🔥", false, -8001),
+            reactor("Rafael Lima", "🔥", false, -8002),
+            reactor("Beto", "❤", true, -8003),
+        ];
+        let result = std::cell::RefCell::new(None);
+        let mut frame = |events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 700.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    *result.borrow_mut() = Some(who_reacted(
+                        ui.ctx(),
+                        pill,
+                        ui.layer_id(),
+                        ui.make_persistent_id("who-reacted-test"),
+                        &entries,
+                        false,
+                        4,
+                        &HashMap::new(),
+                    ));
+                },
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let click = |pos, button, pressed| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![]);
+        let popup = frame(vec![]);
+        let (should_close, requests) = result.borrow().as_ref().expect("the popup ran").clone();
+        assert!(!should_close, "the popup stays open without clicks");
+        assert!(requests.is_empty(), "no avatars to request");
+        let label = |name| {
+            popup
+                .shapes
+                .iter()
+                .find_map(|shape| find_label(&shape.shape, name))
+        };
+        assert!(label("Marina Costa").is_some(), "reactor rows render");
+        assert!(label("Beto").is_some());
+        assert!(label("❤️").is_some(), "rows carry their reaction emoji");
+        assert!(
+            label("+ 4 reações restantes").is_some(),
+            "reactions beyond the fetched list are counted"
+        );
+        // A click anywhere outside dismisses it.
+        frame(vec![
+            egui::Event::PointerMoved(Pos2::new(60.0, 60.0)),
+            click(Pos2::new(60.0, 60.0), egui::PointerButton::Primary, true),
+        ]);
+        frame(vec![click(
+            Pos2::new(60.0, 60.0),
+            egui::PointerButton::Primary,
+            false,
+        )]);
+        let (should_close, _) = result.borrow().as_ref().expect("the popup ran").clone();
+        assert!(should_close, "clicking outside closes the popup");
+    }
+
+    #[test]
+    fn sticker_set_menu_offers_archive_and_remove() {
+        let ctx = egui::Context::default();
+        themed_menu_font(&ctx);
+        let button = Rect::from_min_size(pos2(400.0, 300.0), vec2(20.0, 20.0));
+        let action = std::cell::RefCell::new(None);
+        let placed = std::cell::RefCell::new(button);
+        let mut frame = |events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(900.0, 700.0))),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    if let Some(chosen) =
+                        sticker_set_button(ui, egui::Id::unique("set"), "referencias", false)
+                    {
+                        *action.borrow_mut() = Some(chosen);
+                    }
+                    *placed.borrow_mut() = ui.min_rect();
+                },
+            );
+            out.textures_delta.clear();
+            out
+        };
+        let click = |pos, button, pressed| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(vec![]);
+        let cursor = placed.borrow().center();
+        frame(vec![
+            egui::Event::PointerMoved(cursor),
+            click(cursor, egui::PointerButton::Primary, true),
+        ]);
+        frame(vec![click(cursor, egui::PointerButton::Primary, false)]);
+        let popup = frame(vec![]);
+        let label = |name| {
+            popup
+                .shapes
+                .iter()
+                .find_map(|shape| find_label(&shape.shape, name))
+        };
+        assert!(label("Arquivar coleção").is_some(), "archive item shows");
+        assert!(label("Remover coleção").is_some(), "remove item shows");
+        let target = label("Remover coleção").expect("remove item is clickable");
+        frame(vec![
+            egui::Event::PointerMoved(target),
+            click(target, egui::PointerButton::Primary, true),
+        ]);
+        frame(vec![click(target, egui::PointerButton::Primary, false)]);
+        frame(vec![]);
+        match action.borrow().as_ref() {
+            Some(StickerSetAction::Remove(short_name)) => {
+                assert_eq!(short_name, "referencias");
+            }
+            other => panic!("remove fires the remove action, got {other:?}"),
+        }
+        // An archived set offers the restore variant instead.
+        // (Covered by the fixture screenshot; the label flips with `archived`.)
     }
 }

@@ -7736,9 +7736,19 @@ impl PickerState {
         // `st::emojiPanWidth` / `st::defaultEmojiPan` (chat_helpers.style).
         let mut chosen_set_action = None;
         let connected = connected || self.fixture_connected;
-        ui.set_min_width(PICKER_WIDTH);
-        ui.set_max_width(PICKER_WIDTH);
-        ui.set_max_height(PICKER_MAX_HEIGHT);
+        let v2 = crate::theme::is_visual_v2(ui.ctx());
+        let (target_w, target_h) = if v2 {
+            let sz = crate::visual_v2::WebV2Metrics::DEFAULT.emoji_popup_size;
+            (sz.x - 20.0, sz.y - 20.0)
+        } else {
+            (PICKER_WIDTH, PICKER_MAX_HEIGHT)
+        };
+        ui.set_min_width(target_w);
+        ui.set_max_width(target_w);
+        if v2 {
+            ui.set_min_height(target_h);
+        }
+        ui.set_max_height(target_h);
         ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
         self.show_tab_bar(ui, connected, request);
         let hint = match self.tab {
@@ -7750,18 +7760,36 @@ impl PickerState {
         let search_width = ui.available_width() - if tone_selector { 32.0 } else { 0.0 };
         ui.horizontal(|ui| {
             let theme = crate::theme::current(ui.ctx());
-            // `st::defaultTabbedSearch` height 33 and `st::dialogsFilter` radius 18.
-            egui::Frame::new()
-                .fill(theme.colors.filter_input_inactive_bg)
-                .corner_radius(18.0)
-                .inner_margin(egui::Margin::symmetric(8, 2))
-                .show(ui, |ui| {
-                    ui.style_mut().visuals.extreme_bg_color = Color32::TRANSPARENT;
-                    ui.add_sized(
-                        [search_width - 16.0, 29.0],
-                        egui::TextEdit::singleline(&mut self.query).hint_text(hint),
-                    );
-                });
+            if v2 {
+                let search_h = crate::visual_v2::WebV2Metrics::EMOJI_SEARCH_HEIGHT;
+                let search_r = crate::visual_v2::WebV2Metrics::EMOJI_SEARCH_RADIUS;
+                egui::Frame::new()
+                    .fill(theme.colors.filter_input_inactive_bg)
+                    .corner_radius(search_r)
+                    .inner_margin(egui::Margin::symmetric(12, 5))
+                    .show(ui, |ui| {
+                        ui.style_mut().visuals.extreme_bg_color = Color32::TRANSPARENT;
+                        ui.add_sized(
+                            [search_width - 24.0, search_h - 10.0],
+                            egui::TextEdit::singleline(&mut self.query)
+                                .frame(egui::Frame::NONE)
+                                .hint_text(hint),
+                        );
+                    });
+            } else {
+                // `st::defaultTabbedSearch` height 33 and `st::dialogsFilter` radius 18.
+                egui::Frame::new()
+                    .fill(theme.colors.filter_input_inactive_bg)
+                    .corner_radius(18.0)
+                    .inner_margin(egui::Margin::symmetric(8, 2))
+                    .show(ui, |ui| {
+                        ui.style_mut().visuals.extreme_bg_color = Color32::TRANSPARENT;
+                        ui.add_sized(
+                            [search_width - 16.0, 29.0],
+                            egui::TextEdit::singleline(&mut self.query).hint_text(hint),
+                        );
+                    });
+            }
             if tone_selector {
                 self.show_tone_selector(ui, emoji_skin_tone);
             }
@@ -7773,24 +7801,36 @@ impl PickerState {
         let query = self.query.trim().to_lowercase();
         match self.tab {
             PickerTab::Emoji => {
-                ui.horizontal(|ui| {
-                    for (index, (name, icon, _)) in EMOJI_CATEGORIES.iter().enumerate() {
-                        let selected = query.is_empty() && self.category == index;
-                        let response = ui
-                            .add_sized(
-                                [28.0, 27.0],
-                                egui::Button::new(*icon).fill(if selected {
-                                    crate::theme::current(ui.ctx()).colors.dialogs_bg_active
-                                } else {
-                                    Color32::TRANSPARENT
-                                }),
-                            )
-                            .on_hover_text(*name);
-                        if response.clicked() {
-                            self.category = index;
+                let cat_h = if v2 {
+                    crate::visual_v2::WebV2Metrics::EMOJI_TABS_HEIGHT
+                } else {
+                    27.0
+                };
+                ui.allocate_ui_with_layout(
+                    vec2(ui.available_width(), cat_h),
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        for (index, (name, icon, _)) in EMOJI_CATEGORIES.iter().enumerate() {
+                            let selected = query.is_empty() && self.category == index;
+                            let btn_size = if v2 { [34.0, 34.0] } else { [28.0, 27.0] };
+                            let response = ui
+                                .add_sized(
+                                    btn_size,
+                                    egui::Button::new(*icon)
+                                        .corner_radius(if v2 { 12 } else { 4 })
+                                        .fill(if selected {
+                                            crate::theme::current(ui.ctx()).colors.dialogs_bg_active
+                                        } else {
+                                            Color32::TRANSPARENT
+                                        }),
+                                )
+                                .on_hover_text(*name);
+                            if response.clicked() {
+                                self.category = index;
+                            }
                         }
-                    }
-                });
+                    },
+                );
                 let matches: Vec<String> = if query.is_empty() {
                     if self.category == 0 {
                         // The "Recentes" category shows the persisted recents.
@@ -15264,11 +15304,40 @@ impl CacheChat {
                 egui::Popup::open_id(ui.ctx(), picker_popup_id);
                 self.picker_fixture_popup = false;
             }
-            egui::Popup::menu(&emoji_button)
+            let v2_picker = crate::theme::is_visual_v2(ui.ctx());
+            let picker_popup = egui::Popup::menu(&emoji_button)
                 .id(picker_popup_id)
-                .width(PICKER_WIDTH)
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .frame(crate::photo_menu::popup_frame(ui.ctx()))
+                .width(if v2_picker {
+                    crate::visual_v2::WebV2Metrics::DEFAULT.emoji_popup_size.x
+                } else {
+                    PICKER_WIDTH
+                })
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside);
+            let picker_popup = if v2_picker {
+                let t = crate::theme::current(ui.ctx());
+                let r = crate::visual_v2::WebV2Metrics::DEFAULT
+                    .emoji_popup_radius
+                    .round() as u8;
+                picker_popup
+                    .align(egui::RectAlign::TOP_END)
+                    .gap(8.0)
+                    .frame(
+                        egui::Frame::popup(&ui.ctx().global_style())
+                            .fill(t.colors.window_bg)
+                            .corner_radius(r)
+                            .inner_margin(egui::Margin::same(10))
+                            .stroke(egui::Stroke::new(1.0, t.photo_menu.border))
+                            .shadow(egui::Shadow {
+                                offset: [0, 6],
+                                blur: 20,
+                                spread: 0,
+                                color: Color32::from_black_alpha(84),
+                            }),
+                    )
+            } else {
+                picker_popup.frame(crate::photo_menu::popup_frame(ui.ctx()))
+            };
+            picker_popup
                 .show(|ui| {
                     if let Some(action) = self.picker.show(
                         ui,
@@ -18849,16 +18918,31 @@ impl CacheChat {
             self.capture_shortcut_input(ctx);
         }
         let theme = crate::theme::current(ctx);
+        let v2 = crate::theme::is_visual_v2(ctx);
         let screen = ctx.content_rect();
         let size = vec2(
             (screen.width() - 48.0).clamp(520.0, 780.0),
             (screen.height() - 48.0).clamp(360.0, 560.0),
         );
-        let frame = egui::Frame::popup(&ctx.global_style())
-            .fill(theme.colors.window_bg)
-            .inner_margin(egui::Margin::same(0))
-            .corner_radius(12)
-            .stroke(egui::Stroke::new(1.0, theme.colors.border));
+        let frame = if v2 {
+            egui::Frame::popup(&ctx.global_style())
+                .fill(theme.colors.filter_input_inactive_bg)
+                .inner_margin(egui::Margin::same(16))
+                .corner_radius(24)
+                .stroke(egui::Stroke::new(1.0, theme.photo_menu.border))
+                .shadow(egui::Shadow {
+                    offset: [0, 8],
+                    blur: 24,
+                    spread: 0,
+                    color: egui::Color32::from_black_alpha(96),
+                })
+        } else {
+            egui::Frame::popup(&ctx.global_style())
+                .fill(theme.colors.window_bg)
+                .inner_margin(egui::Margin::same(0))
+                .corner_radius(12)
+                .stroke(egui::Stroke::new(1.0, theme.colors.border))
+        };
         let mut close = false;
         let mut open_about = false;
         let mut back_clicked = false;
@@ -18951,6 +19035,187 @@ impl CacheChat {
                 });
                 ui.add_space(14.0);
                 if self.settings_home {
+                    if v2 {
+                        egui::Frame::new()
+                            .fill(theme.colors.window_bg)
+                            .corner_radius(19)
+                            .inner_margin(egui::Margin::symmetric(14, 7))
+                            .show(ui, |ui| {
+                                ui.add_sized(
+                                    vec2(ui.available_width(), 24.0),
+                                    egui::TextEdit::singleline(&mut self.settings_search)
+                                        .frame(egui::Frame::NONE)
+                                        .hint_text("Search settings"),
+                                );
+                            });
+                        ui.add_space(12.0);
+                        egui::ScrollArea::vertical()
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                let query = self.settings_search.trim().to_lowercase();
+                                let mut shown = 0;
+                                crate::visual_v2::section_card_frame(&theme.colors, 24)
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(
+                                            egui::RichText::new("Settings")
+                                                .size(13.0)
+                                                .strong()
+                                                .color(theme.colors.window_active_text_fg),
+                                        );
+                                        ui.add_space(8.0);
+                                        for &(id, icon, label, keywords) in settings_nav_items() {
+                                            if !query.is_empty() && !keywords.contains(&query) {
+                                                continue;
+                                            }
+                                            shown += 1;
+                                            let badge_bg = match id {
+                                                "settings-nav-account" => Color32::from_rgb(0x5C, 0xAF, 0xFA),
+                                                "settings-nav-notifications" => Color32::from_rgb(0xFF, 0x59, 0x5A),
+                                                "settings-nav-privacy" => Color32::from_rgb(0x5C, 0xC8, 0x5E),
+                                                "settings-nav-data" => Color32::from_rgb(0x28, 0xC9, 0xB7),
+                                                "settings-nav-chat" => Color32::from_rgb(0x87, 0x74, 0xE1),
+                                                "settings-nav-language" => Color32::from_rgb(0xFF, 0x8A, 0xAC),
+                                                "settings-nav-folders" => Color32::from_rgb(0x40, 0x8A, 0xCF),
+                                                "settings-nav-advanced" => Color32::from_rgb(0xF6, 0x81, 0x36),
+                                                _ => Color32::from_rgb(0x70, 0x75, 0x79),
+                                            };
+                                            let (row_rect, row_resp) = ui.allocate_exact_size(
+                                                vec2(ui.available_width(), 40.0),
+                                                egui::Sense::click(),
+                                            );
+                                            row_resp.widget_info(|| {
+                                                egui::WidgetInfo::labeled(
+                                                    egui::Role::Button,
+                                                    true,
+                                                    label,
+                                                )
+                                            });
+                                            if row_resp.hovered() {
+                                                ui.painter().rect_filled(
+                                                    row_rect,
+                                                    12,
+                                                    theme.colors.menu_item_bg_over,
+                                                );
+                                                ui.ctx().set_cursor_icon(
+                                                    egui::CursorIcon::PointingHand,
+                                                );
+                                            }
+                                            let badge_center = pos2(
+                                                row_rect.left() + 20.0,
+                                                row_rect.center().y,
+                                            );
+                                            ui.painter().circle_filled(badge_center, 14.0, badge_bg);
+                                            crate::icons::draw(
+                                                ui.painter(),
+                                                badge_center,
+                                                icon,
+                                                15.0,
+                                                Color32::WHITE,
+                                            );
+                                            ui.painter().text(
+                                                pos2(row_rect.left() + 46.0, row_rect.center().y),
+                                                Align2::LEFT_CENTER,
+                                                label,
+                                                appearance::themed_font(
+                                                    ui.ctx(),
+                                                    appearance::STYLE_MENU,
+                                                ),
+                                                theme.colors.window_fg,
+                                            );
+                                            if row_resp.clicked() {
+                                                match id {
+                                                    "settings-nav-account" => {
+                                                        self.clear_settings_sections();
+                                                        self.settings_account = true;
+                                                        self.settings_home = false;
+                                                        self.settings_search.clear();
+                                                    }
+                                                    "settings-nav-notifications" => {
+                                                        self.clear_settings_sections();
+                                                        self.settings_notifications = true;
+                                                        self.settings_home = false;
+                                                        self.settings_search.clear();
+                                                    }
+                                                    "settings-nav-privacy" => {
+                                                        self.clear_settings_sections();
+                                                        self.open_privacy_security();
+                                                        self.settings_home = false;
+                                                    }
+                                                    "settings-nav-data" => {
+                                                        self.clear_settings_sections();
+                                                        self.open_data_storage();
+                                                        self.settings_home = false;
+                                                    }
+                                                    "settings-nav-chat" => {
+                                                        self.clear_settings_sections();
+                                                        self.settings_home = false;
+                                                        self.settings_search.clear();
+                                                    }
+                                                    "settings-nav-language" => {
+                                                        self.clear_settings_sections();
+                                                        self.settings_language = true;
+                                                        self.settings_home = false;
+                                                        self.settings_search.clear();
+                                                    }
+                                                    "settings-nav-folders" => {
+                                                        self.open_folder_editor(None);
+                                                        close = true;
+                                                    }
+                                                    "settings-nav-advanced" => {
+                                                        self.clear_settings_sections();
+                                                        self.settings_advanced = true;
+                                                        self.settings_home = false;
+                                                        self.settings_search.clear();
+                                                    }
+                                                    "settings-nav-about" => {
+                                                        open_about = true;
+                                                    }
+                                                    _ => {}
+                                                }
+                                            }
+                                        }
+                                        if shown == 0 {
+                                            ui.weak("No categories found");
+                                        }
+                                    });
+                                ui.add_space(12.0);
+                                crate::visual_v2::section_card_frame(&theme.colors, 24)
+                                    .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
+                                        ui.label(
+                                            egui::RichText::new("Appearance")
+                                                .size(13.0)
+                                                .strong()
+                                                .color(theme.colors.window_active_text_fg),
+                                        );
+                                        ui.add_space(8.0);
+                                        let mut desired_v2 = self.visual_v2;
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                egui::RichText::new("Visual v2")
+                                                    .size(14.0)
+                                                    .strong(),
+                                            );
+                                            ui.with_layout(
+                                                egui::Layout::right_to_left(egui::Align::Center),
+                                                |ui| {
+                                                    if crate::visual_v2::v2_toggle_switch(
+                                                        ui,
+                                                        &mut desired_v2,
+                                                        theme.colors.window_active_text_fg,
+                                                        theme.colors.slider_bg_inactive,
+                                                    )
+                                                    .changed()
+                                                    {
+                                                        self.set_visual_v2(ui.ctx(), desired_v2);
+                                                    }
+                                                },
+                                            );
+                                        });
+                                    });
+                            });
+                    } else {
                     let search_width = ui.available_width();
                     ui.add_sized(
                         vec2(search_width, 34.0),
@@ -19026,6 +19291,7 @@ impl CacheChat {
                                 ui.weak("No categories found");
                             }
                         });
+                    }
                 } else {
                     ui.label(
                         egui::RichText::new(description).color(theme.colors.dialogs_text_fg),
@@ -19754,7 +20020,11 @@ impl CacheChat {
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
                                     egui::Frame::new()
-                                        .fill(theme.colors.filter_input_inactive_bg)
+                                        .fill(if v2 {
+                                            theme.colors.window_bg
+                                        } else {
+                                            theme.colors.filter_input_inactive_bg
+                                        })
                                         .stroke(egui::Stroke::new(
                                             1.0,
                                             if self.visual_v2 {
@@ -19763,7 +20033,7 @@ impl CacheChat {
                                                 theme.colors.border
                                             },
                                         ))
-                                        .corner_radius(if self.visual_v2 { 16 } else { 10 })
+                                        .corner_radius(if v2 { 24 } else { 10 })
                                         .inner_margin(egui::Margin::same(18))
                                         .show(ui, |ui| {
                                             let mut desired_v2 = self.visual_v2;
@@ -19823,15 +20093,24 @@ impl CacheChat {
                                         });
                                     ui.add_space(12.0);
                                     egui::Frame::new()
-                                        .fill(theme.colors.filter_input_inactive_bg)
+                                        .fill(if v2 {
+                                            theme.colors.window_bg
+                                        } else {
+                                            theme.colors.filter_input_inactive_bg
+                                        })
                                         .stroke(egui::Stroke::new(1.0, theme.colors.border))
-                                        .corner_radius(if self.visual_v2 { 16 } else { 10 })
+                                        .corner_radius(if v2 { 24 } else { 10 })
                                         .inner_margin(egui::Margin::same(18))
                                         .show(ui, |ui| {
                                             ui.label(
                                                 egui::RichText::new("Interface Scale")
                                                     .size(15.0)
-                                                    .strong(),
+                                                    .strong()
+                                                    .color(if v2 {
+                                                        theme.colors.window_active_text_fg
+                                                    } else {
+                                                        theme.colors.window_fg
+                                                    }),
                                             );
                                             ui.add_space(4.0);
                                             ui.label(
@@ -20387,6 +20666,10 @@ impl CacheChat {
     }
 
     fn navigation_drawer(&mut self, ctx: &egui::Context) {
+        if crate::theme::is_visual_v2(ctx) {
+            self.navigation_drawer_v2(ctx);
+            return;
+        }
         let progress = ctx.animate_bool(
             egui::Id::unique("main-navigation-drawer"),
             self.drawer_open,
@@ -20839,6 +21122,389 @@ impl CacheChat {
         ctx.move_to_top(egui::LayerId::new(
             egui::Order::Foreground,
             egui::Id::unique("main-navigation-panel"),
+        ));
+    }
+
+    /// Visual v2 (Telegram Web K) translucent floating dropdown menu anchored below
+    /// the hamburger button (`width: ~212px`, `border-radius: 16px`, rows `32px`
+    /// with `12px` hover pill).
+    fn navigation_drawer_v2(&mut self, ctx: &egui::Context) {
+        if !self.drawer_open {
+            return;
+        }
+        if self.connected
+            && !self.my_account_fixture
+            && !self.my_account_requested
+            && self.my_account.is_none()
+        {
+            self.my_account_requested = self.request.send(Request::MyAccount).is_ok();
+        }
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            self.drawer_open = false;
+            return;
+        }
+
+        let current_theme = crate::theme::current(ctx);
+        let colors = current_theme.colors;
+        let menu_style = current_theme.photo_menu;
+        let v2 = crate::visual_v2::WebV2Metrics::from_theme(&current_theme);
+        let viewport = ctx.content_rect();
+
+        // Transparent click-outside backdrop to dismiss the floating dropdown.
+        egui::Area::new(egui::Id::unique("main-navigation-v2-scrim"))
+            .order(egui::Order::Foreground)
+            .sense(egui::Sense::hover())
+            .fixed_pos(viewport.min)
+            .constrain(false)
+            .show(ctx, |ui| {
+                let (_, response) = ui.allocate_exact_size(viewport.size(), egui::Sense::click());
+                if response.clicked() {
+                    self.drawer_open = false;
+                }
+            });
+
+        let menu_width = v2.menu_width;
+        let row_height = v2.menu_row_height;
+        let row_radius = v2.menu_row_radius.round() as u8;
+        let menu_radius = v2.menu_radius.round() as u8;
+        let dropdown_pos = pos2(
+            viewport.left() + v2.page_padding + 8.0,
+            viewport.top() + v2.page_padding + v2.sidebar_header_height,
+        );
+
+        let v2_row = |ui: &mut Ui,
+                      id_salt: &str,
+                      icon: Icon,
+                      label: &str,
+                      enabled: bool,
+                      danger: bool,
+                      trailing: Option<&str>|
+         -> egui::Response {
+            let (rect, response) = ui.allocate_exact_size(
+                vec2(ui.available_width(), row_height),
+                if enabled {
+                    egui::Sense::click()
+                } else {
+                    egui::Sense::hover()
+                },
+            );
+            response.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, enabled, label)
+            });
+            let active = enabled && (response.hovered() || response.has_focus());
+            let painter = ui.painter();
+            if active {
+                painter.rect_filled(rect, row_radius, colors.menu_item_bg_over);
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            let text_color = if !enabled {
+                colors.window_sub_text_fg.gamma_multiply(0.55)
+            } else if danger {
+                colors.attention_button_fg
+            } else {
+                colors.window_fg
+            };
+            let icon_color = if !enabled {
+                colors.window_sub_text_fg.gamma_multiply(0.55)
+            } else if danger {
+                colors.attention_button_fg
+            } else if active {
+                colors.window_active_text_fg
+            } else {
+                colors.menu_icon_fg
+            };
+            let _ = id_salt;
+            crate::icons::draw(
+                painter,
+                pos2(rect.left() + 18.0, rect.center().y),
+                icon,
+                16.0,
+                icon_color,
+            );
+            painter.text(
+                pos2(rect.left() + 38.0, rect.center().y),
+                Align2::LEFT_CENTER,
+                label,
+                appearance::themed_font(ui.ctx(), appearance::STYLE_MENU),
+                text_color,
+            );
+            if let Some(trailing) = trailing {
+                painter.text(
+                    pos2(rect.right() - 10.0, rect.center().y),
+                    Align2::RIGHT_CENTER,
+                    trailing,
+                    appearance::themed_font(ui.ctx(), appearance::STYLE_SMALL),
+                    colors.window_sub_text_fg,
+                );
+            }
+            response
+        };
+
+        let v2_sep = |ui: &mut Ui| {
+            let (rect, _) =
+                ui.allocate_exact_size(vec2(ui.available_width(), 9.0), egui::Sense::hover());
+            ui.painter().hline(
+                (rect.left() + 8.0)..=(rect.right() - 8.0),
+                rect.center().y,
+                egui::Stroke::new(1.0, colors.menu_separator_fg),
+            );
+        };
+
+        egui::Area::new(egui::Id::unique("main-navigation-v2-panel"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(dropdown_pos)
+            .constrain(true)
+            .show(ctx, |area| {
+                egui::Frame::new()
+                    .fill(colors.menu_bg)
+                    .corner_radius(egui::CornerRadius::same(menu_radius))
+                    .inner_margin(egui::Margin::same(4))
+                    .stroke(egui::Stroke::new(1.0, menu_style.border))
+                    .shadow(egui::Shadow {
+                        offset: [0, 6],
+                        blur: 20,
+                        spread: 0,
+                        color: egui::Color32::from_black_alpha(84),
+                    })
+                    .show(area, |ui| {
+                        ui.set_width(menu_width - 8.0);
+                        ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+
+                        // Compact account profile row (opens My Account).
+                        let account = self.my_account.clone();
+                        let profile_enabled = account.is_some();
+                        let (profile_rect, profile_resp) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), 40.0),
+                            if profile_enabled {
+                                egui::Sense::click()
+                            } else {
+                                egui::Sense::hover()
+                            },
+                        );
+                        if profile_enabled && profile_resp.hovered() {
+                            ui.painter().rect_filled(
+                                profile_rect,
+                                row_radius,
+                                colors.menu_item_bg_over,
+                            );
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        let name = account
+                            .as_ref()
+                            .map(|a| a.name.clone())
+                            .unwrap_or_else(|| "Oxigram".to_owned());
+                        let avatar_center =
+                            pos2(profile_rect.left() + 20.0, profile_rect.center().y);
+                        let photo = account
+                            .as_ref()
+                            .filter(|_| self.connected)
+                            .and_then(|a| a.photo_id.as_deref())
+                            .and_then(|id| id.parse::<i64>().ok())
+                            .and_then(|photo| self.request_avatar_photo(account.as_ref()?.id, photo));
+                        if let Some(photo) = photo {
+                            egui::Image::new((photo.id(), vec2(26.0, 26.0)))
+                                .corner_radius(13)
+                                .paint_at(
+                                    ui,
+                                    Rect::from_center_size(avatar_center, vec2(26.0, 26.0)),
+                                );
+                        } else {
+                            appearance::draw_initials_avatar(
+                                ui.painter(),
+                                avatar_center,
+                                13.0,
+                                account.as_ref().map_or(0, |a| a.id),
+                                &name,
+                            );
+                        }
+                        ui.painter().text(
+                            pos2(profile_rect.left() + 38.0, profile_rect.center().y),
+                            Align2::LEFT_CENTER,
+                            name,
+                            appearance::themed_font(ui.ctx(), appearance::STYLE_MENU),
+                            colors.window_fg,
+                        );
+                        if profile_enabled && profile_resp.clicked() {
+                            self.drawer_open = false;
+                            self.clear_settings_sections();
+                            self.settings_open = true;
+                            self.settings_account = true;
+                            self.settings_home = false;
+                            self.settings_search.clear();
+                        }
+
+                        v2_sep(ui);
+
+                        if v2_row(ui, "v2-saved", Icon::Saved, "Mensagens salvas", true, false, None)
+                            .clicked()
+                        {
+                            self.drawer_open = false;
+                            self.open_shortcut_chat(0);
+                        }
+                        let archived_unread = self
+                            .dialogs
+                            .iter()
+                            .filter(|row| row.archived && row.unread > 0)
+                            .count() as i32;
+                        let archived_resp = v2_row(
+                            ui,
+                            "v2-archived",
+                            Icon::Archive,
+                            "Arquivados",
+                            true,
+                            false,
+                            None,
+                        );
+                        if archived_unread > 0 {
+                            crate::visual_v2::pill_badge(
+                                ui.painter(),
+                                pos2(archived_resp.rect.right() - 16.0, archived_resp.rect.center().y),
+                                &archived_unread.to_string(),
+                                appearance::themed_font(ui.ctx(), appearance::STYLE_BADGE),
+                                colors.dialogs_unread_bg,
+                                colors.dialogs_unread_fg,
+                                crate::visual_v2::WebV2Metrics::BADGE_HEIGHT,
+                            );
+                        }
+                        if archived_resp.clicked() {
+                            self.drawer_open = false;
+                            self.open_archived_chats();
+                        }
+                        if v2_row(ui, "v2-contacts", Icon::Contacts, "Contatos", true, false, None)
+                            .clicked()
+                        {
+                            self.open_contacts();
+                        }
+                        if v2_row(ui, "v2-settings", Icon::Settings, "Configurações", true, false, None)
+                            .clicked()
+                        {
+                            self.drawer_open = false;
+                            self.settings_search.clear();
+                            self.settings_open = true;
+                            self.settings_home = true;
+                        }
+
+                        // Night mode row with Web K toggle switch.
+                        let (night_rect, night_resp) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), row_height),
+                            egui::Sense::click(),
+                        );
+                        if night_resp.hovered() {
+                            ui.painter().rect_filled(
+                                night_rect,
+                                row_radius,
+                                colors.menu_item_bg_over,
+                            );
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        drawer_moon_glyph(
+                            ui.painter(),
+                            pos2(night_rect.left() + 18.0, night_rect.center().y),
+                            8.0,
+                            if night_resp.hovered() {
+                                colors.window_active_text_fg
+                            } else {
+                                colors.menu_icon_fg
+                            },
+                            if night_resp.hovered() {
+                                colors.menu_item_bg_over
+                            } else {
+                                colors.menu_bg
+                            },
+                        );
+                        ui.painter().text(
+                            pos2(night_rect.left() + 38.0, night_rect.center().y),
+                            Align2::LEFT_CENTER,
+                            "Modo noturno",
+                            appearance::themed_font(ui.ctx(), appearance::STYLE_MENU),
+                            colors.window_fg,
+                        );
+                        let toggle_rect = Rect::from_min_size(
+                            pos2(night_rect.right() - 48.0, night_rect.center().y - 12.0),
+                            vec2(42.0, 24.0),
+                        );
+                        let mut night_val = self.night_mode;
+                        let toggle_resp = ui.put(toggle_rect, |ui: &mut Ui| {
+                            crate::visual_v2::v2_toggle_switch(
+                                ui,
+                                &mut night_val,
+                                colors.window_bg_active,
+                                colors.slider_bg_inactive,
+                            )
+                        });
+                        if toggle_resp.changed() || night_resp.clicked() {
+                            self.set_night_mode(ui.ctx(), !self.night_mode);
+                        }
+
+                        v2_sep(ui);
+
+                        if v2_row(ui, "v2-group", Icon::Group, "Novo grupo", true, false, None)
+                            .clicked()
+                        {
+                            self.open_group_creator();
+                        }
+                        if v2_row(ui, "v2-channel", Icon::Channel, "Novo canal", true, false, None)
+                            .clicked()
+                        {
+                            self.open_channel_creator();
+                        }
+                        let refresh = if self.connected {
+                            "Sincronizar"
+                        } else if self.live {
+                            "Conectar"
+                        } else {
+                            "Atualizar cache"
+                        };
+                        if v2_row(ui, "v2-refresh", Icon::Refresh, refresh, true, false, None)
+                            .clicked()
+                        {
+                            self.drawer_open = false;
+                            self.refresh();
+                        }
+                        if v2_row(
+                            ui,
+                            "v2-shortcuts",
+                            Icon::InfoSidebar,
+                            "Atalhos do teclado",
+                            true,
+                            false,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            self.drawer_open = false;
+                            self.shortcuts_open = true;
+                        }
+                        if v2_row(
+                            ui,
+                            "v2-about",
+                            Icon::InfoSidebar,
+                            "Sobre o Oxigram",
+                            true,
+                            false,
+                            None,
+                        )
+                        .clicked()
+                        {
+                            self.drawer_open = false;
+                            self.about_open = true;
+                        }
+
+                        v2_sep(ui);
+
+                        let logout_enabled = (!self.live || self.connected) && !self.signing_out;
+                        if v2_row(ui, "v2-logout", Icon::LogOut, "Sair", logout_enabled, true, None)
+                            .clicked()
+                        {
+                            self.drawer_open = false;
+                            self.confirm_logout = true;
+                        }
+                    });
+            });
+
+        ctx.move_to_top(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("main-navigation-v2-panel"),
         ));
     }
 
@@ -23653,6 +24319,10 @@ impl CacheChat {
     }
 
     fn info_panel(&mut self, ui: &mut Ui) {
+        if crate::theme::is_visual_v2(ui.ctx()) {
+            self.info_panel_v2(ui);
+            return;
+        }
         let theme = crate::theme::current(ui.ctx());
         let colors = theme.colors;
         let dialog = self
@@ -24080,6 +24750,380 @@ impl CacheChat {
                         ui.label(format!("{} {unread_label}", dialog.unread));
                     }
                 });
+            });
+    }
+
+    /// Visual v2 (Telegram Web K `#column-right`) floating right info panel:
+    /// `border-radius: 24px`, `#181818` base, large centered avatar, 3 horizontal
+    /// action cards (`border-radius: 16px`), pill tab bar (`height: 48px`,
+    /// `border-radius: 24px`), and `border-radius: 24px` member/media cards.
+    fn info_panel_v2(&mut self, ui: &mut Ui) {
+        let theme = crate::theme::current(ui.ctx());
+        let colors = theme.colors;
+        let dialog = self
+            .peer
+            .and_then(|peer| self.dialogs.iter().find(|row| row.id == peer))
+            .cloned();
+
+        egui::Frame::new()
+            .fill(colors.filter_input_inactive_bg)
+            .corner_radius(24)
+            .inner_margin(egui::Margin::same(12))
+            .show(ui, |ui| {
+                // Header (56px)
+                let (header, _) = ui.allocate_exact_size(
+                    vec2(ui.available_width(), crate::visual_v2::WebV2Metrics::INFO_HEADER_HEIGHT),
+                    egui::Sense::hover(),
+                );
+                ui.painter().text(
+                    header.left_center() + vec2(8.0, 0.0),
+                    Align2::LEFT_CENTER,
+                    "Informações",
+                    appearance::themed_font(ui.ctx(), appearance::STYLE_TITLE),
+                    colors.window_fg,
+                );
+                let close = icon_button(
+                    ui,
+                    Rect::from_center_size(header.right_center() - vec2(18.0, 0.0), vec2(36.0, 36.0)),
+                    "close-chat-info-v2",
+                    Icon::Close,
+                    colors.menu_icon_fg,
+                    true,
+                );
+                if close.clicked() {
+                    self.info_open = false;
+                }
+
+                let Some(dialog) = dialog else {
+                    ui.add_space(16.0);
+                    ui.centered_and_justified(|ui| {
+                        ui.label(
+                            egui::RichText::new("Selecione uma conversa.")
+                                .color(colors.window_sub_text_fg),
+                        );
+                    });
+                    return;
+                };
+
+                if self.connected && self.peer_info_requested.insert(dialog.id) {
+                    let _ = self.request.send(Request::PeerInfo(dialog.id));
+                }
+                if self.connected
+                    && dialog.kind == "group"
+                    && self.group_members_requested.insert(dialog.id)
+                {
+                    let _ = self.request.send(Request::GroupMembers(dialog.id));
+                }
+                let avatar_photo = self.request_avatar(&dialog);
+                let peer_info_username = self
+                    .peer_info
+                    .get(&dialog.id)
+                    .and_then(|info| info.username.clone());
+                let peer_info_phone = self
+                    .peer_info
+                    .get(&dialog.id)
+                    .and_then(|info| info.phone.clone());
+                let peer_info_about = self
+                    .peer_info
+                    .get(&dialog.id)
+                    .map(|info| info.about.clone())
+                    .unwrap_or_default();
+                let peer_info_members = self.peer_info.get(&dialog.id).and_then(|info| info.members);
+                let peer_info_online = self.peer_info.get(&dialog.id).and_then(|info| info.online);
+                let peer_info_invite_link = self
+                    .peer_info
+                    .get(&dialog.id)
+                    .and_then(|info| info.invite_link.clone());
+                let group_members = self.group_members.get(&dialog.id).map(|members| {
+                    members
+                        .iter()
+                        .map(|m| (m.name.clone(), m.rank.clone(), m.creator, m.administrator))
+                        .collect::<Vec<_>>()
+                });
+
+                egui::ScrollArea::vertical()
+                    .id_salt("info-panel-v2-scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        // Large centered avatar + name + status
+                        ui.add_space(8.0);
+                        ui.vertical_centered(|ui| {
+                            let avatar_size = 96.0;
+                            let (avatar, response) = ui.allocate_exact_size(
+                                vec2(avatar_size, avatar_size),
+                                if avatar_photo.is_some() {
+                                    egui::Sense::click()
+                                } else {
+                                    egui::Sense::hover()
+                                },
+                            );
+                            if let Some(photo) = avatar_photo.as_ref() {
+                                egui::Image::new((photo.id(), avatar.size()))
+                                    .corner_radius(48)
+                                    .paint_at(ui, avatar);
+                                if response
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                                    .clicked()
+                                {
+                                    self.profile_photo_viewer =
+                                        Some((dialog_title(&dialog).to_owned(), photo.clone()));
+                                }
+                            } else {
+                                appearance::draw_initials_avatar(
+                                    ui.painter(),
+                                    avatar.center(),
+                                    avatar_size * 0.5,
+                                    dialog.id,
+                                    &dialog.title,
+                                );
+                            }
+                            ui.add_space(10.0);
+                            ui.label(
+                                egui::RichText::new(dialog_title(&dialog))
+                                    .size(18.0)
+                                    .strong()
+                                    .color(colors.window_fg),
+                            );
+                            let subtitle = if let Some(members) = peer_info_members {
+                                if let Some(online) = peer_info_online {
+                                    format!("{members} membros · {online} online")
+                                } else {
+                                    format!("{members} membros")
+                                }
+                            } else if let Some(username) = &peer_info_username {
+                                format!("@{username}")
+                            } else {
+                                "Conversa".to_owned()
+                            };
+                            ui.label(
+                                egui::RichText::new(subtitle)
+                                    .size(13.0)
+                                    .color(colors.window_sub_text_fg),
+                            );
+                        });
+
+                        ui.add_space(14.0);
+
+                        // 3 horizontal action cards (border-radius: 16px)
+                        let card_gap = 8.0;
+                        let card_width = ((ui.available_width() - 2.0 * card_gap) / 3.0).max(64.0);
+                        let action_card = |ui: &mut Ui, icon: Icon, label: &str| -> bool {
+                            let (rect, resp) = ui.allocate_exact_size(
+                                vec2(card_width, 58.0),
+                                egui::Sense::click(),
+                            );
+                            let fill = if resp.hovered() {
+                                colors.window_bg_over
+                            } else {
+                                colors.window_bg
+                            };
+                            ui.painter().rect_filled(rect, 16, fill);
+                            if resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            crate::icons::draw(
+                                ui.painter(),
+                                pos2(rect.center().x, rect.top() + 21.0),
+                                icon,
+                                18.0,
+                                colors.window_active_text_fg,
+                            );
+                            ui.painter().text(
+                                pos2(rect.center().x, rect.bottom() - 15.0),
+                                Align2::CENTER_CENTER,
+                                label,
+                                appearance::themed_font(ui.ctx(), appearance::STYLE_SMALL),
+                                colors.window_fg,
+                            );
+                            resp.clicked()
+                        };
+
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = card_gap;
+                            let mute_label = if dialog.muted { "Ativar" } else { "Silenciar" };
+                            if action_card(ui, Icon::Mute, mute_label) {
+                                let _ = self.request.send(Request::Mute {
+                                    peer: dialog.id,
+                                    mute_until: if dialog.muted { 0 } else { i32::MAX },
+                                });
+                            }
+                            if action_card(ui, Icon::Search, "Buscar") {
+                                self.open_message_search();
+                            }
+                            let pin_label = if dialog.pinned { "Desafixar" } else { "Fixar" };
+                            if action_card(ui, Icon::Pin, pin_label) {
+                                let _ = self.request.send(Request::PinDialog {
+                                    peer: dialog.id,
+                                    pinned: !dialog.pinned,
+                                });
+                            }
+                        });
+
+                        // Details card (border-radius: 24px)
+                        if peer_info_username.is_some()
+                            || peer_info_phone.is_some()
+                            || !peer_info_about.is_empty()
+                            || peer_info_invite_link.is_some()
+                        {
+                            ui.add_space(12.0);
+                            crate::visual_v2::section_card_frame(&colors, 24).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                if let Some(username) = &peer_info_username {
+                                    ui.label(
+                                        egui::RichText::new(format!("@{username}"))
+                                            .color(colors.window_active_text_fg)
+                                            .strong(),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new("Nome de usuário")
+                                            .size(12.0)
+                                            .color(colors.window_sub_text_fg),
+                                    );
+                                    ui.add_space(6.0);
+                                }
+                                if let Some(phone) = &peer_info_phone {
+                                    ui.label(egui::RichText::new(phone).color(colors.window_fg));
+                                    ui.label(
+                                        egui::RichText::new("Telefone")
+                                            .size(12.0)
+                                            .color(colors.window_sub_text_fg),
+                                    );
+                                    ui.add_space(6.0);
+                                }
+                                if !peer_info_about.is_empty() {
+                                    ui.label(
+                                        egui::RichText::new(&peer_info_about)
+                                            .color(colors.window_fg),
+                                    );
+                                    ui.label(
+                                        egui::RichText::new("Bio")
+                                            .size(12.0)
+                                            .color(colors.window_sub_text_fg),
+                                    );
+                                    ui.add_space(6.0);
+                                }
+                                if let Some(link) = &peer_info_invite_link {
+                                    ui.hyperlink_to(
+                                        egui::RichText::new(link)
+                                            .color(colors.window_active_text_fg),
+                                        link,
+                                    );
+                                }
+                            });
+                        }
+
+                        // Pill tab bar (height: 48px, border-radius: 24px)
+                        ui.add_space(12.0);
+                        let tab_state_id = ui.make_persistent_id(("info-panel-v2-tab", dialog.id));
+                        let mut active_tab = ui
+                            .ctx()
+                            .data(|d| d.get_temp::<u8>(tab_state_id))
+                            .unwrap_or(0);
+                        let has_members = dialog.kind == "group" && group_members.is_some();
+                        let tabs: &[(&str, u8)] = if has_members {
+                            &[("Membros", 0), ("Mídia", 1)]
+                        } else {
+                            &[("Mídia", 1)]
+                        };
+                        if !has_members && active_tab == 0 {
+                            active_tab = 1;
+                        }
+                        egui::Frame::new()
+                            .fill(colors.window_bg)
+                            .corner_radius(24)
+                            .inner_margin(egui::Margin::same(4))
+                            .show(ui, |ui| {
+                                ui.set_min_height(40.0);
+                                let tab_w = (ui.available_width() / tabs.len() as f32).max(60.0);
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    for &(label, idx) in tabs {
+                                        let selected = active_tab == idx;
+                                        let (rect, resp) = ui.allocate_exact_size(
+                                            vec2(tab_w, 40.0),
+                                            egui::Sense::click(),
+                                        );
+                                        if selected {
+                                            ui.painter().rect_filled(
+                                                rect,
+                                                20,
+                                                colors.window_bg_active,
+                                            );
+                                        } else if resp.hovered() {
+                                            ui.painter().rect_filled(
+                                                rect,
+                                                20,
+                                                colors.menu_item_bg_over,
+                                            );
+                                        }
+                                        ui.painter().text(
+                                            rect.center(),
+                                            Align2::CENTER_CENTER,
+                                            label,
+                                            appearance::themed_font(
+                                                ui.ctx(),
+                                                appearance::STYLE_MENU,
+                                            ),
+                                            if selected {
+                                                colors.active_button_fg
+                                            } else {
+                                                colors.window_sub_text_fg
+                                            },
+                                        );
+                                        if resp.clicked() {
+                                            active_tab = idx;
+                                            ui.ctx()
+                                                .data_mut(|d| d.insert_temp(tab_state_id, idx));
+                                        }
+                                    }
+                                });
+                            });
+
+                        ui.add_space(12.0);
+
+                        // Members / Media card (border-radius: 24px)
+                        crate::visual_v2::section_card_frame(&colors, 24).show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            if active_tab == 0 {
+                                if let Some(members) = &group_members {
+                                    for (name, rank, creator, admin) in members {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                egui::RichText::new(name)
+                                                    .color(colors.window_fg),
+                                            );
+                                            if *creator || *admin || !rank.is_empty() {
+                                                let badge = if !rank.is_empty() {
+                                                    rank.as_str()
+                                                } else if *creator {
+                                                    "dono"
+                                                } else {
+                                                    "admin"
+                                                };
+                                                ui.with_layout(
+                                                    egui::Layout::right_to_left(
+                                                        egui::Align::Center,
+                                                    ),
+                                                    |ui| {
+                                                        ui.label(
+                                                            egui::RichText::new(badge)
+                                                                .size(12.0)
+                                                                .color(
+                                                                    colors.window_active_text_fg,
+                                                                ),
+                                                        );
+                                                    },
+                                                );
+                                            }
+                                        });
+                                        ui.add_space(4.0);
+                                    }
+                                }
+                            } else {
+                                self.shared_media_section(ui, dialog.id, colors);
+                            }
+                        });
+                    });
             });
     }
 

@@ -7,6 +7,7 @@ use eframe::egui::{
 use crate::appearance;
 use crate::icons::{self, Icon};
 use crate::theme::{self, PhotoMenuStyle};
+use crate::visual_v2::WebV2Metrics;
 
 pub enum Action {
     Reply,
@@ -68,11 +69,21 @@ pub struct Options<'a> {
 
 pub fn popup_frame(ctx: &egui::Context) -> Frame {
     let style = theme::current(ctx).photo_menu;
-    Frame::popup(&ctx.global_style())
+    let frame = Frame::popup(&ctx.global_style())
         .fill(style.background)
         .inner_margin(egui::Margin::same(style.padding))
         .corner_radius(style.corner_radius)
-        .stroke(Stroke::new(1.0, style.border))
+        .stroke(Stroke::new(1.0, style.border));
+    if theme::is_visual_v2(ctx) {
+        frame.shadow(egui::Shadow {
+            offset: [0, 4],
+            blur: 16,
+            spread: 0,
+            color: egui::Color32::from_black_alpha(72),
+        })
+    } else {
+        frame
+    }
 }
 
 pub fn show(response: &Response, options: Options<'_>, force_open: bool) -> Option<Action> {
@@ -107,7 +118,8 @@ pub fn show(response: &Response, options: Options<'_>, force_open: bool) -> Opti
     } else {
         popup
     };
-    popup
+    let v2 = theme::is_visual_v2(&response.ctx);
+    let menu_popup = popup
         .width(style.width)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
         .frame(popup_frame(&response.ctx))
@@ -115,10 +127,12 @@ pub fn show(response: &Response, options: Options<'_>, force_open: bool) -> Opti
             ui.set_min_width(style.width - 2.0 * f32::from(style.padding));
             ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
             let mut action = None;
-            if let Some(reaction) =
-                reactions(ui, expanded_id, options.reactions, options.mine, style)
-            {
-                return Some(Action::React(reaction));
+            if !v2 {
+                if let Some(reaction) =
+                    reactions(ui, expanded_id, options.reactions, options.mine, style)
+                {
+                    return Some(Action::React(reaction));
+                }
             }
             if options.reply && action.is_none() {
                 action = item(ui, "Responder", Icon::Reply, false, style)
@@ -164,8 +178,31 @@ pub fn show(response: &Response, options: Options<'_>, force_open: bool) -> Opti
                 action = delete_items(ui, response.id, &options, style);
             }
             action
-        })
-        .and_then(|popup| popup.inner)
+        });
+
+    if let Some(menu_inner) = menu_popup {
+        let menu_rect = menu_inner.response.rect;
+        let menu_layer = menu_inner.response.layer_id;
+        let mut action = menu_inner.inner;
+        if v2 && action.is_none() && !options.reactions.is_empty() {
+            if let Some(reaction) = v2_reactions_pill(
+                &response.ctx,
+                response.id,
+                expanded_id,
+                menu_rect,
+                menu_layer,
+                options.reactions,
+                options.mine,
+                style,
+            ) {
+                egui::Popup::close_all(&response.ctx);
+                action = Some(Action::React(reaction));
+            }
+        }
+        action
+    } else {
+        None
+    }
 }
 
 /// The copy actions as a flat item (one target) or a "Copiar" group opening
@@ -431,6 +468,108 @@ fn reactions(
     }
     ui.add_space(4.0);
     reaction
+}
+
+/// Visual v2 floating reactions pill (`height: 40px`, `border-radius: 20px`)
+/// anchored `8px` above the context menu.
+#[allow(clippy::too_many_arguments)]
+fn v2_reactions_pill(
+    ctx: &egui::Context,
+    response_id: egui::Id,
+    expanded_id: egui::Id,
+    menu_rect: Rect,
+    menu_layer: egui::LayerId,
+    allowed: &[String],
+    mine: &[oxigram_core::store::chats::Reaction],
+    style: PhotoMenuStyle,
+) -> Option<String> {
+    let mut expanded = ctx
+        .data(|data| data.get_temp::<bool>(expanded_id))
+        .unwrap_or(false);
+    let pill_radius = WebV2Metrics::REACTIONS_BAR_RADIUS.round() as u8;
+    let pill_height = WebV2Metrics::REACTIONS_BAR_HEIGHT;
+    let pill_frame = Frame::popup(&ctx.global_style())
+        .fill(style.background)
+        .corner_radius(egui::CornerRadius::same(pill_radius))
+        .inner_margin(egui::Margin::symmetric(6, 4))
+        .stroke(Stroke::new(1.0, style.border))
+        .shadow(egui::Shadow {
+            offset: [0, 4],
+            blur: 16,
+            spread: 0,
+            color: egui::Color32::from_black_alpha(72),
+        });
+
+    let popup = egui::Popup::new(
+        response_id.with("v2-reactions-pill"),
+        ctx.clone(),
+        menu_rect,
+        menu_layer,
+    )
+    .open(true)
+    .kind(egui::PopupKind::Menu)
+    .align(egui::RectAlign::TOP_START)
+    .align_alternatives(&[
+        egui::RectAlign::TOP_END,
+        egui::RectAlign::BOTTOM_START,
+        egui::RectAlign::BOTTOM_END,
+    ])
+    .gap(8.0)
+    .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
+    .frame(pill_frame)
+    .show(|ui| {
+        ui.set_min_height(pill_height - 8.0);
+        ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+        let mut reaction = None;
+        let columns = 7usize;
+        let has_more = allowed.len() > columns;
+        let visible = if has_more { columns - 1 } else { allowed.len() };
+        ui.horizontal(|ui| {
+            for emoji in &allowed[..visible] {
+                if let Some(picked) = reaction_button(ui, emoji, mine, style.reaction_size) {
+                    reaction = Some(picked);
+                }
+            }
+            if has_more
+                && appearance::on_hover_text(
+                    ui.add_sized(
+                        [style.reaction_size; 2],
+                        egui::Button::new(if expanded { "⌃" } else { "⌄" })
+                            .corner_radius(egui::CornerRadius::same(16)),
+                    ),
+                    if expanded {
+                        "Menos reações"
+                    } else {
+                        "Mais reações"
+                    },
+                )
+                .clicked()
+            {
+                expanded = !expanded;
+                ui.data_mut(|data| data.insert_temp(expanded_id, expanded));
+            }
+        });
+        if expanded && has_more {
+            ui.add_space(4.0);
+            egui::ScrollArea::vertical()
+                .max_height(220.0)
+                .show(ui, |ui| {
+                    for row in allowed.chunks(columns) {
+                        ui.horizontal(|ui| {
+                            for emoji in row {
+                                if let Some(picked) =
+                                    reaction_button(ui, emoji, mine, style.reaction_size)
+                                {
+                                    reaction = Some(picked);
+                                }
+                            }
+                        });
+                    }
+                });
+        }
+        reaction
+    });
+    popup.and_then(|p| p.inner)
 }
 
 fn reaction_button(

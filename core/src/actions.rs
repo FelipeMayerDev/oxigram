@@ -1606,8 +1606,8 @@ pub async fn search_global(
 }
 
 /// Messages of one media kind in all chats, matching `query`, newest first.
-/// `kind` is one of "file", "link", "audio" (music) or "voice", as in the
-/// global search tabs. The shape follows [`search_global`].
+/// `kind` is one of "media", "gif", "file", "link", "audio" (music) or
+/// "voice", as in the global search tabs. The shape follows [`search_global`].
 pub async fn search_global_media(
     tg: &Telegram,
     query: &str,
@@ -1616,6 +1616,8 @@ pub async fn search_global_media(
 ) -> Result<(Vec<FoundMessage>, usize), UiError> {
     use tl::enums::MessagesFilter as F;
     let filter = match kind {
+        "media" => F::InputMessagesFilterPhotoVideo,
+        "gif" => F::InputMessagesFilterGif,
         "file" => F::InputMessagesFilterDocument,
         "link" => F::InputMessagesFilterUrl,
         "audio" => F::InputMessagesFilterMusic,

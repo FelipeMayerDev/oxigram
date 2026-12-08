@@ -208,6 +208,17 @@ export struct FileItem {
     progress: float,
 }
 
+// One answer option inside a poll card.
+export struct PollOptionItem {
+    text: string,
+    voters: string,
+    percent: string,
+    fraction: float,
+    has-result: bool,
+    chosen: bool,
+    correct: bool,
+}
+
 export struct MessageItem {
     id: int,
     text: string,
@@ -215,6 +226,7 @@ export struct MessageItem {
     media: string,
     time: string,
     outgoing: bool,
+    // 0: none, 1: sent, 2: read, 3: pending (clock), 4: failed ("!")
     ticks: int,
     // Shown above the first message of a run in groups
     sender: string,
@@ -244,6 +256,14 @@ export struct MessageItem {
     buttons: [ButtonRow],
     // A channel post's comments ("12 comments"); empty when there are none
     comments-text: string,
+    // A channel post's view counter ("1.2K"); empty when 0 or not applicable
+    views-text: string,
+    // Poll card (when `has-poll` is true)
+    has-poll: bool,
+    poll-kind: string,
+    poll-question: string,
+    poll-options: [PollOptionItem],
+    poll-footer: string,
     // In a group: how many messages answer this one, shown as "↩ 3"
     replies: int,
     // "user", "group", "channel" or "saved": decides the photo column
@@ -1262,6 +1282,26 @@ component Meta inherits HorizontalLayout {
     alignment: end;
     spacing: 3px;
     property <color> tint: root.on-media ? white : root.m.outgoing ? Theme.date-out : Theme.date-in;
+    // Channel post views: eye icon + compact count, before the time
+    if root.m.views-text != "": HorizontalLayout {
+        spacing: 2px;
+        padding-right: 4px;
+        VerticalLayout {
+            alignment: end;
+            padding-bottom: 2px;
+            Icon {
+                size: 12px;
+                tint: root.tint;
+                commands: "M12 4.5C7 4.5 2.73 7.61 1 12c1.73 4.39 6 7.5 11 7.5s9.27-3.11 11-7.5c-1.73-4.39-6-7.5-11-7.5zM12 17c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.66 0-3 1.34-3 3s1.34 3 3 3 3-1.34 3-3-1.34-3-3-3z";
+            }
+        }
+        Text {
+            text: root.m.views-text;
+            color: root.tint;
+            font-size: 12px * Theme.scale;
+            vertical-alignment: bottom;
+        }
+    }
     // historyRepliesIcon and the count, before the time
     if root.m.replies > 0: HorizontalLayout {
         spacing: 1px;
@@ -1290,12 +1330,122 @@ component Meta inherits HorizontalLayout {
         vertical-alignment: bottom;
     }
 
-    if root.m.ticks > 0: VerticalLayout {
+    if root.m.ticks == 1 || root.m.ticks == 2: VerticalLayout {
         alignment: end;
         Ticks {
             count: root.m.ticks;
             tint: root.on-media ? white : Theme.read-tick;
         }
+    }
+    if root.m.ticks == 3: VerticalLayout {
+        alignment: end;
+        padding-bottom: 1px;
+        StrokeIcon {
+            size: 12px;
+            stroke-width: 1.7px;
+            tint: root.tint;
+            commands: "M12 3.5A8.5 8.5 0 1 0 12 20.5A8.5 8.5 0 1 0 12 3.5Z M12 7.5V12.5L15.5 14.5";
+        }
+    }
+    if root.m.ticks == 4: Text {
+        text: "!";
+        color: root.on-media ? #ff8a8a : Theme.danger;
+        font-size: Theme.fs * Theme.scale;
+        font-weight: 700;
+        vertical-alignment: bottom;
+    }
+}
+
+component PollCard inherits VerticalLayout {
+    in property <string> kind;
+    in property <string> question;
+    in property <[PollOptionItem]> options;
+    in property <string> footer;
+    in property <bool> outgoing;
+    property <color> fg: root.outgoing ? Theme.text-out : Theme.text;
+    property <color> muted: root.outgoing ? Theme.date-out : Theme.dim;
+    property <color> accent: root.outgoing ? Theme.link-out : Theme.accent;
+    spacing: 6px;
+    padding-top: 2px;
+    padding-bottom: 2px;
+    Text {
+        text: root.question;
+        color: root.fg;
+        font-size: Theme.fs * Theme.scale;
+        font-weight: 600;
+        wrap: word-wrap;
+    }
+    if root.kind != "": Text {
+        text: root.kind;
+        color: root.muted;
+        font-size: 11px * Theme.scale;
+    }
+    VerticalLayout {
+        spacing: 5px;
+        for opt in root.options: VerticalLayout {
+            spacing: 3px;
+            HorizontalLayout {
+                spacing: 6px;
+                if opt.has-result: Text {
+                    text: opt.percent;
+                    color: opt.chosen || opt.correct ? root.accent : root.muted;
+                    font-size: 12px * Theme.scale;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                    min-width: 32px;
+                }
+                if !opt.has-result: VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 14px;
+                        height: 14px;
+                        border-radius: 7px;
+                        border-width: 1.5px;
+                        border-color: root.muted;
+                    }
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: opt.text;
+                    color: root.fg;
+                    font-size: Theme.fs * Theme.scale;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
+                }
+                if opt.has-result && opt.voters != "": Text {
+                    text: opt.voters;
+                    color: root.muted;
+                    font-size: 11px * Theme.scale;
+                    vertical-alignment: center;
+                }
+                if opt.chosen || opt.correct: VerticalLayout {
+                    alignment: center;
+                    Icon {
+                        size: 13px;
+                        tint: root.accent;
+                        commands: "M9 16.17L4.83 12l-1.42 1.41L9 19 21 7l-1.41-1.41z";
+                    }
+                }
+            }
+            if opt.has-result: Rectangle {
+                height: 4px;
+                border-radius: 2px;
+                background: (root.outgoing ? white : Theme.accent).with-alpha(0.14);
+                Rectangle {
+                    x: 0;
+                    y: 0;
+                    height: parent.height;
+                    width: max(4px, parent.width * clamp(opt.fraction, 0, 1));
+                    border-radius: 2px;
+                    background: opt.chosen || opt.correct ? root.accent : root.muted;
+                }
+            }
+        }
+    }
+    if root.footer != "": Text {
+        text: root.footer;
+        color: root.muted;
+        font-size: 11px * Theme.scale;
     }
 }
 
@@ -1920,7 +2070,7 @@ component MessageView inherits VerticalLayout {
             property <length> meta-w: meta-probe.preferred-width + 10px;
             // A short single line keeps the time on the same line, as Telegram does.
             property <bool> inline: root.m.track == 0 && !root.m.multiline && root.m.text != "" && measure.preferred-width + self.meta-w <= self.max-text;
-            property <length> content: max(self.inline ? measure.preferred-width + self.meta-w : min(measure.preferred-width, self.max-text), meta-probe.preferred-width, sender.preferred-width + (root.show-sender && root.m.sender-rank != "" ? min(rank-probe.preferred-width + 12px, 105px) + 8px : 0px), kind.preferred-width, react-probe.preferred-width, root.m.track > 0 ? 230px : 0px, root.m.files.length > 0 ? 260px : 0px, root.m.web-url != "" ? (root.m.web-video ? 416px : 260px) : 0px, root.m.buttons.length > 0 ? 240px : 0px, root.m.reply ? min(260px, max(reply-who-probe.preferred-width, reply-text-probe.preferred-width) + 14px) : 0px);
+            property <length> content: max(self.inline ? measure.preferred-width + self.meta-w : min(measure.preferred-width, self.max-text), meta-probe.preferred-width, sender.preferred-width + (root.show-sender && root.m.sender-rank != "" ? min(rank-probe.preferred-width + 12px, 105px) + 8px : 0px), kind.preferred-width, react-probe.preferred-width, root.m.track > 0 ? 230px : 0px, root.m.files.length > 0 ? 260px : 0px, root.m.has-poll ? 260px : 0px, root.m.web-url != "" ? (root.m.web-video ? 416px : 260px) : 0px, root.m.buttons.length > 0 ? 240px : 0px, root.m.reply ? min(260px, max(reply-who-probe.preferred-width, reply-text-probe.preferred-width) + 14px) : 0px);
             width: self.has-media ? self.mw + 2 * self.mpad : self.wide ? root.max-w : min(root.max-w, self.content + 2 * self.pad-x + 1px);
             background: self.bare ? transparent : root.m.outgoing ? Theme.bubble-out : Theme.bubble-in;
             // Message::countMessageRounding: the side next to the sender
@@ -2161,6 +2311,13 @@ component MessageView inherits VerticalLayout {
                     wheel(dy) => {
                         root.wheel(dy);
                     }
+                }
+                if root.m.has-poll: PollCard {
+                    kind: root.m.poll-kind;
+                    question: root.m.poll-question;
+                    options: root.m.poll-options;
+                    footer: root.m.poll-footer;
+                    outgoing: root.m.outgoing;
                 }
                 if root.m.media != "": Text {
                     TouchArea {

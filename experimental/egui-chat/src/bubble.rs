@@ -111,6 +111,10 @@ pub struct PaintOutput {
     pub audio_play_rect: Option<Rect>,
     pub audio_seek_rect: Option<Rect>,
     pub audio_speed_rect: Option<Rect>,
+    /// Previous-track control of the music card (`kind == "audio"` only).
+    pub audio_prev_rect: Option<Rect>,
+    /// Next-track control of the music card (`kind == "audio"` only).
+    pub audio_next_rect: Option<Rect>,
     /// Copy button of each code block, with the code it copies.
     pub copy_code: Vec<(Rect, String)>,
     /// Selection-mode checkbox of the bubble, while a selection is active.
@@ -128,6 +132,9 @@ pub struct AudioDisplay {
     pub playing: bool,
     pub position: f64,
     pub duration: f64,
+    /// Music queue spot while this message is the one playing: the 1-based
+    /// position and the queue total. `None` outside the music card.
+    pub queue: Option<(usize, usize)>,
 }
 
 /// The active in-chat search term, passed to [`Bubble::measure`] so matches
@@ -876,7 +883,7 @@ impl VoiceMessage {
 
     fn width(&self) -> f32 {
         if self.title.is_some() {
-            282.0
+            324.0
         } else if let Some(text) = &self.duration_text {
             // Round voice: waveform ring, then duration over the speed pick.
             const RING: f32 = 48.0;
@@ -923,19 +930,35 @@ fn fit_waveform(bars: &[u8], max_count: usize) -> Vec<u8> {
         .collect()
 }
 
+/// Clickable regions painted for one audio/voice bubble.
+#[derive(Clone, Copy, Default)]
+struct AudioRects {
+    play: Option<Rect>,
+    seek: Option<Rect>,
+    speed: Option<Rect>,
+    prev: Option<Rect>,
+    next: Option<Rect>,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn paint_voice_message(
-    painter: &egui::Painter,
+    ui: &Ui,
     origin: egui::Pos2,
     width: f32,
     voice: &VoiceMessage,
     active: Color32,
     inactive: Color32,
     audio: AudioDisplay,
-) -> (Option<Rect>, Option<Rect>, Option<Rect>) {
+    cover: Option<&TextureHandle>,
+    accent: Color32,
+) -> AudioRects {
+    let painter = ui.painter();
     const BUTTON_SIZE: f32 = 34.0;
-    const BUTTON_GAP: f32 = 8.0;
+    const BUTTON_GAP: f32 = 6.0;
     const BAR_WIDTH: f32 = 2.0;
     const BAR_GAP: f32 = 1.0;
+    const COVER: f32 = 42.0;
+    const STEP_BTN: f32 = 16.0;
 
     let height = voice.height();
     let duration = if audio.duration > 0.0 {
@@ -951,7 +974,7 @@ fn paint_voice_message(
     };
 
     if voice.round {
-        return paint_round_voice(
+        let round = paint_round_voice(
             painter,
             origin,
             width,
@@ -963,17 +986,63 @@ fn paint_voice_message(
             position,
             duration,
         );
+        return AudioRects {
+            play: round.0,
+            seek: round.1,
+            speed: round.2,
+            prev: None,
+            next: None,
+        };
     }
 
-    // Music and documents keep the rectangular card with title + seek bar.
-    let button_center = pos2(origin.x + BUTTON_SIZE * 0.5, origin.y + height * 0.5);
+    // Music and documents keep the rectangular card. Music (titled) puts the
+    // cover slot first — the document thumbnail or a peer-coloured tile —
+    // with the play button beside it and the skip controls near the speed
+    // pick, as in tdesktop's audio document layout.
+    let music = voice.title.is_some();
+    let play_center = if music {
+        pos2(
+            origin.x + COVER + BUTTON_GAP + BUTTON_SIZE * 0.5,
+            origin.y + height * 0.5,
+        )
+    } else {
+        pos2(origin.x + BUTTON_SIZE * 0.5, origin.y + height * 0.5)
+    };
+    let cover_rect = Rect::from_min_size(
+        pos2(origin.x, origin.y + (height - COVER) * 0.5),
+        vec2(COVER, COVER),
+    );
+    if music {
+        match cover {
+            Some(texture) => {
+                let size = texture.size_vec2();
+                let scale = (cover_rect.width() / size.x).max(cover_rect.height() / size.y);
+                let visible = cover_rect.size() / (size * scale);
+                let uv = Rect::from_center_size(pos2(0.5, 0.5), visible);
+                egui::Image::new((texture.id(), cover_rect.size()))
+                    .uv(uv)
+                    .corner_radius(6.0)
+                    .paint_at(ui, cover_rect);
+            }
+            None => {
+                painter.rect_filled(cover_rect, 6.0, accent.gamma_multiply(0.55));
+                icons::draw(
+                    painter,
+                    cover_rect.center(),
+                    icons::Icon::Audio,
+                    20.0,
+                    Color32::WHITE,
+                );
+            }
+        }
+    }
     let play_rect = audio.available.then(|| {
-        let rect = Rect::from_center_size(button_center, vec2(BUTTON_SIZE, BUTTON_SIZE));
-        painter.circle_filled(button_center, BUTTON_SIZE * 0.5, active);
+        let rect = Rect::from_center_size(play_center, vec2(BUTTON_SIZE, BUTTON_SIZE));
+        painter.circle_filled(play_center, BUTTON_SIZE * 0.5, active);
         if audio.playing {
             for x in [-4.0, 3.0] {
                 painter.rect_filled(
-                    Rect::from_center_size(button_center + vec2(x, 0.0), vec2(3.0, 13.0)),
+                    Rect::from_center_size(play_center + vec2(x, 0.0), vec2(3.0, 13.0)),
                     1,
                     Color32::WHITE,
                 );
@@ -981,9 +1050,9 @@ fn paint_voice_message(
         } else {
             painter.add(Shape::convex_polygon(
                 vec![
-                    pos2(button_center.x - 3.0, button_center.y - 7.0),
-                    pos2(button_center.x - 3.0, button_center.y + 7.0),
-                    pos2(button_center.x + 8.0, button_center.y),
+                    pos2(play_center.x - 3.0, play_center.y - 7.0),
+                    pos2(play_center.x - 3.0, play_center.y + 7.0),
+                    pos2(play_center.x + 8.0, play_center.y),
                 ],
                 Color32::WHITE,
                 Stroke::NONE,
@@ -992,16 +1061,39 @@ fn paint_voice_message(
         rect
     });
 
-    let waveform_x = origin.x + BUTTON_SIZE + BUTTON_GAP;
-    let waveform_width = (width - BUTTON_SIZE - BUTTON_GAP).max(0.0);
+    let waveform_x = if music {
+        origin.x + COVER + BUTTON_GAP + BUTTON_SIZE + BUTTON_GAP
+    } else {
+        origin.x + BUTTON_SIZE + BUTTON_GAP
+    };
+    let waveform_width = (origin.x + width - waveform_x).max(0.0);
 
     if let Some(title) = &voice.title {
+        let queue_multi = audio.queue.filter(|&(_, total)| total > 1);
+        let badge_w = if let Some((pos, total)) = queue_multi {
+            let badge = painter.layout_no_wrap(
+                format!("{pos}/{total}"),
+                appearance::themed_font(painter.ctx(), appearance::STYLE_CAPTION),
+                active.gamma_multiply(0.85),
+            );
+            let w = badge.size().x;
+            painter.galley(
+                pos2(origin.x + width - w, origin.y + 3.0),
+                badge,
+                active.gamma_multiply(0.85),
+            );
+            w + 8.0
+        } else {
+            0.0
+        };
         let title_rect = Rect::from_min_size(
             pos2(waveform_x, origin.y + 1.0),
-            vec2(waveform_width, title.size().y),
+            vec2((waveform_width - badge_w).max(0.0), title.size().y.min(18.0)),
         );
-        painter.with_clip_rect(title_rect).galley(title_rect.min, title.clone(), active);
-        let bar = Rect::from_min_size(pos2(waveform_x, origin.y + 23.0), vec2(waveform_width, 4.0));
+        painter
+            .with_clip_rect(title_rect)
+            .galley(title_rect.min, title.clone(), active);
+        let bar = Rect::from_min_size(pos2(waveform_x, origin.y + 24.0), vec2(waveform_width, 4.0));
         painter.rect_filled(bar, 2, inactive);
         painter.rect_filled(
             Rect::from_min_size(bar.min, vec2(bar.width() * fraction, bar.height())),
@@ -1015,7 +1107,7 @@ fn paint_voice_message(
             )
         });
         painter.text(
-            pos2(waveform_x, origin.y + 39.0),
+            pos2(waveform_x, origin.y + 42.0),
             Align2::LEFT_CENTER,
             format!("{} / {}", playback_time(position), playback_time(duration)),
             appearance::themed_font(painter.ctx(), appearance::STYLE_CAPTION),
@@ -1024,7 +1116,48 @@ fn paint_voice_message(
         let speed_rect = audio.available.then(|| {
             Rect::from_min_size(pos2(origin.x + width - 46.0, origin.y + 32.0), vec2(46.0, 20.0))
         });
-        return (play_rect, seek_rect, speed_rect);
+        let (mut prev_rect, mut next_rect) = (None, None);
+        if audio.available
+            && let Some((pos, total)) = queue_multi
+        {
+            let next_center = pos2(origin.x + width - 45.0 - 3.0 - STEP_BTN * 0.5, origin.y + 42.0);
+            let prev_center = pos2(next_center.x - STEP_BTN - 3.0, origin.y + 42.0);
+            if prev_center.x - STEP_BTN * 0.5 > waveform_x + 54.0 {
+                let prev_box = Rect::from_center_size(prev_center, vec2(STEP_BTN, STEP_BTN));
+                let next_box = Rect::from_center_size(next_center, vec2(STEP_BTN, STEP_BTN));
+                let can_prev = pos > 1;
+                let can_next = pos < total;
+                if can_prev && ui.rect_contains_pointer(prev_box) {
+                    painter.circle_filled(prev_center, STEP_BTN * 0.5, active.gamma_multiply(0.14));
+                }
+                if can_next && ui.rect_contains_pointer(next_box) {
+                    painter.circle_filled(next_center, STEP_BTN * 0.5, active.gamma_multiply(0.14));
+                }
+                icons::draw(
+                    painter,
+                    prev_center,
+                    icons::Icon::SkipPrevious,
+                    12.0,
+                    if can_prev { active } else { inactive },
+                );
+                icons::draw(
+                    painter,
+                    next_center,
+                    icons::Icon::SkipNext,
+                    12.0,
+                    if can_next { active } else { inactive },
+                );
+                prev_rect = can_prev.then_some(prev_box);
+                next_rect = can_next.then_some(next_box);
+            }
+        }
+        return AudioRects {
+            play: play_rect,
+            seek: seek_rect,
+            speed: speed_rect,
+            prev: prev_rect,
+            next: next_rect,
+        };
     }
 
     let seek_rect = audio.available.then(|| {
@@ -1076,7 +1209,13 @@ fn paint_voice_message(
     let speed_rect = audio.available.then(|| {
         Rect::from_min_size(pos2(origin.x + width - 46.0, origin.y + 32.0), vec2(46.0, 20.0))
     });
-    (play_rect, seek_rect, speed_rect)
+    AudioRects {
+        play: play_rect,
+        seek: seek_rect,
+        speed: speed_rect,
+        prev: None,
+        next: None,
+    }
 }
 
 /// tdesktop's round voice style: the waveform rings the play button, with
@@ -1432,7 +1571,7 @@ impl Bubble {
 
         let is_sticker = row.kind == "sticker";
         let has_media = is_sticker
-            || (row.image_w > 0 && row.image_h > 0)
+            || (row.kind != "audio" && row.image_w > 0 && row.image_h > 0)
             || (row.playable && matches!(row.kind.as_str(), "gif" | "video"));
         // A link preview with a picture renders tdesktop's large layout: the
         // media fills the block and the message text floats over its top.
@@ -1485,7 +1624,7 @@ impl Bubble {
         } else if row.kind != "document"
             && row.poll.is_none()
             && !has_media
-            && !(row.kind == "voice" && row.duration > 0)
+            && !(matches!(row.kind.as_str(), "voice" | "audio") && (row.duration > 0 || row.playable))
             && special_media_card.is_none()
         {
             attachment_label(row).map(|label| {
@@ -1581,12 +1720,19 @@ impl Bubble {
                     } else {
                         "Áudio"
                     };
-                    layout_plain(
-                        title,
+                    let mut job = LayoutJob::simple(
+                        title.to_owned(),
                         appearance::themed_font(ui.ctx(), appearance::STYLE_BODY_STRONG),
-                        if row.outgoing { colors.history_link_out_fg } else { colors.window_active_text_fg },
-                        inner,
-                    )
+                        if row.outgoing {
+                            colors.history_link_out_fg
+                        } else {
+                            colors.window_active_text_fg
+                        },
+                        (inner - 94.0).max(60.0),
+                    );
+                    job.wrap.max_rows = 1;
+                    job.wrap.break_anywhere = true;
+                    ui.painter().layout_job(job)
                 }),
                 waveform: if row.kind == "voice" {
                     unpack_waveform(&row.waveform)
@@ -2219,6 +2365,8 @@ impl Bubble {
                 audio_play_rect: None,
                 audio_seek_rect: None,
                 audio_speed_rect: None,
+                audio_prev_rect: None,
+                audio_next_rect: None,
                 copy_code: Vec::new(),
                 // Service pills are status text, not messages to select.
                 selection_checkbox: None,
@@ -2302,6 +2450,8 @@ impl Bubble {
         let mut audio_play_rect = None;
         let mut audio_seek_rect = None;
         let mut audio_speed_rect = None;
+        let mut audio_prev_rect = None;
+        let mut audio_next_rect = None;
         let mut copy_code = Vec::new();
         let mut retry_rect = None;
         let mut poll_vote = None;
@@ -2704,18 +2854,22 @@ impl Bubble {
                         colors.msg_waveform_in_inactive_fg,
                     )
                 };
-                let (play_rect, seek_rect, speed_rect) = paint_voice_message(
-                    p,
+                let audio_rects = paint_voice_message(
+                    ui,
                     pos2(inner_x, y),
                     voice.width().min(inner_w),
                     voice,
                     active,
                     inactive,
                     audio,
+                    image,
+                    appearance::peer_name_color(&colors, row.sender_id.unwrap_or(row.peer_id)),
                 );
-                audio_play_rect = play_rect;
-                audio_seek_rect = seek_rect;
-                audio_speed_rect = speed_rect;
+                audio_play_rect = audio_rects.play;
+                audio_seek_rect = audio_rects.seek;
+                audio_speed_rect = audio_rects.speed;
+                audio_prev_rect = audio_rects.prev;
+                audio_next_rect = audio_rects.next;
                 y += voice.height() + 4.0;
             }
 
@@ -3159,6 +3313,8 @@ impl Bubble {
             audio_play_rect,
             audio_seek_rect,
             audio_speed_rect,
+            audio_prev_rect,
+            audio_next_rect,
             copy_code,
             selection_checkbox,
             retry_rect,

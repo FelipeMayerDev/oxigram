@@ -76,6 +76,8 @@ pub enum Icon {
     Fullscreen,
     FullscreenExit,
     Info,
+    SkipPrevious,
+    SkipNext,
 }
 
 #[derive(Clone, Default)]
@@ -354,6 +356,30 @@ pub fn draw(p: &Painter, center: Pos2, icon: Icon, size: f32, color: Color32) {
             p.rect_filled(
                 Rect::from_min_max(pt(-1.1, -1.4), pt(1.1, 6.6)),
                 1.0 * s,
+                color,
+            );
+        }
+        Icon::SkipPrevious => {
+            p.rect_filled(
+                Rect::from_center_size(pt(-5.6, 0.0), vec2(2.2 * s, 11.0 * s)),
+                1.0,
+                color,
+            );
+            p.add(Shape::convex_polygon(
+                vec![pt(-3.4, 0.0), pt(5.8, -5.8), pt(5.8, 5.8)],
+                color,
+                Stroke::NONE,
+            ));
+        }
+        Icon::SkipNext => {
+            p.add(Shape::convex_polygon(
+                vec![pt(-5.8, -5.8), pt(-5.8, 5.8), pt(3.4, 0.0)],
+                color,
+                Stroke::NONE,
+            ));
+            p.rect_filled(
+                Rect::from_center_size(pt(5.6, 0.0), vec2(2.2 * s, 11.0 * s)),
+                1.0,
                 color,
             );
         }

@@ -1,11 +1,15 @@
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{ColorImage, Context, TextureHandle};
+use eframe::egui::{
+    self, Color32, ColorImage, Context, Rect, Sense, TextureHandle, TextureOptions, Ui, pos2, vec2,
+};
 use image::{AnimationDecoder, ImageDecoder};
+use oxigram_core::store::chats::MessageRow;
 
-use crate::{color_image, upload, video};
+use crate::{appearance, color_image, icons, theme, upload, video};
 
 pub enum Clip {
     Gif(Vec<(ColorImage, Duration)>),
@@ -63,6 +67,734 @@ pub struct Playback {
 
 /// tdesktop voice-message speeds, separate from video.
 pub const VOICE_SPEEDS: [f64; 5] = [1.0, 1.5, 2.0, 2.5, 3.0];
+
+/// One entry of the music queue: the chat message that carries the audio
+/// file. Voice messages never enter the queue (they keep their own player).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Track {
+    pub peer: i64,
+    pub id: i32,
+}
+
+impl Track {
+    pub fn new(peer: i64, id: i32) -> Self {
+        Self { peer, id }
+    }
+
+    pub fn key(self) -> (i64, i32) {
+        (self.peer, self.id)
+    }
+}
+
+/// Cached display details of a queued audio message so the mini-player keeps
+/// showing title, performer and peer accent even when scrolled away or in
+/// another chat.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrackMeta {
+    pub title: String,
+    pub performer: String,
+    pub duration: i32,
+    pub accent_id: i64,
+}
+
+/// Splits Telegram's `"performer — title"` track tag into `(title, performer)`,
+/// falling back to `file_name` and then `"Áudio"`.
+pub fn split_track_metadata(track: &str, file_name: &str) -> (String, String) {
+    let trimmed = track.trim();
+    if let Some((performer, title)) = trimmed.split_once(" — ") {
+        let performer = performer.trim();
+        let title = title.trim();
+        if !title.is_empty() && !performer.is_empty() {
+            return (title.to_owned(), performer.to_owned());
+        }
+        if !title.is_empty() {
+            return (title.to_owned(), String::new());
+        }
+        if !performer.is_empty() {
+            return (performer.to_owned(), String::new());
+        }
+    }
+    if !trimmed.is_empty() {
+        return (trimmed.to_owned(), String::new());
+    }
+    let file_name = file_name.trim();
+    if !file_name.is_empty() {
+        return (file_name.to_owned(), String::new());
+    }
+    ("Áudio".to_owned(), String::new())
+}
+
+/// Local cached audio file for `(peer, id)`, reusing the core cache layout.
+pub fn audio_file_path(cache_root: Option<&Path>, key: (i64, i32)) -> Option<PathBuf> {
+    let path = oxigram_core::chats::cached_message_file(cache_root?, key.0, key.1)?;
+    path.extension()
+        .and_then(|extension| extension.to_str())
+        .filter(|extension| {
+            matches!(
+                extension.to_ascii_lowercase().as_str(),
+                "ogg" | "mp3" | "m4a" | "wav"
+            )
+        })?;
+    Some(path)
+}
+
+/// tdesktop-style playback queue over a chat's audio documents, in the order
+/// history lists them. Starting a track queues the chat's audio files and
+/// finishing a track advances automatically.
+#[derive(Default)]
+pub struct MusicQueue {
+    tracks: Vec<Track>,
+    position: Option<usize>,
+    meta: HashMap<(i64, i32), TrackMeta>,
+    /// True while the currently playing track's bubble is visible in the open
+    /// chat's viewport; the mini-player docks whenever this is false.
+    playing_visible: bool,
+}
+
+impl MusicQueue {
+    /// Builds the queue from `tracks` (ordered as listed in chat history) and
+    /// positions playback on `current`. Duplicates are ignored; if `current`
+    /// is not in `tracks`, it is placed at the front.
+    pub fn start(&mut self, current: Track, tracks: Vec<Track>) {
+        self.tracks.clear();
+        for track in tracks {
+            if !self.tracks.contains(&track) {
+                self.tracks.push(track);
+            }
+        }
+        if let Some(index) = self.tracks.iter().position(|track| *track == current) {
+            self.position = Some(index);
+        } else {
+            self.tracks.insert(0, current);
+            self.position = Some(0);
+        }
+    }
+
+    /// Syncs the queue when starting playback of `key`:
+    /// - Audio document (`kind == "audio"`): collects all playable audio
+    ///   documents in `history` in listed order and sets `key` as current.
+    /// - Voice message (`kind == "voice"`): clears the music queue so voice
+    ///   notes keep their own separate behavior.
+    /// - Key not in the currently open `history` (e.g. stepping from the
+    ///   mini-player while viewing another chat): leaves the existing queue
+    ///   intact.
+    pub fn sync_chat(
+        &mut self,
+        key: (i64, i32),
+        history: &[MessageRow],
+        cache_root: Option<&Path>,
+    ) {
+        let Some(row) = history.iter().find(|row| (row.peer_id, row.id) == key) else {
+            return;
+        };
+        if row.kind != "audio" {
+            self.clear();
+            return;
+        }
+        let mut tracks = Vec::new();
+        for item in history {
+            if item.kind != "audio" || !item.playable {
+                continue;
+            }
+            let item_key = (item.peer_id, item.id);
+            if item_key != key && audio_file_path(cache_root, item_key).is_none() {
+                continue;
+            }
+            tracks.push(Track::new(item.peer_id, item.id));
+            let (title, performer) = split_track_metadata(&item.track, &item.file_name);
+            self.meta.insert(
+                item_key,
+                TrackMeta {
+                    title,
+                    performer,
+                    duration: item.duration,
+                    accent_id: item.sender_id.unwrap_or(item.peer_id),
+                },
+            );
+        }
+        self.start(Track::new(key.0, key.1), tracks);
+    }
+
+    pub fn current(&self) -> Option<Track> {
+        self.tracks.get(self.position?).copied()
+    }
+
+    /// The 1-based queue spot of `key`, when it is the current track.
+    pub fn state(&self, key: (i64, i32)) -> Option<(usize, usize)> {
+        self.current()
+            .filter(|track| track.key() == key)
+            .map(|_| (self.position.unwrap_or(0) + 1, self.tracks.len()))
+    }
+
+    pub fn meta(&self, key: (i64, i32)) -> Option<&TrackMeta> {
+        self.meta.get(&key)
+    }
+
+    pub fn duration(&self, key: (i64, i32)) -> Option<f64> {
+        self.meta
+            .get(&key)
+            .map(|meta| f64::from(meta.duration.max(0)))
+            .filter(|duration| *duration > 0.0)
+    }
+
+    /// Auto-advance on finish: moves to the next track only when `key` is
+    /// the one that just ended.
+    pub fn advance_if_current(&mut self, key: (i64, i32)) -> Option<Track> {
+        self.state(key)?;
+        self.next()
+    }
+
+    /// Steps forward (`delta > 0`) or backward (`delta < 0`).
+    pub fn step(&mut self, delta: i32) -> Option<Track> {
+        if delta > 0 {
+            self.next()
+        } else if delta < 0 {
+            self.previous()
+        } else {
+            None
+        }
+    }
+
+    /// Steps forward; `None` at the end of the queue.
+    pub fn next(&mut self) -> Option<Track> {
+        let position = self.position?;
+        let track = self.tracks.get(position + 1).copied()?;
+        self.position = Some(position + 1);
+        Some(track)
+    }
+
+    /// Steps back; `None` at the first track.
+    pub fn previous(&mut self) -> Option<Track> {
+        let position = self.position?;
+        let track = position
+            .checked_sub(1)
+            .and_then(|index| self.tracks.get(index))
+            .copied()?;
+        self.position = Some(position - 1);
+        Some(track)
+    }
+
+    pub fn clear(&mut self) {
+        self.tracks.clear();
+        self.position = None;
+        self.meta.clear();
+        self.playing_visible = false;
+    }
+
+    /// Updates whether the currently playing music message is visible in the
+    /// open chat's viewport, requesting a repaint when visibility changes so
+    /// the docked mini-player appears or hides cleanly.
+    pub fn update_visibility(
+        &mut self,
+        ctx: &Context,
+        playing: Option<(i64, i32)>,
+        history: &[MessageRow],
+        offsets: &[f32],
+        viewport: Rect,
+    ) {
+        let visible = playing.is_some_and(|key| {
+            self.state(key).is_some()
+                && history
+                    .iter()
+                    .enumerate()
+                    .find(|(_, row)| (row.peer_id, row.id) == key)
+                    .is_some_and(|(index, _)| {
+                        offsets
+                            .get(index + 1)
+                            .is_some_and(|&bottom| bottom > viewport.min.y)
+                            && offsets
+                                .get(index)
+                                .is_some_and(|&top| top < viewport.max.y)
+                    })
+        });
+        if self.playing_visible != visible {
+            self.playing_visible = visible;
+            ctx.request_repaint();
+        }
+    }
+
+    pub fn should_show_mini_player(&self, playing: Option<(i64, i32)>) -> bool {
+        playing.is_some_and(|key| self.state(key).is_some()) && !self.playing_visible
+    }
+}
+
+/// Interactive step buttons painted inside an active music bubble.
+pub fn step_controls(
+    ui: &mut Ui,
+    key: (i64, i32),
+    output: &crate::bubble::PaintOutput,
+) -> Option<i32> {
+    if output.audio_prev_rect.is_some_and(|rect| {
+        ui.interact(rect, ui.scope_id().with((key, "audio-prev")), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Faixa anterior")
+            .clicked()
+    }) {
+        return Some(-1);
+    }
+    if output.audio_next_rect.is_some_and(|rect| {
+        ui.interact(rect, ui.scope_id().with((key, "audio-next")), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Próxima faixa")
+            .clicked()
+    }) {
+        return Some(1);
+    }
+    None
+}
+
+/// Actions emitted by the docked music mini-player bar.
+pub enum MiniPlayerAction {
+    Toggle((i64, i32)),
+    Step(i32),
+    Seek((i64, i32), f64),
+    Jump((i64, i32)),
+    Close,
+}
+
+fn format_playback_time(seconds: f64) -> String {
+    let total = seconds.max(0.0).round() as u64;
+    let hours = total / 3600;
+    let minutes = (total % 3600) / 60;
+    let secs = total % 60;
+    if hours > 0 {
+        format!("{hours}:{minutes:02}:{secs:02}")
+    } else {
+        format!("{minutes}:{secs:02}")
+    }
+}
+
+/// Renders the tdesktop-style mini-player bar docked at the bottom of the
+/// history area while a queued audio track is active and scrolled out of view.
+pub fn show_mini_player(
+    ui: &mut Ui,
+    queue: &MusicQueue,
+    playing: Option<((i64, i32), &Playback)>,
+    cover: Option<&TextureHandle>,
+) -> Option<MiniPlayerAction> {
+    let (key, player) = playing?;
+    if !queue.should_show_mini_player(Some(key)) {
+        return None;
+    }
+    let (pos, total) = queue.state(key)?;
+    let meta = queue.meta(key);
+    let title = meta.map_or("Áudio", |meta| meta.title.as_str());
+    let performer = meta.map_or("", |meta| meta.performer.as_str());
+    let accent_id = meta.map_or(key.0, |meta| meta.accent_id);
+    let fallback_duration = meta.map_or(0.0, |meta| f64::from(meta.duration.max(0)));
+    let duration = {
+        let live = player.duration();
+        if live > 0.0 { live } else { fallback_duration }
+    };
+    let position = player.position().clamp(0.0, duration.max(0.0));
+    let fraction = if duration > 0.0 {
+        (position / duration).clamp(0.0, 1.0) as f32
+    } else {
+        0.0
+    };
+    let is_playing = !player.is_paused();
+
+    let current_theme = theme::current(ui.ctx());
+    let colors = current_theme.colors;
+    let accent = appearance::peer_name_color(&colors, accent_id);
+    let mut action = None;
+
+    const BAR_HEIGHT: f32 = 50.0;
+    const PROGRESS_H: f32 = 3.0;
+    const COVER: f32 = 34.0;
+
+    egui::Panel::bottom("music-mini-player")
+        .exact_size(BAR_HEIGHT)
+        .frame(egui::Frame::NONE.fill(colors.window_bg))
+        .show(ui, |ui| {
+            let rect = ui.max_rect();
+            let painter = ui.painter();
+
+            // Subtle top/bottom dividers and full-width progress bar along the top edge.
+            painter.hline(
+                rect.x_range(),
+                rect.top() + 0.5,
+                egui::Stroke::new(1.0, colors.border),
+            );
+            painter.hline(
+                rect.x_range(),
+                rect.bottom() - 0.5,
+                egui::Stroke::new(1.0, colors.border),
+            );
+            let bar_rect =
+                Rect::from_min_size(rect.left_top(), vec2(rect.width(), PROGRESS_H));
+            painter.rect_filled(bar_rect, 0.0, colors.msg_waveform_in_inactive_fg);
+            if fraction > 0.0 {
+                painter.rect_filled(
+                    Rect::from_min_size(
+                        bar_rect.min,
+                        vec2(bar_rect.width() * fraction, PROGRESS_H),
+                    ),
+                    0.0,
+                    colors.window_active_text_fg,
+                );
+            }
+            let seek_hit = Rect::from_min_size(rect.left_top(), vec2(rect.width(), 10.0));
+            let seek_resp = ui.interact(
+                seek_hit,
+                ui.scope_id().with(("mini-player-seek", key)),
+                Sense::click_and_drag(),
+            );
+            if (seek_resp.clicked() || seek_resp.dragged())
+                && let Some(pointer) = seek_resp.interact_pointer_pos()
+            {
+                let target =
+                    ((pointer.x - bar_rect.left()) / bar_rect.width().max(1.0)).clamp(0.0, 1.0);
+                action = Some(MiniPlayerAction::Seek(key, f64::from(target)));
+            }
+
+            let center_y = rect.top() + PROGRESS_H + (BAR_HEIGHT - PROGRESS_H) * 0.5;
+            let mut left_x = rect.left() + 12.0;
+
+            // Cover art thumbnail (or peer-color fallback tile).
+            let cover_rect = Rect::from_center_size(
+                pos2(left_x + COVER * 0.5, center_y),
+                vec2(COVER, COVER),
+            );
+            match cover {
+                Some(texture) => {
+                    let size = texture.size_vec2();
+                    let scale = (cover_rect.width() / size.x).max(cover_rect.height() / size.y);
+                    let visible = cover_rect.size() / (size * scale);
+                    let uv = Rect::from_center_size(pos2(0.5, 0.5), visible);
+                    egui::Image::new((texture.id(), cover_rect.size()))
+                        .uv(uv)
+                        .corner_radius(6.0)
+                        .paint_at(ui, cover_rect);
+                }
+                None => {
+                    ui.painter()
+                        .rect_filled(cover_rect, 6.0, accent.gamma_multiply(0.55));
+                    icons::draw(
+                        ui.painter(),
+                        cover_rect.center(),
+                        icons::Icon::Audio,
+                        16.0,
+                        Color32::WHITE,
+                    );
+                }
+            }
+            left_x += COVER + 8.0;
+
+            // Previous / Play-Pause / Next controls.
+            if total > 1 {
+                let prev_rect =
+                    Rect::from_center_size(pos2(left_x + 13.0, center_y), vec2(26.0, 26.0));
+                let prev_resp = icons::button(
+                    ui,
+                    prev_rect,
+                    "mini-player-prev",
+                    icons::Icon::SkipPrevious,
+                    colors.menu_icon_fg,
+                    colors.window_fg,
+                    colors.dialogs_bg_over,
+                    None,
+                    pos > 1,
+                );
+                if prev_resp.on_hover_text("Faixa anterior").clicked() {
+                    action = Some(MiniPlayerAction::Step(-1));
+                }
+                left_x += 28.0;
+            }
+
+            let play_rect =
+                Rect::from_center_size(pos2(left_x + 15.0, center_y), vec2(30.0, 30.0));
+            let play_resp = ui.interact(
+                play_rect,
+                ui.scope_id().with("mini-player-toggle"),
+                Sense::click(),
+            );
+            ui.painter().circle_filled(
+                play_rect.center(),
+                15.0,
+                if play_resp.hovered() {
+                    colors.window_active_text_fg
+                } else {
+                    colors.window_bg_active
+                },
+            );
+            icons::draw(
+                ui.painter(),
+                play_rect.center(),
+                if is_playing {
+                    icons::Icon::Pause
+                } else {
+                    icons::Icon::Play
+                },
+                14.0,
+                Color32::WHITE,
+            );
+            if play_resp
+                .on_hover_cursor(egui::CursorIcon::PointingHand)
+                .on_hover_text(if is_playing { "Pausar" } else { "Reproduzir" })
+                .clicked()
+            {
+                action = Some(MiniPlayerAction::Toggle(key));
+            }
+            left_x += 34.0;
+
+            if total > 1 {
+                let next_rect =
+                    Rect::from_center_size(pos2(left_x + 13.0, center_y), vec2(26.0, 26.0));
+                let next_resp = icons::button(
+                    ui,
+                    next_rect,
+                    "mini-player-next",
+                    icons::Icon::SkipNext,
+                    colors.menu_icon_fg,
+                    colors.window_fg,
+                    colors.dialogs_bg_over,
+                    None,
+                    pos < total,
+                );
+                if next_resp.on_hover_text("Próxima faixa").clicked() {
+                    action = Some(MiniPlayerAction::Step(1));
+                }
+                left_x += 28.0;
+            }
+
+            // Right cluster: Close button + subtle queue position indicator.
+            let close_rect = Rect::from_center_size(
+                pos2(rect.right() - 24.0, center_y),
+                vec2(28.0, 28.0),
+            );
+            let close_resp = icons::button(
+                ui,
+                close_rect,
+                "mini-player-close",
+                icons::Icon::Close,
+                colors.menu_icon_fg,
+                colors.window_fg,
+                colors.dialogs_bg_over,
+                None,
+                true,
+            );
+            if close_resp.on_hover_text("Fechar player").clicked() {
+                action = Some(MiniPlayerAction::Close);
+            }
+            let mut right_x = close_rect.left() - 8.0;
+
+            if total > 1 {
+                let badge = format!("{pos}/{total}");
+                let galley = ui.painter().layout_no_wrap(
+                    badge,
+                    appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
+                    colors.dialogs_text_fg,
+                );
+                let badge_w = galley.size().x;
+                ui.painter().galley(
+                    pos2(right_x - badge_w, center_y - galley.size().y * 0.5),
+                    galley,
+                    colors.dialogs_text_fg,
+                );
+                right_x -= badge_w + 12.0;
+            }
+
+            // Middle: track title + performer/time (clicking jumps to message).
+            let text_left = left_x + 8.0;
+            let text_width = (right_x - text_left).max(0.0);
+            if text_width > 24.0 {
+                let text_rect = Rect::from_min_max(
+                    pos2(text_left, rect.top() + PROGRESS_H + 3.0),
+                    pos2(right_x, rect.bottom() - 3.0),
+                );
+                let jump_resp = ui.interact(
+                    text_rect,
+                    ui.scope_id().with(("mini-player-jump", key)),
+                    Sense::click(),
+                );
+                if jump_resp
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text("Ir para a mensagem")
+                    .clicked()
+                {
+                    action = Some(MiniPlayerAction::Jump(key));
+                }
+
+                let mut title_job = egui::text::LayoutJob::simple(
+                    title.to_owned(),
+                    appearance::themed_font(ui.ctx(), appearance::STYLE_BODY_STRONG),
+                    colors.window_fg,
+                    text_width,
+                );
+                title_job.wrap.max_rows = 1;
+                title_job.wrap.break_anywhere = true;
+                let title_galley = ui.painter().layout_job(title_job);
+                ui.painter()
+                    .with_clip_rect(text_rect)
+                    .galley(pos2(text_left, rect.top() + 8.0), title_galley, colors.window_fg);
+
+                let time_label = format!(
+                    "{} / {}",
+                    format_playback_time(position),
+                    format_playback_time(duration)
+                );
+                let subtitle = if performer.is_empty() {
+                    time_label
+                } else {
+                    format!("{performer} · {time_label}")
+                };
+                let mut sub_job = egui::text::LayoutJob::simple(
+                    subtitle,
+                    appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
+                    colors.dialogs_text_fg,
+                    text_width,
+                );
+                sub_job.wrap.max_rows = 1;
+                sub_job.wrap.break_anywhere = true;
+                let sub_galley = ui.painter().layout_job(sub_job);
+                ui.painter().with_clip_rect(text_rect).galley(
+                    pos2(text_left, rect.top() + 27.0),
+                    sub_galley,
+                    colors.dialogs_text_fg,
+                );
+            }
+        });
+
+    action
+}
+
+/// Enriches the `--fixture-audio-playback` chat with a multi-track music queue
+/// (one with album cover art, two with peer-color fallback tiles) alongside the
+/// separate voice message. Setting `OXIGRAM_MUSIC_FIXTURE=mini-player` appends
+/// conversation messages below the tracks so the playing track starts scrolled
+/// out of view with the mini-player docked at the bottom.
+pub fn enhance_audio_fixture(history: &mut Vec<MessageRow>, audio_sample_len: usize) {
+    let Some(base) = history.iter().find(|row| row.kind == "audio").cloned() else {
+        return;
+    };
+    let peer = base.peer_id;
+    let base_date = base.date;
+    if let Some(first_audio) = history.iter_mut().find(|row| row.kind == "audio") {
+        first_audio.text.clear();
+        first_audio.file_name = "clair-de-lune.wav".into();
+        first_audio.track = "Claude Debussy — Clair de Lune".into();
+        first_audio.duration = 4;
+        first_audio.file_size = audio_sample_len as i64;
+        first_audio.playable = true;
+    }
+
+    let mut second = base.clone();
+    second.id = 3;
+    second.date = base_date + 45;
+    second.text.clear();
+    second.file_name = "gymnopedie.wav".into();
+    second.track = "Erik Satie — Gymnopédie No. 1".into();
+    second.image_w = 320;
+    second.image_h = 320;
+    second.duration = 4;
+    second.file_size = audio_sample_len as i64;
+    second.playable = true;
+    history.push(second);
+
+    let mut third = base;
+    third.id = 4;
+    third.date = base_date + 90;
+    third.outgoing = true;
+    third.sender_id = Some(-71);
+    third.sender_name = "Você".into();
+    third.text.clear();
+    third.file_name = "pavane.wav".into();
+    third.track = "Maurice Ravel — Pavane".into();
+    third.image_w = 0;
+    third.image_h = 0;
+    third.duration = 4;
+    third.file_size = audio_sample_len as i64;
+    third.playable = true;
+    history.push(third);
+
+    if std::env::var("OXIGRAM_MUSIC_FIXTURE").ok().as_deref() == Some("mini-player") {
+        let lines = [
+            "Curti bastante essa seleção para trabalhar hoje.",
+            "A transição entre Debussy e Satie ficou bem suave.",
+            "Vou deixar tocando em segundo plano enquanto reviso as notas.",
+            "Se puder, manda também a gravação ao vivo da última sessão.",
+            "Combinado! Já separei os arquivos aqui na pasta do estúdio.",
+            "O timbre do piano nessa faixa 2 está ótimo.",
+            "Testando o player recolhido enquanto leio o resto da conversa.",
+            "Perfeito — dá para pausar, trocar de faixa e voltar para a mensagem.",
+            "Mais tarde a gente fecha a playlist da semana.",
+            "Fechado, vou continuar acompanhando por aqui.",
+            "Ainda tenho duas faixas de piano para adicionar depois do almoço.",
+            "Se quiser ouvir em 1.5x também funciona direto no card.",
+            "Legal que as mensagens de voz continuam separadas da fila de músicas.",
+            "Exatamente, voz nunca entra na playlist automática.",
+            "Vou subir as capas das próximas faixas assim que terminar o corte.",
+            "Ótimo, já vi a miniatura quadrada no card da segunda faixa.",
+            "E quando não tem capa ele usa o bloco colorido com o ícone de música.",
+            "Tudo certo então, seguimos com essa fila!",
+        ];
+        for (offset, text) in lines.iter().enumerate() {
+            let mut row = history[0].clone();
+            row.id = 5 + offset as i32;
+            row.peer_id = peer;
+            row.date = base_date + 150 + (offset as i64) * 35;
+            row.kind = "text".into();
+            row.text = (*text).into();
+            row.outgoing = offset % 2 == 1;
+            row.sender_id = Some(if row.outgoing { -71 } else { -84 });
+            row.sender_name = if row.outgoing { "Você" } else { "Marina" }.into();
+            row.file_name.clear();
+            row.track.clear();
+            row.waveform.clear();
+            row.file_size = 0;
+            row.playable = false;
+            row.duration = 0;
+            row.image_w = 0;
+            row.image_h = 0;
+            history.push(row);
+        }
+    }
+}
+
+/// Writes the bundled WAV sample for every playable audio/voice row in the
+/// audio playback fixture.
+pub fn seed_audio_fixture_files(files_dir: &Path, audio_sample: &[u8]) -> std::io::Result<()> {
+    std::fs::create_dir_all(files_dir)?;
+    for id in 1..=4 {
+        std::fs::write(files_dir.join(format!("-82_{id}.wav")), audio_sample)?;
+    }
+    Ok(())
+}
+
+/// Loads the fixture album cover art texture and optionally starts track 2
+/// (`(-82, 3)`) when `OXIGRAM_MUSIC_FIXTURE` is set (`"bubble"` or
+/// `"mini-player"`) for deterministic visual inspection.
+pub fn finish_audio_fixture(
+    ctx: &Context,
+    history: &[MessageRow],
+    cache_root: Option<&Path>,
+    audio_speed: f64,
+    music_queue: &mut MusicQueue,
+    audio_playing: &mut Option<((i64, i32), Playback)>,
+) -> Option<((i64, i32), TextureHandle)> {
+    let cover = image::load_from_memory(crate::JPEG).ok().map(|img| {
+        let texture = ctx.load_texture(
+            "capa do álbum sintético",
+            color_image(img.to_rgba8()),
+            TextureOptions::LINEAR,
+        );
+        ((-82, 3), texture)
+    });
+    let mode = std::env::var("OXIGRAM_MUSIC_FIXTURE").ok();
+    if matches!(mode.as_deref(), Some("bubble" | "mini-player")) {
+        let key = (-82, 3);
+        music_queue.sync_chat(key, history, cache_root);
+        if let Some(path) = audio_file_path(cache_root, key)
+            && let Ok(mut player) = Playback::open_audio(path, 0.0)
+        {
+            player.set_rate(audio_speed);
+            player.set_muted(true);
+            *audio_playing = Some((key, player));
+        }
+    }
+    cover
+}
 
 enum Source {
     Gif {
@@ -135,8 +867,8 @@ impl Playback {
                 autoplay: true,
                 looped: false,
                 muted: false,
-                max_width: 1,
-                max_height: 1,
+                max_width: 2,
+                max_height: 2,
             },
         )?;
         if start > 0.0 {
@@ -282,6 +1014,101 @@ impl Playback {
 mod tests {
     use super::*;
 
+    fn sample_row(peer: i64, id: i32, kind: &str, track: &str, playable: bool) -> MessageRow {
+        MessageRow {
+            id,
+            peer_id: peer,
+            sender_id: Some(-84),
+            sender_name: "Marina".into(),
+            sender_photo: None,
+            unread_mention: false,
+            sender_rank: String::new(),
+            date: 1_797_000_000 + i64::from(id),
+            text: String::new(),
+            kind: kind.into(),
+            special_media: None,
+            outgoing: false,
+            edited: false,
+            send_state: Default::default(),
+            image_w: 0,
+            image_h: 0,
+            file_name: format!("track-{id}.wav"),
+            file_size: 1024,
+            playable,
+            duration: 120,
+            waveform: Vec::new(),
+            track: track.into(),
+            grouped_id: None,
+            reactions: Vec::new(),
+            reply_to_id: None,
+            comments: 0,
+            views: 0,
+            entities: Vec::new(),
+            web: None,
+            buttons: Vec::new(),
+            poll: None,
+        }
+    }
+
+    #[test]
+    fn mini_player_docks_above_composer_panel_inside_central_panel() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("sample.wav");
+        std::fs::write(&path, include_bytes!("../fixtures/history-audio.wav")).unwrap();
+        let mut playback = Playback::open_audio(path, 0.0).unwrap();
+        playback.set_muted(true);
+
+        let mut queue = MusicQueue::default();
+        queue.start(Track::new(-82, 3), vec![Track::new(-82, 2), Track::new(-82, 3), Track::new(-82, 4)]);
+        queue.meta.insert(
+            (-82, 3),
+            TrackMeta {
+                title: "Gymnopédie No. 1".into(),
+                performer: "Erik Satie".into(),
+                duration: 4,
+                accent_id: -84,
+            },
+        );
+        assert!(queue.should_show_mini_player(Some((-82, 3))));
+
+        let ctx = Context::default();
+        let theme = crate::theme::DEFAULT_THEME;
+        appearance::apply_theme(&ctx, theme);
+        let mut after_composer = Rect::NOTHING;
+        let mut after_mini = Rect::NOTHING;
+        let raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 700.0))),
+            ..Default::default()
+        };
+        let mut out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                let _ = egui::Panel::bottom("composer").exact_size(72.0).show(ui, |_ui| {});
+                after_composer = ui.available_rect_before_wrap();
+                let _ = show_mini_player(ui, &queue, Some(((-82, 3), &playback)), None);
+                after_mini = ui.available_rect_before_wrap();
+            });
+        });
+        out.textures_delta.clear();
+        assert!(after_mini.bottom() < after_composer.bottom() - 40.0);
+    }
+
+    #[test]
+    fn opens_real_wav_audio_and_tracks_playback_state() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("sample.wav");
+        std::fs::write(&path, include_bytes!("../fixtures/history-audio.wav")).unwrap();
+        let mut playback = Playback::open_audio(path, 0.0).unwrap();
+        playback.set_muted(true);
+        assert!(!playback.is_paused());
+        assert!(!playback.ended());
+        std::thread::sleep(Duration::from_millis(250));
+        let ctx = Context::default();
+        assert!(playback.tick(&ctx).is_ok());
+        assert!(!playback.ended());
+        playback.toggle();
+        assert!(playback.is_paused());
+    }
+
     #[test]
     fn prepares_real_gif_frames_for_muted_playback() {
         let root = tempfile::tempdir().unwrap();
@@ -312,5 +1139,258 @@ mod tests {
         assert_eq!(playback.volume, 1.0);
         playback.set_muted(true);
         assert!(playback.muted);
+    }
+
+    #[test]
+    fn music_queue_preserves_listed_order_and_steps_both_ways() {
+        let mut queue = MusicQueue::default();
+        let listed = vec![
+            Track::new(-82, 2),
+            Track::new(-82, 3),
+            Track::new(-82, 4),
+            Track::new(-82, 3), // duplicate ignored
+        ];
+        queue.start(Track::new(-82, 3), listed);
+        // Starting on the middle track preserves listed order so prev/next work.
+        assert_eq!(queue.current(), Some(Track::new(-82, 3)));
+        assert_eq!(queue.state((-82, 3)), Some((2, 3)));
+        assert_eq!(queue.state((-82, 2)), None);
+        assert_eq!(queue.step(-1), Some(Track::new(-82, 2)));
+        assert_eq!(queue.state((-82, 2)), Some((1, 3)));
+        assert_eq!(queue.previous(), None);
+        assert_eq!(queue.step(1), Some(Track::new(-82, 3)));
+        assert_eq!(queue.next(), Some(Track::new(-82, 4)));
+        assert_eq!(queue.next(), None);
+        // Foreign key never advances the queue.
+        assert_eq!(queue.advance_if_current((-82, 2)), None);
+        assert_eq!(queue.advance_if_current((-82, 4)), None);
+        queue.clear();
+        assert_eq!(queue.current(), None);
+    }
+
+    #[test]
+    fn sync_chat_queues_only_audio_and_clears_on_voice() {
+        let root = tempfile::tempdir().unwrap();
+        let files = root.path().join("files");
+        std::fs::create_dir_all(&files).unwrap();
+        for id in [1, 2, 3, 4] {
+            std::fs::write(files.join(format!("-82_{id}.wav")), b"RIFF").unwrap();
+        }
+        let history = vec![
+            sample_row(-82, 1, "voice", "", true),
+            sample_row(-82, 2, "audio", "Debussy — Clair de Lune", true),
+            sample_row(-82, 3, "audio", "Satie — Gymnopédie No. 1", true),
+            sample_row(-82, 4, "text", "", false),
+        ];
+
+        let mut queue = MusicQueue::default();
+        queue.sync_chat((-82, 2), &history, Some(root.path()));
+        assert_eq!(queue.state((-82, 2)), Some((1, 2)));
+        assert_eq!(
+            queue.meta((-82, 2)),
+            Some(&TrackMeta {
+                title: "Clair de Lune".into(),
+                performer: "Debussy".into(),
+                duration: 120,
+                accent_id: -84,
+            })
+        );
+        assert_eq!(queue.advance_if_current((-82, 1)), None);
+        assert_eq!(queue.advance_if_current((-82, 2)), Some(Track::new(-82, 3)));
+        assert_eq!(queue.state((-82, 3)), Some((2, 2)));
+
+        // Starting a voice message clears the music queue instead of queueing it.
+        queue.sync_chat((-82, 1), &history, Some(root.path()));
+        assert_eq!(queue.current(), None);
+        assert!(!queue.should_show_mini_player(Some((-82, 1))));
+    }
+
+    #[test]
+    fn mini_player_visibility_tracks_scrolled_away_music() {
+        let ctx = Context::default();
+        let history = vec![
+            sample_row(-82, 2, "audio", "Debussy — Clair de Lune", true),
+            sample_row(-82, 3, "text", "", false),
+        ];
+        let offsets = vec![0.0, 80.0, 160.0];
+        let mut queue = MusicQueue::default();
+        queue.start(Track::new(-82, 2), vec![Track::new(-82, 2)]);
+
+        // Playing track is inside the viewport -> mini-player hidden.
+        queue.update_visibility(
+            &ctx,
+            Some((-82, 2)),
+            &history,
+            &offsets,
+            Rect::from_min_max(pos2(0.0, 0.0), pos2(400.0, 120.0)),
+        );
+        assert!(!queue.should_show_mini_player(Some((-82, 2))));
+
+        // Chat scrolled past the track -> mini-player docks.
+        queue.update_visibility(
+            &ctx,
+            Some((-82, 2)),
+            &history,
+            &offsets,
+            Rect::from_min_max(pos2(0.0, 90.0), pos2(400.0, 220.0)),
+        );
+        assert!(queue.should_show_mini_player(Some((-82, 2))));
+
+        // Nothing playing -> mini-player hidden.
+        assert!(!queue.should_show_mini_player(None));
+    }
+
+    #[test]
+    fn splits_performer_and_title_tags_with_fallbacks() {
+        assert_eq!(
+            split_track_metadata("Erik Satie — Gymnopédie No. 1", "a.mp3"),
+            ("Gymnopédie No. 1".into(), "Erik Satie".into())
+        );
+        assert_eq!(
+            split_track_metadata("Solo Track", "a.mp3"),
+            ("Solo Track".into(), String::new())
+        );
+        assert_eq!(
+            split_track_metadata("", "demo.wav"),
+            ("demo.wav".into(), String::new())
+        );
+        assert_eq!(
+            split_track_metadata("  ", ""),
+            ("Áudio".into(), String::new())
+        );
+    }
+
+    #[test]
+    fn audio_bubble_uses_cover_slot_and_step_rects_while_voice_stays_separate() {
+        let ctx = Context::default();
+        let theme = crate::theme::DEFAULT_THEME;
+        appearance::apply_theme(&ctx, theme);
+        let mut audio_row = sample_row(-82, 3, "audio", "Erik Satie — Gymnopédie No. 1", true);
+        audio_row.image_w = 320;
+        audio_row.image_h = 320;
+        let mut voice_row = sample_row(-82, 1, "voice", "", true);
+        voice_row.waveform = vec![0x42, 0xA1, 0x5C, 0xE3];
+
+        let mut audio_media = -1.0;
+        let mut middle_prev = false;
+        let mut middle_next = false;
+        let mut first_prev = false;
+        let mut first_next = false;
+        let mut voice_prev = true;
+        let mut voice_next = true;
+
+        let rows = [audio_row.clone(), voice_row.clone()];
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let area = Rect::from_min_size(pos2(0.0, 0.0), vec2(520.0, 400.0));
+            let audio_bubble = crate::bubble::Bubble::measure(
+                ui,
+                &rows,
+                0,
+                430.0,
+                true,
+                false,
+                false,
+                theme,
+                1.0,
+                false,
+                None,
+                None,
+            );
+            audio_media = audio_bubble.media;
+            let middle = audio_bubble.paint(
+                ui,
+                area,
+                0.0,
+                &rows[0],
+                None,
+                None,
+                0,
+                0.0,
+                theme,
+                crate::bubble::AudioDisplay {
+                    available: true,
+                    playing: true,
+                    position: 10.0,
+                    duration: 120.0,
+                    queue: Some((2, 3)),
+                },
+                None,
+                None,
+                false,
+                false,
+            );
+            middle_prev = middle.audio_prev_rect.is_some();
+            middle_next = middle.audio_next_rect.is_some();
+
+            let first = audio_bubble.paint(
+                ui,
+                area,
+                0.0,
+                &rows[0],
+                None,
+                None,
+                0,
+                0.0,
+                theme,
+                crate::bubble::AudioDisplay {
+                    available: true,
+                    playing: true,
+                    position: 10.0,
+                    duration: 120.0,
+                    queue: Some((1, 3)),
+                },
+                None,
+                None,
+                false,
+                false,
+            );
+            first_prev = first.audio_prev_rect.is_some();
+            first_next = first.audio_next_rect.is_some();
+
+            let voice_bubble = crate::bubble::Bubble::measure(
+                ui,
+                &rows,
+                1,
+                430.0,
+                true,
+                false,
+                false,
+                theme,
+                1.0,
+                false,
+                None,
+                None,
+            );
+            let voice_out = voice_bubble.paint(
+                ui,
+                area,
+                0.0,
+                &rows[1],
+                None,
+                None,
+                0,
+                0.0,
+                theme,
+                crate::bubble::AudioDisplay {
+                    available: true,
+                    playing: true,
+                    position: 1.0,
+                    duration: 4.0,
+                    queue: None,
+                },
+                None,
+                None,
+                false,
+                false,
+            );
+            voice_prev = voice_out.audio_prev_rect.is_some();
+            voice_next = voice_out.audio_next_rect.is_some();
+        });
+        output.textures_delta.clear();
+
+        assert_eq!(audio_media, 0.0, "audio thumbnail should render in cover slot, not a full photo box");
+        assert!(middle_prev && middle_next);
+        assert!(!first_prev && first_next);
+        assert!(!voice_prev && !voice_next);
     }
 }

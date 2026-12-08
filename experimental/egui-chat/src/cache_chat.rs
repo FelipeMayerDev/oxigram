@@ -51,6 +51,24 @@ const MAX_POLL_ANSWER_LEN: usize = 100;
 const MAX_POLL_ANSWERS: usize = 12;
 const APP_ID: &str = "app.oxigram.desktop";
 const DEMO_CACHE_SIZE: u64 = 428_000_000;
+
+/// Sample per-type split of [`DEMO_CACHE_SIZE`] for the synthetic storage
+/// preview; the card labels itself as a fixture whenever it is shown.
+fn synthetic_cache_usage() -> oxigram_core::media::CacheUsage {
+    oxigram_core::media::CacheUsage {
+        photos: 184_000_000,
+        videos: 152_000_000,
+        documents: 41_000_000,
+        audio: 18_000_000,
+        stickers: 12_000_000,
+        other: DEMO_CACHE_SIZE
+            - 184_000_000
+            - 152_000_000
+            - 41_000_000
+            - 18_000_000
+            - 12_000_000,
+    }
+}
 const DOCUMENT_FIXTURE: &[u8] = include_bytes!("../fixtures/document-demo.txt");
 const PICKER_STICKER: &[u8] = include_bytes!("../fixtures/sticker-sun.png");
 const PICKER_STICKER_PEACH: &[u8] = include_bytes!("../fixtures/sticker-peach.png");
@@ -1239,6 +1257,7 @@ enum Request {
     BackToPhone(PhoneLoginStage),
     Dialogs,
     CacheSize,
+    CacheUsage,
     ClearCache,
     Contacts,
     BlockedUsers,
@@ -1892,6 +1911,7 @@ enum Update {
     LockUnavailable(String),
     Dialogs(Result<Vec<DialogRow>, String>),
     CacheSize(u64),
+    CacheUsage(oxigram_core::media::CacheUsage),
     CacheCleared(u64),
     Contacts(Result<Vec<actions::Contact>, String>),
     BlockedUsers(Result<Vec<online::BlockedUser>, String>),
@@ -4334,7 +4354,7 @@ fn worker(
                 Err(mpsc::RecvTimeoutError::Disconnected) => return,
             };
             let update = match request {
-                Request::CacheSize | Request::ClearCache => continue,
+                Request::CacheSize | Request::CacheUsage | Request::ClearCache => continue,
                 Request::MyAccount => continue,
                 #[cfg(target_os = "linux")]
                 Request::Clip(key) => Update::Clip(
@@ -4817,7 +4837,12 @@ fn online_worker(
             }
             request => request,
         };
-        if !connected && !matches!(request, Request::CacheSize | Request::ClearCache) {
+        if !connected
+            && !matches!(
+                request,
+                Request::CacheSize | Request::CacheUsage | Request::ClearCache
+            )
+        {
             if !matches!(request, Request::Dialogs) {
                 continue;
             }
@@ -4857,6 +4882,11 @@ fn online_worker(
         }
         match request {
             Request::CacheSize => sink.publish(Update::CacheSize(telegram.cache_size())),
+            // The per-type walk runs on this worker thread; the UI only reads
+            // the totals when the update arrives.
+            Request::CacheUsage => sink.publish(Update::CacheUsage(
+                oxigram_core::media::cache_usage(&telegram.cache_dir),
+            )),
             Request::ClearCache => {
                 telegram.clear_cache();
                 sink.publish(Update::CacheCleared(telegram.cache_size()));
@@ -7869,6 +7899,7 @@ pub struct CacheChat {
     shortcut_conflict: Option<String>,
     cache_only: bool,
     media_cache_size: Option<u64>,
+    media_cache_breakdown: Option<oxigram_core::media::CacheUsage>,
     media_cache_loading: bool,
     media_cache_clearing: bool,
     confirm_clear_cache: bool,
@@ -8718,6 +8749,7 @@ impl CacheChat {
             shortcut_conflict: None,
             cache_only: !live || synthetic_fixture,
             media_cache_size: (!live || synthetic_fixture).then_some(DEMO_CACHE_SIZE),
+            media_cache_breakdown: (!live || synthetic_fixture).then(synthetic_cache_usage),
             media_cache_loading: false,
             media_cache_clearing: false,
             confirm_clear_cache: false,
@@ -11996,8 +12028,14 @@ impl CacheChat {
                     self.media_cache_size = Some(size);
                     self.media_cache_loading = false;
                 }
+                Update::CacheUsage(usage) => {
+                    self.media_cache_size = Some(usage.total());
+                    self.media_cache_breakdown = Some(usage);
+                    self.media_cache_loading = false;
+                }
                 Update::CacheCleared(size) => {
                     self.media_cache_size = Some(size);
+                    self.media_cache_breakdown = Some(oxigram_core::media::CacheUsage::default());
                     self.media_cache_loading = false;
                     self.media_cache_clearing = false;
                     self.notify(format!(
@@ -17958,6 +17996,8 @@ impl CacheChat {
                                         );
                                     }
                                     ui.add_space(18.0);
+                                    self.storage_breakdown_rows(ui, &theme);
+                                    ui.add_space(18.0);
                                     ui.horizontal(|ui| {
                                         let label = if self.media_cache_clearing {
                                             "Clearing…"
@@ -18509,9 +18549,73 @@ impl CacheChat {
             return;
         }
         self.media_cache_loading = true;
-        if self.request.send(Request::CacheSize).is_err() {
+        // The walk reports the total too; the plain size request keeps the
+        // long-standing total path exercised.
+        let sent = self.request.send(Request::CacheSize).is_ok()
+            & self.request.send(Request::CacheUsage).is_ok();
+        if !sent {
             self.media_cache_loading = false;
             self.notify("Could not read the local media cache.");
+        }
+    }
+
+    /// tdesktop's storage manager rows: one line per media type with its size
+    /// and a bar showing its share of the cache, filled with the peer blue
+    /// accent. Empty types are hidden; nothing renders while no walk result
+    /// has arrived.
+    fn storage_breakdown_rows(&mut self, ui: &mut Ui, theme: &crate::theme::Theme) {
+        let Some(usage) = self.media_cache_breakdown else {
+            return;
+        };
+        if self.media_cache_loading {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(
+                    egui::RichText::new("Calculating breakdown…")
+                        .color(theme.colors.dialogs_text_fg),
+                );
+            });
+            return;
+        }
+        let total = usage.total().max(1);
+        let accent = theme.colors.peer_name_fg[5];
+        let track = theme.colors.slider_bg_inactive;
+        let row = |ui: &mut Ui, label: &str, bytes: u64| {
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new(label).size(14.0).strong());
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.label(
+                        egui::RichText::new(format_cache_size(bytes))
+                            .size(13.0)
+                            .color(theme.colors.dialogs_text_fg),
+                    );
+                });
+            });
+            let width = ui.available_width();
+            let (rect, _) = ui.allocate_exact_size(vec2(width, 4.0), egui::Sense::hover());
+            ui.painter()
+                .rect_filled(rect, 2.0, track);
+            let share = ((bytes as f32 / total as f32) * rect.width()).clamp(0.0, rect.width());
+            if share >= 1.0 {
+                ui.painter().rect_filled(
+                    Rect::from_min_size(rect.min, vec2(share, rect.height())),
+                    2.0,
+                    accent,
+                );
+            }
+            ui.add_space(10.0);
+        };
+        for (label, bytes) in [
+            ("Photos", usage.photos),
+            ("Videos", usage.videos),
+            ("Documents", usage.documents),
+            ("Audio", usage.audio),
+            ("Stickers", usage.stickers),
+            ("Other", usage.other),
+        ] {
+            if bytes > 0 {
+                row(ui, label, bytes);
+            }
         }
     }
 
@@ -19404,213 +19508,250 @@ impl CacheChat {
         extend_selection_range(&mut self.selection, &self.history, anchor, target);
     }
 
+    /// The contacts window content, drawn into whatever column hosts it: the
+    /// right dialog column next to the chat list when the window is wide
+    /// enough, the full window otherwise. tdesktop renders its sections the
+    /// same way — never as a floating full-window page.
     fn contacts_page(&mut self, ui: &mut Ui) {
         let theme = crate::theme::current(ui.ctx());
         let colors = theme.colors;
-        egui::CentralPanel::default()
-            .frame(egui::Frame::new().fill(colors.window_bg))
-            .show(ui, |ui| {
-                ui.add_space(12.0);
-                let (header, _) = ui.allocate_exact_size(
-                    vec2(ui.available_width(), theme.metrics.top_bar_height),
-                    egui::Sense::hover(),
-                );
-                if icon_button(
-                    ui,
-                    Rect::from_center_size(header.left_center() + vec2(27.0, 0.0), vec2(36.0, 36.0)),
-                    "contacts-back",
-                    Icon::Back,
-                    colors.menu_icon_fg,
-                    true,
-                )
-                .clicked()
-                {
-                    self.contacts_open = false;
-                }
-                ui.painter().text(
-                    header.left_center() + vec2(54.0, 0.0),
-                    Align2::LEFT_CENTER,
-                    "Contatos",
-                    appearance::themed_font(ui.ctx(), appearance::STYLE_HEADING),
-                    colors.window_fg,
-                );
-                ui.add_space(18.0);
+        let metrics = theme.metrics;
+        let (header, _) = ui.allocate_exact_size(
+            vec2(ui.available_width(), metrics.top_bar_height),
+            egui::Sense::hover(),
+        );
+        if icon_button(
+            ui,
+            Rect::from_center_size(header.left_center() + vec2(27.0, 0.0), vec2(36.0, 36.0)),
+            "contacts-back",
+            Icon::Back,
+            colors.menu_icon_fg,
+            true,
+        )
+        .clicked()
+        {
+            self.contacts_open = false;
+        }
+        ui.painter().text(
+            header.left_center() + vec2(54.0, 0.0),
+            Align2::LEFT_CENTER,
+            "Contatos",
+            appearance::themed_font(ui.ctx(), appearance::STYLE_HEADING),
+            colors.window_fg,
+        );
+        // "Adicionar contato": no core request exists yet, so the control is
+        // disabled and says so on hover instead of pretending to work.
+        let hint = "Adicionar contatos ainda não está disponível nesta versão.";
+        let button_label = "Adicionar contato";
+        let font = appearance::themed_font(ui.ctx(), appearance::STYLE_BUTTON);
+        let button_size = vec2(
+            ui.painter()
+                .layout_no_wrap(button_label.to_owned(), font.clone(), colors.window_fg)
+                .size()
+                .x
+                + 24.0,
+            30.0,
+        );
+        let button_rect = Rect::from_min_size(
+            pos2(
+                header.right() - metrics.dialog_right_padding - button_size.x,
+                header.center().y - button_size.y * 0.5,
+            ),
+            button_size,
+        );
+        let button_response = ui.interact(
+            button_rect,
+            ui.scope_id().with("contacts-add-button"),
+            egui::Sense::hover(),
+        );
+        ui.painter().rect_filled(
+            button_rect,
+            metrics.button_radius,
+            colors.filter_input_inactive_bg.gamma_multiply(0.6),
+        );
+        ui.painter().text(
+            button_rect.center(),
+            Align2::CENTER_CENTER,
+            button_label,
+            font,
+            colors.window_sub_text_fg,
+        );
+        button_response.on_hover_text(hint);
+        ui.add_space(12.0);
 
-                let mut selected = None;
-                let content_width = ui.available_width().min(680.0);
-                let content_rect = Rect::from_min_size(
-                    pos2(
-                        ui.max_rect().center().x - content_width * 0.5,
-                        ui.next_widget_position().y,
-                    ),
-                    vec2(content_width, ui.available_height()),
-                );
-                ui.scope_builder(
-                    egui::UiBuilder::new()
-                        .max_rect(content_rect)
-                        .layout(egui::Layout::top_down(egui::Align::Min)),
-                    |ui| {
-                    let search_height = theme.metrics.search_height.max(34.0);
-                    let search = Rect::from_min_size(
-                        ui.next_widget_position(),
-                        vec2(ui.available_width(), search_height),
+        let search_height = metrics.search_height.max(34.0);
+        let search_margin = 12.0;
+        let search = Rect::from_min_size(
+            pos2(ui.max_rect().left() + search_margin, ui.next_widget_position().y),
+            vec2(ui.available_width() - search_margin * 2.0, search_height),
+        );
+        ui.painter()
+            .rect_filled(search, metrics.search_radius, colors.filter_input_inactive_bg);
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(search.shrink2(vec2(12.0, 0.0))),
+            |ui| {
+                ui.centered_and_justified(|ui| {
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.contacts_search)
+                            .hint_text("Buscar por nome ou nome de usuário")
+                            .background_color(Color32::TRANSPARENT)
+                            .frame(egui::Frame::NONE)
+                            .desired_width(ui.available_width()),
                     );
-                    ui.painter().rect_filled(search, theme.metrics.search_radius, colors.filter_input_inactive_bg);
-                    ui.scope_builder(
-                        egui::UiBuilder::new().max_rect(search.shrink2(vec2(12.0, 0.0))),
-                        |ui| {
-                            ui.centered_and_justified(|ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.contacts_search)
-                                        .hint_text("Buscar por nome ou nome de usuário")
-                                        .background_color(Color32::TRANSPARENT)
-                                        .frame(egui::Frame::NONE)
-                                        .desired_width(ui.available_width()),
-                                );
-                            });
-                        },
-                    );
-                    ui.add_space(12.0);
-
-                    if self.contacts_loading {
-                        ui.add_space(80.0);
-                        ui.vertical_centered(|ui| {
-                            ui.spinner();
-                            ui.add_space(10.0);
-                            ui.label(egui::RichText::new("Carregando contatos…").color(colors.dialogs_text_fg));
-                        });
-                        return;
-                    }
-                    if let Some(error) = self.contacts_error.clone() {
-                        ui.add_space(70.0);
-                        ui.vertical_centered(|ui| {
-                            ui.label(egui::RichText::new("Não foi possível mostrar os contatos").strong());
-                            ui.add_space(6.0);
-                            ui.label(egui::RichText::new(error).color(colors.dialogs_text_fg));
-                            if self.live && ui.button("Tentar novamente").clicked() {
-                                self.retry_contacts();
-                            }
-                        });
-                        return;
-                    }
-                    if self.contacts.is_empty() {
-                        ui.add_space(70.0);
-                        ui.vertical_centered(|ui| {
-                            ui.label(egui::RichText::new("Nenhum contato encontrado").color(colors.dialogs_text_fg));
-                        });
-                        return;
-                    }
-
-                    let query = self.contacts_search.trim().to_lowercase();
-                    let mut visible: Vec<_> = self.contacts.iter()
-                        .filter(|contact| {
-                            query.is_empty()
-                                || contact.title.to_lowercase().contains(&query)
-                                || contact.username.as_deref().is_some_and(|username| {
-                                    username.to_lowercase().contains(&query)
-                                })
-                        })
-                        .cloned()
-                        .collect();
-                    sort_contacts(&mut visible);
-                    if visible.is_empty() {
-                        ui.add_space(70.0);
-                        ui.vertical_centered(|ui| {
-                            ui.label(egui::RichText::new("Nenhum contato corresponde à busca").color(colors.dialogs_text_fg));
-                        });
-                        return;
-                    }
-
-                    let now = std::time::SystemTime::now()
-                        .duration_since(std::time::UNIX_EPOCH)
-                        .map(|duration| duration.as_secs() as i64)
-                        .unwrap_or_default();
-                    egui::ScrollArea::vertical()
-                        .id_salt("contacts-list")
-                        .auto_shrink([false, false])
-                        .show(ui, |ui| {
-                            for contact in &visible {
-                                let (rect, response) = ui.allocate_exact_size(
-                                    vec2(ui.available_width(), 64.0),
-                                    egui::Sense::click(),
-                                );
-                                let painter = ui.painter().with_clip_rect(rect);
-                                if response.hovered() {
-                                    painter.rect_filled(rect, 0, colors.dialogs_bg_over);
-                                }
-                                let online = presence_is_online(contact.presence.as_ref(), now);
-                                let avatar_size = 44.0;
-                                let avatar_center = pos2(rect.left() + 30.0, rect.center().y);
-                                let dialog = contact_dialog(contact);
-                                if let Some(photo) = self.request_avatar(&dialog) {
-                                    let area = Rect::from_center_size(avatar_center, vec2(avatar_size, avatar_size));
-                                    egui::Image::new((photo.id(), area.size()))
-                                        .corner_radius(22)
-                                        .paint_at(ui, area);
-                                } else {
-                                    appearance::draw_initials_avatar(
-                                        &painter,
-                                        avatar_center,
-                                        avatar_size * 0.5,
-                                        contact.id,
-                                        &contact.title,
-                                    );
-                                }
-                                if online {
-                                    let status = avatar_center + vec2(15.0, 15.0);
-                                    painter.circle_filled(status, 5.0, colors.window_bg);
-                                    painter.circle_filled(status, 3.8, ONLINE_GREEN);
-                                }
-                                let name_pos = pos2(rect.left() + 66.0, rect.center().y - 8.0);
-                                painter.text(
-                                    name_pos,
-                                    Align2::LEFT_CENTER,
-                                    &contact.title,
-                                    appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_NAME),
-                                    colors.window_fg,
-                                );
-                                let username = contact.username.as_deref()
-                                    .map(|username| format!("@{username}"))
-                                    .unwrap_or_else(|| "Sem nome de usuário".into());
-                                painter.text(
-                                    pos2(name_pos.x, rect.center().y + 13.0),
-                                    Align2::LEFT_CENTER,
-                                    username,
-                                    appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_PREVIEW),
-                                    colors.dialogs_text_fg,
-                                );
-                                if let Some(presence) = &contact.presence {
-                                    let status = if online {
-                                        Some(("online", ONLINE_GREEN))
-                                    } else {
-                                        match presence.kind {
-                                            "recently" => Some(("visto recentemente", colors.dialogs_text_fg)),
-                                            "week" => Some(("visto esta semana", colors.dialogs_text_fg)),
-                                            "month" => Some(("visto este mês", colors.dialogs_text_fg)),
-                                            "offline" | "online" => Some(("offline", colors.dialogs_text_fg)),
-                                            _ => None,
-                                        }
-                                    };
-                                    if let Some((label, color)) = status {
-                                        painter.text(
-                                            rect.right_top() + vec2(-14.0, 20.0),
-                                            Align2::RIGHT_CENTER,
-                                            label,
-                                            appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_DATE),
-                                            color,
-                                        );
-                                    }
-                                }
-                                if response.clicked() {
-                                    selected = Some(contact.clone());
-                                }
-                            }
-                        });
                 });
-                if let Some(contact) = selected {
-                    self.select_contact(&contact);
+            },
+        );
+        ui.add_space(12.0);
+
+        if self.contacts_loading {
+            ui.add_space(80.0);
+            ui.vertical_centered(|ui| {
+                ui.spinner();
+                ui.add_space(10.0);
+                ui.label(egui::RichText::new("Carregando contatos…").color(colors.dialogs_text_fg));
+            });
+            return;
+        }
+        if let Some(error) = self.contacts_error.clone() {
+            ui.add_space(70.0);
+            ui.vertical_centered(|ui| {
+                ui.label(egui::RichText::new("Não foi possível mostrar os contatos").strong());
+                ui.add_space(6.0);
+                ui.label(egui::RichText::new(error).color(colors.dialogs_text_fg));
+                if self.live && ui.button("Tentar novamente").clicked() {
+                    self.retry_contacts();
                 }
             });
+            return;
+        }
+        if self.contacts.is_empty() {
+            ui.add_space(70.0);
+            ui.vertical_centered(|ui| {
+                ui.label(egui::RichText::new("Nenhum contato encontrado").color(colors.dialogs_text_fg));
+            });
+            return;
+        }
+
+        let query = self.contacts_search.trim().to_lowercase();
+        let mut visible: Vec<_> = self.contacts.iter()
+            .filter(|contact| {
+                query.is_empty()
+                    || contact.title.to_lowercase().contains(&query)
+                    || contact.username.as_deref().is_some_and(|username| {
+                        username.to_lowercase().contains(&query)
+                    })
+            })
+            .cloned()
+            .collect();
+        sort_contacts(&mut visible);
+        if visible.is_empty() {
+            ui.add_space(70.0);
+            ui.vertical_centered(|ui| {
+                ui.label(egui::RichText::new("Nenhum contato corresponde à busca").color(colors.dialogs_text_fg));
+            });
+            return;
+        }
+
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|duration| duration.as_secs() as i64)
+            .unwrap_or_default();
+        let mut selected = None;
+        // Standard dialog-list metrics: the same row height, avatar slot and
+        // name/preview baselines the chat list uses.
+        egui::ScrollArea::vertical()
+            .id_salt("contacts-list")
+            .auto_shrink([false, false])
+            .show_rows(ui, metrics.dialog_row_height, visible.len(), |ui, rows| {
+                for index in rows {
+                    let contact = &visible[index];
+                    let (rect, response) = ui.allocate_exact_size(
+                        vec2(ui.available_width(), metrics.dialog_row_height),
+                        egui::Sense::click(),
+                    );
+                    let painter = ui.painter().with_clip_rect(rect);
+                    if response.hovered() {
+                        painter.rect_filled(rect, 0, colors.dialogs_bg_over);
+                    }
+                    let online = presence_is_online(contact.presence.as_ref(), now);
+                    let avatar_center = rect.left_top()
+                        + vec2(
+                            metrics.dialog_avatar_left + metrics.dialog_avatar * 0.5,
+                            metrics.dialog_avatar_top + metrics.dialog_avatar * 0.5,
+                        );
+                    let dialog = contact_dialog(contact);
+                    if let Some(photo) = self.request_avatar(&dialog) {
+                        let area = Rect::from_center_size(
+                            avatar_center,
+                            vec2(metrics.dialog_avatar, metrics.dialog_avatar),
+                        );
+                        egui::Image::new((photo.id(), area.size()))
+                            .corner_radius((metrics.dialog_avatar * 0.5).round() as u8)
+                            .paint_at(ui, area);
+                    } else {
+                        appearance::draw_initials_avatar(
+                            &painter,
+                            avatar_center,
+                            metrics.dialog_avatar * 0.5,
+                            contact.id,
+                            &contact.title,
+                        );
+                    }
+                    if online {
+                        let status = avatar_center
+                            + vec2(metrics.dialog_avatar * 0.32, metrics.dialog_avatar * 0.32);
+                        painter.circle_filled(status, 5.0, colors.window_bg);
+                        painter.circle_filled(status, 3.8, ONLINE_GREEN);
+                    }
+                    painter.text(
+                        rect.left_top() + vec2(metrics.dialog_name_left, metrics.dialog_name_top),
+                        Align2::LEFT_TOP,
+                        &contact.title,
+                        appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_NAME),
+                        colors.window_fg,
+                    );
+                    let username = contact.username.as_deref()
+                        .map(|username| format!("@{username}"))
+                        .unwrap_or_else(|| "Sem nome de usuário".into());
+                    painter.text(
+                        rect.left_top()
+                            + vec2(metrics.dialog_name_left, metrics.dialog_preview_top),
+                        Align2::LEFT_TOP,
+                        username,
+                        appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_PREVIEW),
+                        colors.dialogs_text_fg,
+                    );
+                    if let Some(presence) = &contact.presence {
+                        let status = if online {
+                            Some(("online", ONLINE_GREEN))
+                        } else {
+                            match presence.kind {
+                                "recently" => Some(("visto recentemente", colors.dialogs_text_fg)),
+                                "week" => Some(("visto esta semana", colors.dialogs_text_fg)),
+                                "month" => Some(("visto este mês", colors.dialogs_text_fg)),
+                                "offline" | "online" => Some(("offline", colors.dialogs_text_fg)),
+                                _ => None,
+                            }
+                        };
+                        if let Some((label, color)) = status {
+                            painter.text(
+                                rect.right_top()
+                                    + vec2(-metrics.dialog_right_padding, metrics.dialog_date_top),
+                                Align2::RIGHT_TOP,
+                                label,
+                                appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_DATE),
+                                color,
+                            );
+                        }
+                    }
+                    if response.clicked() {
+                        selected = Some(contact.clone());
+                    }
+                }
+            });
+        if let Some(contact) = selected {
+            self.select_contact(&contact);
+        }
     }
 
     fn global_search_surface(&mut self, ui: &mut Ui) {
@@ -24650,7 +24791,90 @@ impl eframe::App for CacheChat {
             }
         }
         if self.contacts_open {
-            self.contacts_page(ui);
+            // tdesktop's section layout: contacts live in the right dialog
+            // column at the Info panel width, beside the chat list, with the
+            // history between them when a chat is open and the columns fit.
+            // Only on a window too narrow for two columns does it take the
+            // whole window.
+            let contacts_id = ui.make_persistent_id("contacts-window");
+            let contacts_width = egui::PanelState::load(ui.ctx(), contacts_id)
+                .map(|state| state.size().x)
+                .unwrap_or(info_width)
+                .clamp(crate::layout::MIN_INFO_WIDTH, 392.0);
+            let columns = crate::layout::Columns::for_width(
+                width,
+                true,
+                contacts_width,
+                self.peer.is_some(),
+            );
+            let header_bottom = theme.metrics.top_bar_height
+                + if self.connection_activity.is_some() {
+                    CONNECTION_STATUS_BAR_HEIGHT
+                } else {
+                    0.0
+                };
+            let shadow = theme.colors.shell_shadow_fg;
+            if columns.mode == crate::layout::ColumnMode::Small {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::new().fill(theme.colors.window_bg))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        self.contacts_page(ui);
+                    });
+            } else {
+                let section_max =
+                    (width - crate::layout::MIN_DIALOG_WIDTH).max(crate::layout::MIN_INFO_WIDTH);
+                // With no room for a third column the section takes the
+                // space right of the chat list, like tdesktop's sections do.
+                let (default_w, max_w) = if columns.info {
+                    (contacts_width, 392.0)
+                } else {
+                    (section_max, section_max)
+                };
+                let mut list_rect = None;
+                if !self.global_search_open {
+                    let list = egui::Panel::left("chat-list")
+                        .default_size(
+                            theme.metrics.sidebar_default_width.min(width - default_w),
+                        )
+                        .size_range(
+                            crate::layout::MIN_DIALOG_WIDTH..=(width - default_w).max(crate::layout::MIN_DIALOG_WIDTH),
+                        )
+                        .resizable(true)
+                        .frame(egui::Frame::new().fill(theme.colors.window_bg))
+                        .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            self.chats(ui);
+                        });
+                    list_rect = Some(list.response.rect);
+                }
+                let section_rect = egui::Panel::right("contacts-window")
+                    .default_size(default_w)
+                    .size_range(crate::layout::MIN_INFO_WIDTH..=max_w)
+                    .resizable(columns.info)
+                    .frame(egui::Frame::new().fill(theme.colors.window_bg))
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        self.contacts_page(ui);
+                    })
+                    .response
+                    .rect;
+                if columns.history && self.peer.is_some() {
+                    let history = egui::CentralPanel::default()
+                        .frame(egui::Frame::new().fill(theme.colors.history_bg))
+                        .show(ui, |ui| self.show_conversation(ui, false, false));
+                    draw_header_shadow(
+                        ui.painter(),
+                        history.response.rect,
+                        header_bottom,
+                        shadow,
+                    );
+                }
+                if let Some(rect) = list_rect {
+                    edge_shadow(ui.painter(), rect, true, shadow);
+                }
+                edge_shadow(ui.painter(), section_rect, false, shadow);
+            }
         } else {
             let columns = if self.info_notifications_fixture
                 || self.info_presence_fixture

@@ -140,14 +140,14 @@ pub fn badge(p: &egui::Painter, right: f32, center_y: f32, count: i32, muted: bo
         return;
     };
     let font = appearance::themed_font(p.ctx(), appearance::STYLE_BADGE);
-    let width = badge_width(p, count).unwrap_or(19.0);
+    let width = badge_width(p, count).unwrap_or(theme::BADGE_HEIGHT);
     let rect = egui::Rect::from_min_size(
-        Pos2::new(right - width, center_y - 9.5),
-        vec2(width, 19.0),
+        Pos2::new(right - width, center_y - theme::BADGE_HEIGHT * 0.5),
+        vec2(width, theme::BADGE_HEIGHT),
     );
     p.rect_filled(
         rect,
-        9,
+        theme::BADGE_CORNER_RADIUS,
         if muted {
             theme.colors.dialogs_unread_bg_muted
         } else {
@@ -161,7 +161,7 @@ pub fn badge_width(p: &egui::Painter, count: i32) -> Option<f32> {
     let label = badge_label(count)?;
     let font = appearance::themed_font(p.ctx(), appearance::STYLE_BADGE);
     let text_w = p.layout_no_wrap(label, font, Color32::WHITE).size().x;
-    Some((text_w + 13.0).max(19.0))
+    Some((text_w + 13.0).max(theme::BADGE_HEIGHT))
 }
 
 /// A tdesktop folder tab: label, 2px `activeLineFg` underline when selected,
@@ -248,7 +248,7 @@ pub fn icon_button(
     let hovered = enabled && (response.hovered() || response.is_pointer_button_down_on());
     if hovered {
         ui.painter()
-            .circle_filled(rect.center(), 18.0, colors.dialogs_bg_over);
+            .circle_filled(rect.center(), theme::ICON_BUTTON_HOVER_RADIUS, colors.dialogs_bg_over);
     }
     icons::draw(
         ui.painter(),
@@ -266,6 +266,25 @@ pub fn icon_button(
     response
 }
 
+/// Formats a widget tooltip with its action label and active shortcut binding.
+pub fn shortcut_hint(label: &str, binding: &crate::shortcuts::ShortcutBinding) -> String {
+    format!("{label}{}{}", theme::SHORTCUT_HINT_SEPARATOR, binding.display_label())
+}
+
+/// Round icon button with a themed tooltip hint.
+#[allow(dead_code)]
+pub fn icon_button_with_hint(
+    ui: &mut Ui,
+    rect: egui::Rect,
+    id: &'static str,
+    icon: Icon,
+    size: f32,
+    enabled: bool,
+    hint: &str,
+) -> egui::Response {
+    appearance::on_hover_text(icon_button(ui, rect, id, icon, size, enabled), hint)
+}
+
 /// The composer's rightmost button: blue send icon when there is something to send.
 pub fn send_button(ui: &mut Ui, rect: egui::Rect, icon: Icon, enabled: bool) -> bool {
     let theme = theme::current(ui.ctx());
@@ -277,7 +296,7 @@ pub fn send_button(ui: &mut Ui, rect: egui::Rect, icon: Icon, enabled: bool) -> 
     let hovered = enabled && (response.hovered() || response.is_pointer_button_down_on());
     if hovered {
         ui.painter()
-            .circle_filled(rect.center(), 18.0, theme.colors.dialogs_bg_over);
+            .circle_filled(rect.center(), theme::ICON_BUTTON_HOVER_RADIUS, theme.colors.dialogs_bg_over);
     }
     icons::draw(
         ui.painter(),
@@ -308,12 +327,12 @@ pub fn round_button(ui: &mut Ui, text: &str, active: bool) -> egui::Response {
                 .strong(),
         )
         .fill(fill)
-        .corner_radius(17)
-        .min_size(vec2(0.0, 34.0)),
+        .corner_radius(theme::ROUND_BUTTON_CORNER_RADIUS)
+        .min_size(vec2(0.0, theme::ROUND_BUTTON_MIN_HEIGHT)),
     );
     if response.hovered() {
         ui.painter()
-            .rect_filled(response.rect, 17, Color32::from_white_alpha(16));
+            .rect_filled(response.rect, theme::ROUND_BUTTON_CORNER_RADIUS, Color32::from_white_alpha(16));
     }
     response
 }
@@ -327,5 +346,11 @@ mod tests {
         assert_eq!(badge_label(0), None);
         assert_eq!(badge_label(7).as_deref(), Some("7"));
         assert_eq!(badge_label(100).as_deref(), Some("99+"));
+    }
+
+    #[test]
+    fn shortcut_hint_uses_theme_separator_token() {
+        let binding = crate::shortcuts::ShortcutBinding::new("F", true, false, false);
+        assert_eq!(shortcut_hint("Search", &binding), "Search · Ctrl+F");
     }
 }

@@ -10,6 +10,20 @@ pub const INTERFACE_SCALES: [u32; 12] = [75, 85, 93, 100, 112, 125, 150, 175, 20
 /// Chat background tile size in points (360 px asset @2x).
 pub const WALLPAPER_TILE: f32 = 180.0;
 
+/// Separator between an action label and its shortcut in tooltip hints.
+pub const SHORTCUT_HINT_SEPARATOR: &str = " · ";
+
+/// Unread badge pill height and corner radius in points.
+pub const BADGE_HEIGHT: f32 = 19.0;
+pub const BADGE_CORNER_RADIUS: u8 = 9;
+
+/// Hover circle radius for round icon buttons in points.
+pub const ICON_BUTTON_HOVER_RADIUS: f32 = 18.0;
+
+/// Pill-shaped round button height and corner radius in points.
+pub const ROUND_BUTTON_MIN_HEIGHT: f32 = 34.0;
+pub const ROUND_BUTTON_CORNER_RADIUS: u8 = 17;
+
 fn user_interface_scale_id() -> Id {
     Id::unique("oxigram-user-interface-scale")
 }

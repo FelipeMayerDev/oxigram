@@ -4296,7 +4296,10 @@ fn audio_playback_fixture_data() -> (DialogRow, Vec<MessageRow>) {
         presence: None,
         can_post: false,
     };
-    (dialog, vec![voice, audio])
+    let mut rows = vec![voice, audio];
+    #[cfg(target_os = "linux")]
+    crate::chat_playback::enhance_audio_fixture(&mut rows, AUDIO_SAMPLE.len());
+    (dialog, rows)
 }
 
 /// Album ratio layouts plus the round voice bubble: a 2-, 3- and 4-photo
@@ -8207,6 +8210,8 @@ pub struct CacheChat {
     #[cfg(target_os = "linux")]
     audio_playing: Option<(MediaKey, crate::chat_playback::Playback)>,
     #[cfg(target_os = "linux")]
+    music_queue: crate::chat_playback::MusicQueue,
+    #[cfg(target_os = "linux")]
     failed_audio: Option<MediaKey>,
     phone_login_stage: Option<PhoneLoginStage>,
     phone_login_fixture: bool,
@@ -8656,9 +8661,13 @@ impl CacheChat {
                 Some("Defina OXIGRAM_HOME isolado para preparar o áudio sintético.".to_owned())
             } else if let Some(root) = &local_cache_root {
                 let files = root.join("files");
-                std::fs::create_dir_all(&files)
+                #[cfg(target_os = "linux")]
+                let seeded = crate::chat_playback::seed_audio_fixture_files(&files, AUDIO_SAMPLE);
+                #[cfg(not(target_os = "linux"))]
+                let seeded = std::fs::create_dir_all(&files)
                     .and_then(|()| std::fs::write(files.join("-82_1.wav"), AUDIO_SAMPLE))
-                    .and_then(|()| std::fs::write(files.join("-82_2.wav"), AUDIO_SAMPLE))
+                    .and_then(|()| std::fs::write(files.join("-82_2.wav"), AUDIO_SAMPLE));
+                seeded
                     .err()
                     .map(|error| format!("Não foi possível preparar o áudio sintético: {error}"))
             } else {
@@ -9098,6 +9107,8 @@ impl CacheChat {
             #[cfg(target_os = "linux")]
             audio_playing: None,
             #[cfg(target_os = "linux")]
+            music_queue: crate::chat_playback::MusicQueue::default(),
+            #[cfg(target_os = "linux")]
             failed_audio: None,
             phone_login_stage: if login_qr_fixture {
                 None
@@ -9535,6 +9546,18 @@ impl CacheChat {
             app.history_latest_id = app.history.last().map(|row| row.id);
             app.filter();
             app.more = false;
+            #[cfg(target_os = "linux")]
+            if let Some((key, texture)) = crate::chat_playback::finish_audio_fixture(
+                ctx,
+                &app.history,
+                app.local_cache_root.as_deref(),
+                app.audio_speed,
+                &mut app.music_queue,
+                &mut app.audio_playing,
+            ) {
+                app.pictures.entries.insert(key, Some(texture));
+                app.pictures.order.push_back(key);
+            }
         } else if album_voice_fixture {
             let (dialog, history) = album_voice_fixture_data();
             app.peer = Some(dialog.id);
@@ -13907,6 +13930,7 @@ impl CacheChat {
                 .map(crate::chat_playback::Playback::duration)
                 .filter(|duration| *duration > 0.0)
                 .unwrap_or(fallback),
+            queue: self.music_queue.state(key),
         }
     }
 
@@ -13930,7 +13954,9 @@ impl CacheChat {
             .history
             .iter()
             .find(|row| (row.peer_id, row.id) == key)
-            .map(|row| f64::from(row.duration.max(0)) * fraction.clamp(0.0, 1.0));
+            .map(|row| f64::from(row.duration.max(0)))
+            .or_else(|| self.music_queue.duration(key))
+            .map(|duration| duration * fraction.clamp(0.0, 1.0));
         let Some(target) = target else { return };
         if let Some((playing, player)) = &mut self.audio_playing
             && *playing == key
@@ -13944,15 +13970,17 @@ impl CacheChat {
 
     #[cfg(target_os = "linux")]
     fn start_audio(&mut self, key: MediaKey, start: f64, ctx: &egui::Context) {
-        let Some(row) = self
+        self.music_queue
+            .sync_chat(key, &self.history, self.local_cache_root.as_deref());
+        let path = self
             .history
             .iter()
             .find(|row| (row.peer_id, row.id) == key)
-            .cloned()
-        else {
-            return;
-        };
-        let Some(path) = self.cached_audio_path(&row) else {
+            .map_or_else(
+                || crate::chat_playback::audio_file_path(self.local_cache_root.as_deref(), key),
+                |row| self.cached_audio_path(row),
+            );
+        let Some(path) = path else {
             self.notify("Este áudio não está disponível no cache local.");
             return;
         };
@@ -13971,6 +13999,39 @@ impl CacheChat {
     }
 
     #[cfg(target_os = "linux")]
+    fn step_music(&mut self, delta: i32, ctx: &egui::Context) {
+        if let Some(track) = self.music_queue.step(delta) {
+            self.start_audio(track.key(), 0.0, ctx);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn show_music_mini_player(&mut self, ui: &mut Ui) {
+        let playing = self.audio_playing.as_ref().map(|(k, p)| (*k, p));
+        let cover = playing.and_then(|(k, _)| self.pictures.cached(k));
+        match crate::chat_playback::show_mini_player(ui, &self.music_queue, playing, cover) {
+            Some(crate::chat_playback::MiniPlayerAction::Toggle(key)) => {
+                self.toggle_audio(key, ui.ctx());
+            }
+            Some(crate::chat_playback::MiniPlayerAction::Step(delta)) => {
+                self.step_music(delta, ui.ctx());
+            }
+            Some(crate::chat_playback::MiniPlayerAction::Seek(key, fraction)) => {
+                self.seek_audio(key, fraction, ui.ctx());
+            }
+            Some(crate::chat_playback::MiniPlayerAction::Jump(key)) => {
+                self.navigate_to_message(key.0, key.1, ui.ctx());
+            }
+            Some(crate::chat_playback::MiniPlayerAction::Close) => {
+                self.audio_playing = None;
+                self.music_queue.clear();
+                ui.ctx().request_repaint();
+            }
+            None => {}
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     fn animate_audio(&mut self, ctx: &egui::Context) {
         let Some((key, player)) = &mut self.audio_playing else { return };
         let key = *key;
@@ -13980,7 +14041,12 @@ impl CacheChat {
                 self.failed_audio = Some(key);
                 self.notify(&format!("Não foi possível reproduzir o áudio: {error}"));
             }
-            Ok(()) if player.ended() => self.audio_playing = None,
+            Ok(()) if player.ended() => {
+                self.audio_playing = None;
+                if let Some(next) = self.music_queue.advance_if_current(key) {
+                    self.start_audio(next.key(), 0.0, ctx);
+                }
+            }
             Ok(()) => {}
         }
     }
@@ -23386,9 +23452,15 @@ impl CacheChat {
                     }
                 });
         }
+        #[cfg(target_os = "linux")]
+        self.show_music_mini_player(ui);
         if self.history.is_empty() {
             #[cfg(target_os = "linux")]
-            self.animate(ui.ctx(), 0..0);
+            {
+                self.music_queue
+                    .update_visibility(ui.ctx(), None, &[], &[], Rect::NOTHING);
+                self.animate(ui.ctx(), 0..0);
+            }
             ui.label(if self.pending {
                 "Carregando…"
             } else if self.peer.is_none() {
@@ -23640,6 +23712,13 @@ impl CacheChat {
                 });
             #[cfg(target_os = "linux")]
             {
+                self.music_queue.update_visibility(
+                    ui.ctx(),
+                    self.audio_playing.as_ref().map(|(k, _)| *k),
+                    &self.history,
+                    &self.offsets,
+                    viewport,
+                );
                 let mut animation_end = visible_rows.end;
                 for index in visible_rows.clone() {
                     animation_end = animation_end.max(album_end(&self.history, index));
@@ -23708,7 +23787,8 @@ impl CacheChat {
                 let image = if grouped_end > layout_index + 1 {
                     album_images.first().and_then(Option::as_ref)
                 } else {
-                    let image = (bubble.media > 0.0)
+                    let image = (bubble.media > 0.0
+                        || (row.kind == "audio" && row.image_w > 0 && row.image_h > 0))
                         .then(|| self.pictures.get(&self.request, row))
                         .flatten();
                     #[cfg(target_os = "linux")]
@@ -23796,6 +23876,8 @@ impl CacheChat {
             }
             #[cfg(target_os = "linux")]
             let mut audio_actions = Vec::new();
+            #[cfg(target_os = "linux")]
+            let mut audio_step = None;
             let mut cancel_document_download = false;
             'targets: for (index, output, has_spoiler) in interaction_targets {
                 let row = &self.history[index];
@@ -24146,6 +24228,9 @@ impl CacheChat {
                     if toggle || seek.is_some() {
                         audio_actions.push((key, toggle, seek));
                     }
+                    if let Some(delta) = crate::chat_playback::step_controls(ui, key, &output) {
+                        audio_step = Some(delta);
+                    }
                 }
                 let checkbox_click = output
                     .selection_checkbox
@@ -24317,6 +24402,10 @@ impl CacheChat {
                 if let Some(fraction) = seek {
                     self.seek_audio(key, fraction, ui.ctx());
                 }
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(delta) = audio_step {
+                self.step_music(delta, ui.ctx());
             }
             if cancel_document_download && let Some((_, cancel)) = self.document_download.take() {
                 cancel_document(&cancel);
@@ -25802,12 +25891,14 @@ impl eframe::App for CacheChat {
         let media_previous = can_use_global_shortcut
             && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::MediaPrevious);
         if media_previous {
-            self.notify("Music queue navigation is not implemented yet.");
+            #[cfg(target_os = "linux")]
+            self.step_music(-1, ui.ctx());
         }
         let media_next = can_use_global_shortcut
             && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::MediaNext);
         if media_next {
-            self.notify("Music queue navigation is not implemented yet.");
+            #[cfg(target_os = "linux")]
+            self.step_music(1, ui.ctx());
         }
         let zoom_in = can_use_global_shortcut
             && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::ZoomIn);

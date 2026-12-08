@@ -327,6 +327,32 @@ pub struct Reaction {
     pub mine: bool,
 }
 
+/// One peer's reaction under a message, from the recent-reactions list a
+/// message carries alongside its counts (see `chats::reaction_peers`).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReactionPeer {
+    pub peer_id: i64,
+    /// Display name; empty when the caller has no peer data to fill it.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub name: String,
+    /// Profile-photo id for the avatar request; empty when there is none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub photo_id: String,
+    /// The reaction emoji, or "custom:<document ID>" / "paid" (see `Reaction`).
+    pub emoji: String,
+    /// The user's own reaction.
+    pub mine: bool,
+    /// When the reaction was set; the who-reacted popup shows the most
+    /// recent first.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub date: i64,
+}
+
+fn is_zero(value: &i64) -> bool {
+    *value == 0
+}
+
 /// Both tables are caches, so a layout change simply recreates them and the
 /// rows are fetched again.
 pub const SCHEMA: &str = "

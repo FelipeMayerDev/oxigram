@@ -2246,6 +2246,144 @@ fn web_preview(page: &tl::enums::WebPage) -> Option<cache::WebPreview> {
         || page.photo.is_some() || preview.video && page.document.is_some()).then_some(preview)
 }
 
+/// The peers behind the `recent_reactions` a message carries, most recent
+/// first. Names and photo ids are filled from the `users`/`chats` that came
+/// with the same response (a fresh `getMessages`); callers without peer data
+/// pass empty slices and the popup fetches the names when it needs them.
+pub fn reaction_peers(
+    raw: Option<&tl::enums::MessageReactions>,
+    users: &[tl::enums::User],
+    chats: &[tl::enums::Chat],
+) -> Vec<cache::ReactionPeer> {
+    let Some(tl::enums::MessageReactions::Reactions(raw)) = raw else {
+        return Vec::new();
+    };
+    let Some(recent) = raw.recent_reactions.as_ref() else {
+        return Vec::new();
+    };
+    let name_of = |peer: &tl::enums::Peer| -> (String, String) {
+        match peer {
+            tl::enums::Peer::User(peer) => users
+                .iter()
+                .find_map(|entry| match entry {
+                    tl::enums::User::User(user) if user.id == peer.user_id => {
+                        let name = [user.first_name.as_deref(), user.last_name.as_deref()]
+                            .into_iter()
+                            .flatten()
+                            .filter(|part| !part.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let photo = match user.photo.as_ref() {
+                            Some(tl::enums::UserProfilePhoto::Photo(photo)) => {
+                                photo.photo_id.to_string()
+                            }
+                            _ => String::new(),
+                        };
+                        Some((name, photo))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default(),
+            tl::enums::Peer::Chat(peer) => chats
+                .iter()
+                .find_map(|entry| match entry {
+                    tl::enums::Chat::Chat(chat) if chat.id == peer.chat_id => {
+                        Some((chat.title.clone(), chat_photo_id(&chat.photo)))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default(),
+            tl::enums::Peer::Channel(peer) => chats
+                .iter()
+                .find_map(|entry| match entry {
+                    tl::enums::Chat::Channel(chat) if chat.id == peer.channel_id => {
+                        Some((chat.title.clone(), chat_photo_id(&chat.photo)))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default(),
+        }
+    };
+    let mut peers: Vec<cache::ReactionPeer> = Vec::new();
+    for tl::enums::MessagePeerReaction::Reaction(entry) in recent {
+        let emoji = match &entry.reaction {
+            tl::enums::Reaction::Emoji(emoji) => emoji.emoticon.clone(),
+            tl::enums::Reaction::CustomEmoji(custom) => format!("custom:{}", custom.document_id),
+            tl::enums::Reaction::Paid => "paid".to_owned(),
+            tl::enums::Reaction::Empty => continue,
+        };
+        let (name, photo_id) = name_of(&entry.peer_id);
+        peers.push(cache::ReactionPeer {
+            peer_id: dialog_id(PeerId::from(entry.peer_id.clone())),
+            name,
+            photo_id,
+            emoji,
+            mine: entry.my,
+            date: i64::from(entry.date),
+        });
+    }
+    // Telegram orders recent reactions roughly newest first; sort anyway so
+    // the popup shows the most recent reactors at the top.
+    peers.sort_by(|a, b| b.date.cmp(&a.date));
+    peers
+}
+
+/// A chat photo's id, for the avatar request pipeline; empty when there is
+/// none.
+fn chat_photo_id(photo: &tl::enums::ChatPhoto) -> String {
+    match photo {
+        tl::enums::ChatPhoto::Photo(photo) => photo.photo_id.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Who reacted to a message, with their reaction: the `recent_reactions`
+/// list the message itself carries, refreshed from the server so the
+/// names and photo ids come along. Capped like tdesktop's who-reacted
+/// popup (50 entries).
+pub async fn who_reacted(
+    tg: &Telegram,
+    peer_id: i64,
+    message_id: i32,
+) -> Result<Vec<cache::ReactionPeer>, UiError> {
+    const LIMIT: usize = 50;
+    let handles = tg.handles().await?;
+    let peer = resolve_peer(&handles, peer_id).await?;
+    let id = vec![tl::types::InputMessageId { id: message_id }.into()];
+    let result = if peer.id.kind() == PeerKind::Channel {
+        handles
+            .client
+            .invoke(&tl::functions::channels::GetMessages {
+                channel: (&peer).into(),
+                id,
+            })
+            .await?
+    } else {
+        handles
+            .client
+            .invoke(&tl::functions::messages::GetMessages { id })
+            .await?
+    };
+    let (messages, users, chats) = match result {
+        tl::enums::messages::Messages::Messages(page) => (page.messages, page.users, page.chats),
+        tl::enums::messages::Messages::Slice(page) => (page.messages, page.users, page.chats),
+        tl::enums::messages::Messages::ChannelMessages(page) => {
+            (page.messages, page.users, page.chats)
+        }
+        tl::enums::messages::Messages::NotModified(_) => (Vec::new(), Vec::new(), Vec::new()),
+    };
+    let Some(message) = messages.into_iter().find_map(|message| match message {
+        tl::enums::Message::Message(message) => Some(message),
+        _ => None,
+    }) else {
+        return Ok(Vec::new());
+    };
+    Ok(reaction_peers(message.reactions.as_ref(), &users, &chats)
+        .into_iter()
+        .take(LIMIT)
+        .collect())
+}
+
 /// The reactions under a message, most popular first (Telegram's order).
 pub fn reactions(raw: Option<&tl::enums::MessageReactions>) -> Vec<cache::Reaction> {
     let Some(tl::enums::MessageReactions::Reactions(raw)) = raw else {
@@ -2520,5 +2658,138 @@ mod cache_tests {
         assert!(!dir.join("b").exists());
         assert!(dir.join("c").exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod reactions_tests {
+    use super::reaction_peers;
+    use grammers_client::tl;
+    use grammers_session::types::PeerId;
+
+    fn fixture_user(id: i64, first: &str, last: Option<&str>, photo: Option<i64>) -> tl::enums::User {
+        tl::enums::User::User(tl::types::User {
+            is_self: false,
+            contact: false,
+            mutual_contact: false,
+            deleted: false,
+            bot: false,
+            bot_chat_history: false,
+            bot_nochats: false,
+            verified: false,
+            restricted: false,
+            min: false,
+            bot_inline_geo: false,
+            support: false,
+            scam: false,
+            apply_min_photo: false,
+            fake: false,
+            bot_attach_menu: false,
+            premium: false,
+            attach_menu_enabled: false,
+            bot_can_edit: false,
+            close_friend: false,
+            stories_hidden: false,
+            stories_unavailable: false,
+            contact_require_premium: false,
+            bot_business: false,
+            bot_has_main_app: false,
+            bot_forum_view: false,
+            bot_forum_can_manage_topics: false,
+            bot_can_manage_bots: false,
+            bot_guestchat: false,
+            bot_guard: false,
+            bot_forum_sidebar: false,
+            id,
+            access_hash: None,
+            first_name: Some(first.to_owned()),
+            last_name: last.map(str::to_owned),
+            username: None,
+            phone: None,
+            photo: photo.map(|photo_id| {
+                tl::enums::UserProfilePhoto::Photo(tl::types::UserProfilePhoto {
+                    has_video: false,
+                    personal: false,
+                    photo_id,
+                    stripped_thumb: None,
+                    dc_id: 2,
+                })
+            }),
+            status: None,
+            bot_info_version: None,
+            restriction_reason: None,
+            bot_inline_placeholder: None,
+            lang_code: None,
+            usernames: None,
+            stories_max_id: None,
+            color: None,
+            profile_color: None,
+            emoji_status: None,
+            bot_active_users: None,
+            bot_verification_icon: None,
+            send_paid_messages_stars: None,
+            linked_community_id: None,
+        })
+    }
+
+    fn fixture_reactions(entries: &[(i64, &str, bool, i32)]) -> tl::enums::MessageReactions {
+        tl::enums::MessageReactions::Reactions(tl::types::MessageReactions {
+            min: false,
+            can_see_list: true,
+            reactions_as_tags: false,
+            results: Vec::new(),
+            recent_reactions: Some(
+                entries
+                    .iter()
+                    .map(|(user_id, emoticon, mine, date)| {
+                        tl::enums::MessagePeerReaction::Reaction(tl::types::MessagePeerReaction {
+                            big: false,
+                            unread: false,
+                            my: *mine,
+                            peer_id: tl::enums::Peer::User(tl::types::PeerUser { user_id: *user_id }),
+                            date: *date,
+                            reaction: tl::enums::Reaction::Emoji(tl::types::ReactionEmoji {
+                                emoticon: (*emoticon).to_owned(),
+                            }),
+                        })
+                    })
+                    .collect(),
+            ),
+            top_reactors: None,
+        })
+    }
+
+    fn dialog_id_for(user_id: i64) -> i64 {
+        super::dialog_id(PeerId::from(tl::types::PeerUser { user_id }))
+    }
+
+    #[test]
+    fn recent_reactors_come_most_recent_first_with_names() {
+        let users = vec![
+            fixture_user(10, "Ana", Some("Souza"), Some(501)),
+            fixture_user(11, "Beto", None, None),
+        ];
+        let reactions = fixture_reactions(&[(10, "👍", false, 100), (11, "🔥", true, 200)]);
+        let peers = reaction_peers(Some(&reactions), &users, &[]);
+        // The later reaction first, then the emoji it carries per peer.
+        assert_eq!(peers.len(), 2);
+        assert_eq!(peers[0].peer_id, dialog_id_for(11));
+        assert_eq!(peers[0].name, "Beto");
+        assert_eq!(peers[0].emoji, "🔥");
+        assert!(peers[0].mine);
+        assert_eq!(peers[1].peer_id, dialog_id_for(10));
+        assert_eq!(peers[1].name, "Ana Souza");
+        assert_eq!(peers[1].emoji, "👍");
+        assert_eq!(peers[1].photo_id, "501");
+        assert!(!peers[1].mine);
+    }
+
+    #[test]
+    fn without_embedded_reactors_the_list_is_empty() {
+        let mut reactions = fixture_reactions(&[(10, "👍", false, 100)]);
+        let tl::enums::MessageReactions::Reactions(raw) = &mut reactions;
+        raw.recent_reactions = None;
+        let peers = reaction_peers(Some(&reactions), &[], &[]);
+        assert!(peers.is_empty());
     }
 }

@@ -1754,3 +1754,312 @@ pub async fn search_global_media(
     let total = iter.total().await.unwrap_or(found.len()).max(found.len());
     Ok((found, total))
 }
+
+/// Profile fields echoed back by Telegram after an account edit.
+///
+/// Each outer `Option` distinguishes a field confirmed/updated in this call
+/// from one that was left untouched (for example when `account.updateUsername`
+/// reports `USERNAME_NOT_MODIFIED` without returning a `User`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdatedProfile {
+    pub first_name: Option<String>,
+    pub last_name: Option<Option<String>>,
+    pub username: Option<Option<String>>,
+    pub bio: Option<Option<String>>,
+}
+
+/// Telegram's username rules: 5–32 ASCII letters, digits or underscores,
+/// starting with a letter, not ending with `_`, and no consecutive `__`.
+fn is_valid_username(username: &str) -> bool {
+    (5..=32).contains(&username.len())
+        && username.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && !username.ends_with('_')
+        && !username.contains("__")
+        && username
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+}
+
+/// Strips display punctuation from a phone number while keeping an optional
+/// leading `+`, and rejects values that cannot be a Telegram phone number.
+fn normalize_contact_phone(raw: &str) -> Result<String, UiError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(UiError::new(
+            "PHONE_NUMBER_INVALID",
+            "Enter a valid phone number.",
+        ));
+    }
+    let mut normalized = String::with_capacity(trimmed.len());
+    let mut digits = 0usize;
+    for (index, ch) in trimmed.chars().enumerate() {
+        if ch == '+' && index == 0 {
+            normalized.push(ch);
+        } else if ch.is_ascii_digit() {
+            normalized.push(ch);
+            digits += 1;
+        } else if matches!(ch, ' ' | '-' | '(' | ')' | '.') {
+            continue;
+        } else {
+            return Err(UiError::new(
+                "PHONE_NUMBER_INVALID",
+                "Phone number may only contain digits, +, spaces, hyphens, or parentheses.",
+            ));
+        }
+    }
+    if !(5..=15).contains(&digits) {
+        return Err(UiError::new(
+            "PHONE_NUMBER_INVALID",
+            "Enter a valid phone number with country code.",
+        ));
+    }
+    Ok(normalized)
+}
+
+/// Updates the signed-in account's first name, last name, bio
+/// (`account.updateProfile`), and/or username (`account.updateUsername`).
+/// Only fields passed as `Some` are sent; passing `Some("")` for `last_name`,
+/// `about`, or `username` clears that field.
+pub async fn update_profile(
+    tg: &Telegram,
+    first_name: Option<&str>,
+    last_name: Option<&str>,
+    about: Option<&str>,
+    username: Option<&str>,
+) -> Result<UpdatedProfile, UiError> {
+    use grammers_session::Session;
+    use grammers_session::types::PeerInfo;
+
+    let first_name = match first_name {
+        Some(value) => {
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                return Err(UiError::new(
+                    "FIRSTNAME_INVALID",
+                    "First name cannot be empty.",
+                ));
+            }
+            Some(trimmed.to_owned())
+        }
+        None => None,
+    };
+    let last_name = last_name.map(|value| value.trim().to_owned());
+    let about = about.map(|value| value.trim().to_owned());
+    let username = match username {
+        Some(value) => {
+            let cleaned = value.trim().trim_start_matches('@').to_owned();
+            if !cleaned.is_empty() && !is_valid_username(&cleaned) {
+                return Err(UiError::new(
+                    "USERNAME_INVALID",
+                    "Username must be 5–32 characters using letters, numbers, or underscores.",
+                ));
+            }
+            Some(cleaned)
+        }
+        None => None,
+    };
+
+    if first_name.is_none() && last_name.is_none() && about.is_none() && username.is_none() {
+        return Err(UiError::new(
+            "PROFILE_UNCHANGED",
+            "No profile changes to save.",
+        ));
+    }
+
+    let handles = tg.handles().await?;
+    let mut updated_user: Option<tl::enums::User> = None;
+
+    if first_name.is_some() || last_name.is_some() || about.is_some() {
+        let request = tl::functions::account::UpdateProfile {
+            first_name: first_name.clone(),
+            last_name: last_name.clone(),
+            about: about.clone(),
+        };
+        updated_user = Some(handles.client.invoke(&request).await?);
+    }
+
+    if let Some(username_value) = username.as_ref() {
+        let request = tl::functions::account::UpdateUsername {
+            username: username_value.clone(),
+        };
+        match handles.client.invoke(&request).await {
+            Ok(user) => updated_user = Some(user),
+            Err(err) => {
+                let ui_err: UiError = err.into();
+                if ui_err.code != "USERNAME_NOT_MODIFIED" {
+                    return Err(ui_err);
+                }
+            }
+        }
+    }
+
+    if let Some(user) = updated_user.as_ref() {
+        handles
+            .session
+            .cache_peers(vec![PeerInfo::from(user.clone())])
+            .await
+            .map_err(UiError::internal)?;
+    }
+
+    let bio = about.map(|value| (!value.is_empty()).then_some(value));
+    match updated_user {
+        Some(tl::enums::User::User(user)) => Ok(UpdatedProfile {
+            first_name: user.first_name.filter(|s| !s.is_empty()),
+            last_name: Some(user.last_name.filter(|s| !s.is_empty())),
+            username: Some(user.username.filter(|s| !s.is_empty())),
+            bio,
+        }),
+        _ => Ok(UpdatedProfile {
+            first_name,
+            last_name: last_name.map(|value| (!value.is_empty()).then_some(value)),
+            username: username.map(|value| (!value.is_empty()).then_some(value)),
+            bio,
+        }),
+    }
+}
+
+/// Adds a contact by phone number and name (`contacts.importContacts`), caches
+/// the imported peer in the session so a chat can open immediately, and returns
+/// the resulting [`Contact`] row.
+pub async fn import_contact(
+    tg: &Telegram,
+    phone: &str,
+    first_name: &str,
+    last_name: &str,
+) -> Result<Contact, UiError> {
+    use grammers_session::Session;
+    use grammers_session::types::{PeerId, PeerInfo};
+
+    let first_name = first_name.trim();
+    if first_name.is_empty() {
+        return Err(UiError::new("FIRSTNAME_INVALID", "First name is required."));
+    }
+    let last_name = last_name.trim();
+    let phone = normalize_contact_phone(phone)?;
+
+    let handles = tg.handles().await?;
+    let request = tl::functions::contacts::ImportContacts {
+        contacts: vec![tl::enums::InputContact::InputPhoneContact(
+            tl::types::InputPhoneContact {
+                client_id: 1,
+                phone,
+                first_name: first_name.to_owned(),
+                last_name: last_name.to_owned(),
+                note: None,
+            },
+        )],
+    };
+    let tl::enums::contacts::ImportedContacts::Contacts(result) =
+        handles.client.invoke(&request).await?;
+    if !result.users.is_empty() {
+        handles
+            .session
+            .cache_peers(result.users.iter().cloned().map(PeerInfo::from).collect())
+            .await
+            .map_err(UiError::internal)?;
+    }
+
+    let imported_id = result.imported.iter().find_map(|entry| {
+        let tl::enums::ImportedContact::Contact(imported) = entry;
+        Some(imported.user_id)
+    });
+    let Some(user_id) = imported_id else {
+        if !result.retry_contacts.is_empty() {
+            return Err(UiError::new(
+                "CONTACT_IMPORT_RETRY",
+                "Telegram asked to retry importing this contact. Try again in a moment.",
+            ));
+        }
+        return Err(UiError::new(
+            "CONTACT_NOT_FOUND",
+            "No Telegram account was found for this phone number.",
+        ));
+    };
+
+    let user = result
+        .users
+        .into_iter()
+        .find_map(|user| match user {
+            tl::enums::User::User(user) if user.id == user_id && !user.deleted => Some(user),
+            _ => None,
+        })
+        .ok_or_else(|| {
+            UiError::new(
+                "INTERNAL",
+                "Telegram imported the contact but omitted the user record.",
+            )
+        })?;
+
+    let id = chats::dialog_id(
+        PeerId::user(user.id)
+            .ok_or_else(|| UiError::new("INTERNAL", "invalid imported user id"))?,
+    );
+    let title = [user.first_name.as_deref(), user.last_name.as_deref()]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let photo_id = match &user.photo {
+        Some(tl::enums::UserProfilePhoto::Photo(photo)) => Some(photo.photo_id.to_string()),
+        _ => None,
+    };
+    let presence = user.status.as_ref().map(chats::presence);
+    Ok(Contact {
+        id,
+        title: if title.is_empty() {
+            [first_name, last_name]
+                .into_iter()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ")
+        } else {
+            title
+        },
+        username: user.username.filter(|username| !username.is_empty()),
+        phone: user.phone.filter(|phone| !phone.is_empty()),
+        photo_id,
+        presence,
+    })
+}
+
+#[cfg(test)]
+mod account_contacts_tests {
+    use super::{is_valid_username, normalize_contact_phone};
+
+    #[test]
+    fn username_validation_follows_telegram_rules() {
+        assert!(is_valid_username("alex_sample_demo"));
+        assert!(is_valid_username("a1234"));
+        assert!(!is_valid_username("abcd"));
+        assert!(!is_valid_username("1alex"));
+        assert!(!is_valid_username("_alex"));
+        assert!(!is_valid_username("alex_"));
+        assert!(!is_valid_username("alex__demo"));
+        assert!(!is_valid_username("alex-demo"));
+        assert!(!is_valid_username(&"a".repeat(33)));
+    }
+
+    #[test]
+    fn contact_phone_normalization_strips_punctuation_and_validates() {
+        assert_eq!(
+            normalize_contact_phone(" +55 (11) 98765-4321 ").unwrap(),
+            "+5511987654321"
+        );
+        assert_eq!(
+            normalize_contact_phone("12025550147").unwrap(),
+            "12025550147"
+        );
+        assert_eq!(normalize_contact_phone("").unwrap_err().code, "PHONE_NUMBER_INVALID");
+        assert_eq!(normalize_contact_phone("1234").unwrap_err().code, "PHONE_NUMBER_INVALID");
+        assert_eq!(
+            normalize_contact_phone("+55 11 abcdef").unwrap_err().code,
+            "PHONE_NUMBER_INVALID"
+        );
+        assert_eq!(
+            normalize_contact_phone("55+11987654321").unwrap_err().code,
+            "PHONE_NUMBER_INVALID"
+        );
+    }
+}

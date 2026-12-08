@@ -1545,6 +1545,20 @@ enum Request {
         public: bool,
         username: Option<String>,
     },
+    /// Saves edits to the signed-in account's first name, last name, bio
+    /// (`account.updateProfile`) and/or username (`account.updateUsername`).
+    UpdateAccountProfile {
+        first_name: Option<String>,
+        last_name: Option<String>,
+        bio: Option<String>,
+        username: Option<String>,
+    },
+    /// Adds a contact by phone number and name (`contacts.importContacts`).
+    ImportContact {
+        phone: String,
+        first_name: String,
+        last_name: String,
+    },
 }
 
 struct PollComposer {
@@ -2101,6 +2115,10 @@ enum Update {
     GroupCreated(Result<i64, String>),
     /// The dialog ID of the channel Telegram created.
     ChannelCreated(Result<i64, String>),
+    /// Result of saving profile edits in My Account.
+    AccountProfileUpdated(Result<actions::UpdatedProfile, String>),
+    /// Result of importing a contact by phone and name.
+    ContactImported(Result<actions::Contact, String>),
 }
 
 #[derive(Clone)]
@@ -2226,6 +2244,8 @@ enum PhotoExport {
 #[derive(Clone)]
 struct AccountProfile {
     id: i64,
+    first_name: String,
+    last_name: String,
     name: String,
     username: Option<String>,
     phone: Option<String>,
@@ -2237,6 +2257,8 @@ impl AccountProfile {
     fn synthetic() -> Self {
         Self {
             id: -8_008,
+            first_name: "Alex".into(),
+            last_name: "Sample".into(),
             name: "Alex Sample".into(),
             username: Some("alex_sample_demo".into()),
             phone: Some("+1 202-555-0147".into()),
@@ -2244,30 +2266,294 @@ impl AccountProfile {
             photo_id: None,
         }
     }
+
+    fn apply_update(&mut self, updated: actions::UpdatedProfile) {
+        if let Some(first_name) = updated.first_name {
+            self.first_name = first_name;
+        }
+        if let Some(last_name) = updated.last_name {
+            self.last_name = last_name.unwrap_or_default();
+        }
+        let combined = format_account_name(&self.first_name, &self.last_name);
+        if !combined.is_empty() {
+            self.name = combined;
+        }
+        if let Some(username) = updated.username {
+            self.username = username;
+        }
+        if let Some(bio) = updated.bio {
+            self.bio = bio;
+        }
+    }
+}
+
+fn split_display_name(name: &str) -> (String, String) {
+    let trimmed = name.trim();
+    match trimmed.split_once(char::is_whitespace) {
+        Some((first, last)) => (first.trim().to_owned(), last.trim().to_owned()),
+        None => (trimmed.to_owned(), String::new()),
+    }
+}
+
+fn format_account_name(first_name: &str, last_name: &str) -> String {
+    [first_name.trim(), last_name.trim()]
+        .into_iter()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AccountEditField {
+    FirstName,
+    LastName,
+    Username,
+    Bio,
+}
+
+impl AccountEditField {
+    fn label(self) -> &'static str {
+        match self {
+            Self::FirstName => "First name",
+            Self::LastName => "Last name",
+            Self::Username => "Username",
+            Self::Bio => "Bio",
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+struct MyAccountEdit {
+    field: AccountEditField,
+    value: String,
+    waiting: bool,
+    error: Option<String>,
+}
+
+impl MyAccountEdit {
+    fn for_field(field: AccountEditField, profile: &AccountProfile) -> Self {
+        let value = match field {
+            AccountEditField::FirstName => profile.first_name.clone(),
+            AccountEditField::LastName => profile.last_name.clone(),
+            AccountEditField::Username => profile.username.clone().unwrap_or_default(),
+            AccountEditField::Bio => profile.bio.clone().unwrap_or_default(),
+        };
+        Self {
+            field,
+            value,
+            waiting: false,
+            error: None,
+        }
+    }
+
+    fn has_changes(&self, profile: &AccountProfile) -> bool {
+        match self.field {
+            AccountEditField::FirstName => self.value.trim() != profile.first_name.trim(),
+            AccountEditField::LastName => self.value.trim() != profile.last_name.trim(),
+            AccountEditField::Username => {
+                let next = normalize_username(&self.value);
+                let current = profile
+                    .username
+                    .as_deref()
+                    .map(normalize_username)
+                    .unwrap_or_default();
+                next != current
+            }
+            AccountEditField::Bio => {
+                let next = self.value.trim();
+                let current = profile.bio.as_deref().map(str::trim).unwrap_or("");
+                next != current
+            }
+        }
+    }
+
+    fn validation_error(&self) -> Option<&'static str> {
+        match self.field {
+            AccountEditField::FirstName => {
+                let trimmed = self.value.trim();
+                if trimmed.is_empty() {
+                    Some("First name cannot be empty.")
+                } else if trimmed.chars().count() > 64 {
+                    Some("First name can be at most 64 characters.")
+                } else {
+                    None
+                }
+            }
+            AccountEditField::LastName => {
+                if self.value.trim().chars().count() > 64 {
+                    Some("Last name can be at most 64 characters.")
+                } else {
+                    None
+                }
+            }
+            AccountEditField::Username => {
+                let cleaned = normalize_username(&self.value);
+                if cleaned.is_empty() {
+                    return None;
+                }
+                let ok = (5..=32).contains(&cleaned.len())
+                    && cleaned.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+                    && !cleaned.ends_with('_')
+                    && !cleaned.contains("__")
+                    && cleaned
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_');
+                if !ok {
+                    Some("Use 5–32 letters, numbers, or underscores, starting with a letter.")
+                } else {
+                    None
+                }
+            }
+            AccountEditField::Bio => {
+                if self.value.trim().chars().count() > 70 {
+                    Some("Bio can be at most 70 characters.")
+                } else {
+                    None
+                }
+            }
+        }
+    }
+
+    fn to_request(&self) -> Request {
+        match self.field {
+            AccountEditField::FirstName => Request::UpdateAccountProfile {
+                first_name: Some(self.value.trim().to_owned()),
+                last_name: None,
+                bio: None,
+                username: None,
+            },
+            AccountEditField::LastName => Request::UpdateAccountProfile {
+                first_name: None,
+                last_name: Some(self.value.trim().to_owned()),
+                bio: None,
+                username: None,
+            },
+            AccountEditField::Username => Request::UpdateAccountProfile {
+                first_name: None,
+                last_name: None,
+                bio: None,
+                username: Some(normalize_username(&self.value)),
+            },
+            AccountEditField::Bio => Request::UpdateAccountProfile {
+                first_name: None,
+                last_name: None,
+                bio: Some(self.value.trim().to_owned()),
+                username: None,
+            },
+        }
+    }
+}
+
+struct AddContactDialog {
+    first_name: String,
+    last_name: String,
+    phone: String,
+    waiting: bool,
+    error: Option<String>,
+    attempted_submit: bool,
+}
+
+impl AddContactDialog {
+    fn new() -> Self {
+        Self {
+            first_name: String::new(),
+            last_name: String::new(),
+            phone: String::new(),
+            waiting: false,
+            error: None,
+            attempted_submit: false,
+        }
+    }
+
+    fn fixture() -> Self {
+        Self {
+            first_name: "Marina".into(),
+            last_name: "Oliveira".into(),
+            phone: "+55 11 98765-4321".into(),
+            waiting: false,
+            error: None,
+            attempted_submit: false,
+        }
+    }
+
+    fn validation_error(&self) -> Option<&'static str> {
+        let first = self.first_name.trim();
+        if first.is_empty() {
+            return Some("Informe o nome do contato.");
+        }
+        if first.chars().count() > 64 {
+            return Some("O nome pode ter até 64 caracteres.");
+        }
+        if self.last_name.trim().chars().count() > 64 {
+            return Some("O sobrenome pode ter até 64 caracteres.");
+        }
+        let phone = self.phone.trim();
+        if phone.is_empty() {
+            return Some("Informe o número de telefone.");
+        }
+        let mut digits = 0usize;
+        for (index, ch) in phone.chars().enumerate() {
+            if ch == '+' && index == 0 {
+                continue;
+            } else if ch.is_ascii_digit() {
+                digits += 1;
+            } else if matches!(ch, ' ' | '-' | '(' | ')' | '.') {
+                continue;
+            } else {
+                return Some("Use apenas números, +, espaços, hífen ou parênteses no telefone.");
+            }
+        }
+        if !(5..=15).contains(&digits) {
+            return Some("Informe um número válido com código do país (ex.: +55 11 99999-0000).");
+        }
+        None
+    }
+}
+
+enum AccountRowAction {
+    Copy(String),
+    Edit,
 }
 
 fn account_detail_row(
     ui: &mut Ui,
     label: &str,
     value: Option<&str>,
+    empty_text: &str,
+    note: Option<&str>,
+    editable: bool,
+    edit_enabled: bool,
     muted: Color32,
-) -> Option<String> {
-    let mut copied = None;
+) -> Option<AccountRowAction> {
+    let mut action = None;
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
             ui.label(egui::RichText::new(label).small().color(muted));
             ui.add_space(2.0);
-            ui.label(value.unwrap_or("Not provided"));
+            if let Some(text) = value {
+                ui.label(text);
+            } else {
+                ui.label(egui::RichText::new(empty_text).color(muted));
+            }
+            if let Some(note) = note {
+                ui.add_space(2.0);
+                ui.label(egui::RichText::new(note).small().color(muted));
+            }
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if editable
+                && ui.add_enabled(edit_enabled, egui::Button::new("Edit")).clicked()
+            {
+                action = Some(AccountRowAction::Edit);
+            }
             if let Some(value) = value
                 && ui.button("Copy").clicked()
             {
-                copied = Some(value.to_owned());
+                action = Some(AccountRowAction::Copy(value.to_owned()));
             }
         });
     });
-    copied
+    action
 }
 
 struct Report {
@@ -4559,7 +4845,9 @@ fn worker(
                 | Request::CreateChannel { .. }
                 | Request::WhoReacted { .. }
                 | Request::StickerSetInstall { .. }
-                | Request::StickerSetUninstall { .. } => continue,
+                | Request::StickerSetUninstall { .. }
+                | Request::UpdateAccountProfile { .. }
+                | Request::ImportContact { .. } => continue,
                 Request::Image { key, original } => Update::Image(
                     key,
                     profile
@@ -4628,6 +4916,47 @@ fn live_error(error: oxigram_core::error::UiError) -> String {
         }
         "LOCKED" => "Este perfil está protegido. Abra-o no cliente Oxigram.".into(),
         _ => error.message,
+    }
+}
+
+fn account_update_error(error: oxigram_core::error::UiError) -> String {
+    match error.code.as_str() {
+        "FIRSTNAME_INVALID" => "Enter a valid first name.".into(),
+        "LASTNAME_INVALID" => "Enter a valid last name.".into(),
+        "ABOUT_TOO_LONG" => "Bio is too long for your account limit.".into(),
+        "USERNAME_INVALID" => {
+            "Username must be 5–32 letters, numbers, or underscores, starting with a letter.".into()
+        }
+        "USERNAME_OCCUPIED" => "That username is already taken.".into(),
+        "USERNAME_PURCHASE_AVAILABLE" => {
+            "That username is only available as a collectible on Fragment.".into()
+        }
+        "FLOOD_WAIT" => format!(
+            "Too many attempts. Try again in {} s.",
+            error.wait_seconds.unwrap_or(1)
+        ),
+        _ => live_error(error),
+    }
+}
+
+fn import_contact_error(error: oxigram_core::error::UiError) -> String {
+    match error.code.as_str() {
+        "PHONE_NUMBER_INVALID" => {
+            "Informe um número de telefone válido com código do país (ex.: +55 11 99999-0000)."
+                .into()
+        }
+        "FIRSTNAME_INVALID" => "Informe o nome do contato.".into(),
+        "CONTACT_NOT_FOUND" => {
+            "Nenhuma conta do Telegram foi encontrada para este número.".into()
+        }
+        "CONTACT_IMPORT_RETRY" => {
+            "O Telegram pediu para tentar novamente em instantes.".into()
+        }
+        "FLOOD_WAIT" => format!(
+            "Muitas tentativas. Aguarde {} s antes de tentar novamente.",
+            error.wait_seconds.unwrap_or(1)
+        ),
+        _ => live_error(error),
     }
 }
 
@@ -5025,6 +5354,20 @@ fn online_worker(
                     .map_err(live_error);
                 sink.publish(Update::Contacts(contacts));
             }
+            Request::ImportContact {
+                phone,
+                first_name,
+                last_name,
+            } => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let result = actions::import_contact(&telegram, &phone, &first_name, &last_name)
+                        .await
+                        .map_err(import_contact_error);
+                    sink.publish(Update::ContactImported(result));
+                });
+            }
             Request::CreateGroup { title, members } => {
                 let result = runtime
                     .block_on(groups::create_group(&telegram, &title, &members))
@@ -5121,21 +5464,46 @@ fn online_worker(
                         let info = online::peer_info(&telegram, me.id)
                             .await
                             .map_err(live_error)?;
+                        let name = if !info.title.trim().is_empty() {
+                            info.title.clone()
+                        } else {
+                            me.name
+                        };
+                        let (first_name, last_name) = split_display_name(&name);
                         Ok(AccountProfile {
                             id: me.id,
-                            name: if me.name.trim().is_empty() {
-                                info.title.clone()
-                            } else {
-                                me.name
-                            },
-                            username: me.username.or(info.username),
-                            phone: me.phone.or(info.phone),
+                            first_name,
+                            last_name,
+                            name,
+                            username: info.username.or(me.username),
+                            phone: info.phone.or(me.phone),
                             bio: (!info.about.trim().is_empty()).then_some(info.about),
-                            photo_id: me.photo_id.or(info.photo_id),
+                            photo_id: info.photo_id.or(me.photo_id),
                         })
                     }
                     .await;
                     sink.publish(Update::MyAccount(profile));
+                });
+            }
+            Request::UpdateAccountProfile {
+                first_name,
+                last_name,
+                bio,
+                username,
+            } => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let result = actions::update_profile(
+                        &telegram,
+                        first_name.as_deref(),
+                        last_name.as_deref(),
+                        bio.as_deref(),
+                        username.as_deref(),
+                    )
+                    .await
+                    .map_err(account_update_error);
+                    sink.publish(Update::AccountProfileUpdated(result));
                 });
             }
             Request::GroupMembers(peer) => {
@@ -7883,6 +8251,8 @@ pub struct CacheChat {
     contacts_request_sent: bool,
     contacts_loaded: bool,
     contacts_error: Option<String>,
+    contacts_fixture: bool,
+    add_contact: Option<AddContactDialog>,
     chat_filter: ChatListFilter,
     window_title: Option<String>,
     folders: Vec<Folder>,
@@ -8027,6 +8397,7 @@ pub struct CacheChat {
     my_account: Option<AccountProfile>,
     my_account_requested: bool,
     my_account_error: Option<String>,
+    my_account_edit: Option<MyAccountEdit>,
     notification_preferences: NotificationPreferences,
     notifications_fixture: bool,
     info_notifications_fixture: bool,
@@ -8744,6 +9115,10 @@ impl CacheChat {
             contacts_request_sent: false,
             contacts_loaded: false,
             contacts_error: None,
+            contacts_fixture,
+            add_contact: (contacts_fixture
+                && std::env::args().any(|arg| arg == "--fixture-add-contact"))
+            .then(AddContactDialog::fixture),
             chat_filter: ChatListFilter::All,
             window_title: None,
             folders: Vec::new(),
@@ -8924,6 +9299,12 @@ impl CacheChat {
             my_account: my_account_fixture.then(AccountProfile::synthetic),
             my_account_requested: my_account_fixture,
             my_account_error: None,
+            my_account_edit: (my_account_fixture
+                && std::env::args().any(|arg| arg == "--fixture-my-account-edit"))
+            .then(|| {
+                let synthetic = AccountProfile::synthetic();
+                MyAccountEdit::for_field(AccountEditField::Bio, &synthetic)
+            }),
             notification_preferences,
             notifications_fixture,
             info_notifications_fixture,
@@ -12019,6 +12400,7 @@ impl CacheChat {
         self.contacts_request_sent = false;
         self.contacts_loaded = false;
         self.contacts_error = None;
+        self.add_contact = None;
         self.window_title = None;
         self.folders.clear();
         self.active_folder = None;
@@ -12032,6 +12414,7 @@ impl CacheChat {
         self.my_account = None;
         self.my_account_requested = false;
         self.my_account_error = None;
+        self.my_account_edit = None;
         self.shared_media_pending.clear();
         self.shared_media.clear();
         self.group_members.clear();
@@ -12470,6 +12853,36 @@ impl CacheChat {
                         Err(error) => self.contacts_error = Some(error),
                     }
                 }
+                Update::ContactImported(result) => match result {
+                    Ok(contact) => {
+                        let name = contact.title.clone();
+                        if let Some(existing) =
+                            self.contacts.iter_mut().find(|row| row.id == contact.id)
+                        {
+                            *existing = contact;
+                        } else {
+                            self.contacts.push(contact);
+                        }
+                        sort_contacts(&mut self.contacts);
+                        self.contacts_error = None;
+                        self.add_contact = None;
+                        self.notify(format!("Contato {name} adicionado."));
+                        if self.live
+                            && self.connected
+                            && !self.contacts_request_sent
+                            && self.request.send(Request::Contacts).is_ok()
+                        {
+                            self.contacts_request_sent = true;
+                        }
+                    }
+                    Err(error) => {
+                        if let Some(dialog) = self.add_contact.as_mut() {
+                            dialog.waiting = false;
+                            dialog.error = Some(error.clone());
+                        }
+                        self.notify(error);
+                    }
+                },
                 Update::BlockedUsers(result) => {
                     self.blocked_users_request_sent = false;
                     self.blocked_users_loading = false;
@@ -12590,6 +13003,23 @@ impl CacheChat {
                         self.my_account_error = None;
                     }
                     Err(error) => self.my_account_error = Some(error),
+                },
+                Update::AccountProfileUpdated(result) => match result {
+                    Ok(updated) => {
+                        if let Some(profile) = self.my_account.as_mut() {
+                            profile.apply_update(updated);
+                        }
+                        self.my_account_edit = None;
+                        self.my_account_error = None;
+                        self.notify("Account profile updated.");
+                    }
+                    Err(error) => {
+                        if let Some(edit) = self.my_account_edit.as_mut() {
+                            edit.waiting = false;
+                            edit.error = Some(error.clone());
+                        }
+                        self.notify(error);
+                    }
                 },
                 Update::GroupMembers(peer, result) => match result {
                     Ok(members) => {
@@ -18425,7 +18855,7 @@ impl CacheChat {
         let mut back_clicked = false;
         let mut notification_preferences_changed = false;
         let description = if self.settings_account {
-            "Read-only details for your signed-in account. Copy values when needed."
+            "View and edit your profile name, username, and bio. Phone number is read-only."
         } else if self.settings_general {
             "Choose how Oxigram starts on this device."
         } else if self.settings_security {
@@ -18596,13 +19026,28 @@ impl CacheChat {
                 if self.settings_home {
                     // The section list above is the whole home page.
                 } else if self.settings_account {
+                    let mut start_edit: Option<AccountEditField> = None;
+                    let mut cancel_edit = false;
+                    let mut submit_edit = false;
+                    let mut copied_value: Option<String> = None;
+                    let edit_busy = self
+                        .my_account_edit
+                        .as_ref()
+                        .is_some_and(|edit| edit.waiting);
+                    let live = self.live;
+                    let connected = self.connected;
+                    let fixture = self.my_account_fixture;
+                    egui::ScrollArea::vertical()
+                        .id_salt("settings-account-scroll")
+                        .auto_shrink([false, false])
+                        .show(ui, |ui| {
                             egui::Frame::new()
                                 .fill(theme.colors.filter_input_inactive_bg)
                                 .stroke(egui::Stroke::new(1.0, theme.colors.border))
                                 .corner_radius(10)
-                                .inner_margin(egui::Margin::same(18))
+                                .inner_margin(egui::Margin::symmetric(14, 10))
                                 .show(ui, |ui| {
-                                    if self.my_account_fixture {
+                                    if fixture {
                                         ui.label(
                                             egui::RichText::new(
                                                 "SYNTHETIC PREVIEW · all profile values are fictional",
@@ -18611,89 +19056,369 @@ impl CacheChat {
                                             .strong()
                                             .color(theme.colors.window_active_text_fg),
                                         );
-                                        ui.add_space(10.0);
+                                        ui.add_space(4.0);
                                     }
                                     if let Some(profile) = account_profile.as_ref() {
-                                        ui.vertical_centered(|ui| {
+                                        ui.horizontal(|ui| {
                                             if let Some(avatar) = account_avatar.as_ref() {
                                                 ui.add(
                                                     egui::Image::new((
                                                         avatar.id(),
-                                                        vec2(80.0, 80.0),
+                                                        vec2(48.0, 48.0),
                                                     ))
-                                                    .corner_radius(40),
+                                                    .corner_radius(24),
                                                 );
                                             } else {
                                                 let (rect, _) = ui.allocate_exact_size(
-                                                    vec2(80.0, 80.0),
+                                                    vec2(48.0, 48.0),
                                                     egui::Sense::hover(),
                                                 );
                                                 appearance::draw_initials_avatar(
                                                     ui.painter(),
                                                     rect.center(),
-                                                    40.0,
+                                                    24.0,
                                                     profile.id,
                                                     &profile.name,
                                                 );
                                             }
-                                            ui.add_space(8.0);
-                                            ui.heading(&profile.name);
-                                            if let Some(username) = profile.username.as_deref() {
-                                                ui.label(
-                                                    egui::RichText::new(format!("@{username}"))
+                                            ui.add_space(10.0);
+                                            ui.vertical(|ui| {
+                                                ui.add_space(3.0);
+                                                ui.heading(&profile.name);
+                                                if let Some(username) = profile.username.as_deref() {
+                                                    ui.label(
+                                                        egui::RichText::new(format!(
+                                                            "@{username}"
+                                                        ))
                                                         .color(theme.colors.dialogs_text_fg),
-                                                );
-                                            }
+                                                    );
+                                                }
+                                            });
                                         });
-                                        ui.add_space(14.0);
+                                        ui.add_space(4.0);
                                         ui.separator();
-                                        ui.add_space(10.0);
-                                        let username = profile
+                                        ui.add_space(4.0);
+
+                                        let username_display = profile
                                             .username
                                             .as_deref()
                                             .map(|username| format!("@{username}"));
-                                        let phone = profile
-                                            .phone
-                                            .as_deref()
-                                            .filter(|phone| !phone.trim().is_empty());
-                                        let bio = profile
+                                        let first_display = (!profile.first_name.trim().is_empty())
+                                            .then_some(profile.first_name.as_str());
+                                        let last_display = (!profile.last_name.trim().is_empty())
+                                            .then_some(profile.last_name.as_str());
+                                        let bio_display = profile
                                             .bio
                                             .as_deref()
                                             .filter(|bio| !bio.trim().is_empty());
-                                        if let Some(value) = account_detail_row(
-                                            ui,
-                                            "Display name",
-                                            Some(profile.name.as_str()),
-                                            theme.colors.dialogs_text_fg,
-                                        ) {
-                                            ui.ctx().copy_text(value);
+                                        let phone_display = profile
+                                            .phone
+                                            .as_deref()
+                                            .filter(|phone| !phone.trim().is_empty());
+
+                                        let editable_fields = [
+                                            (
+                                                AccountEditField::FirstName,
+                                                first_display,
+                                                "Not set",
+                                            ),
+                                            (
+                                                AccountEditField::LastName,
+                                                last_display,
+                                                "Not set",
+                                            ),
+                                            (
+                                                AccountEditField::Username,
+                                                username_display.as_deref(),
+                                                "None",
+                                            ),
+                                            (
+                                                AccountEditField::Bio,
+                                                bio_display,
+                                                "Add a few words about yourself",
+                                            ),
+                                        ];
+
+                                        for (field, display_value, empty_text) in editable_fields {
+                                            let editing_this = self
+                                                .my_account_edit
+                                                .as_ref()
+                                                .is_some_and(|edit| edit.field == field);
+                                            if editing_this
+                                                && let Some(edit) = self.my_account_edit.as_mut()
+                                            {
+                                                let validation_error = edit.validation_error();
+                                                let has_changes = edit.has_changes(profile);
+                                                let can_save = !fixture
+                                                    && live
+                                                    && connected
+                                                    && !edit.waiting
+                                                    && validation_error.is_none()
+                                                    && has_changes;
+
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        egui::RichText::new(field.label())
+                                                            .small()
+                                                            .strong()
+                                                            .color(
+                                                                theme.colors.window_active_text_fg,
+                                                            ),
+                                                    );
+                                                    ui.with_layout(
+                                                        egui::Layout::right_to_left(
+                                                            egui::Align::Center,
+                                                        ),
+                                                        |ui| {
+                                                            let counter = match field {
+                                                                AccountEditField::FirstName
+                                                                | AccountEditField::LastName => {
+                                                                    format!(
+                                                                        "{}/64",
+                                                                        edit.value.chars().count()
+                                                                    )
+                                                                }
+                                                                AccountEditField::Username => {
+                                                                    "5–32 chars · empty to clear"
+                                                                        .to_owned()
+                                                                }
+                                                                AccountEditField::Bio => format!(
+                                                                    "{}/70",
+                                                                    edit.value.chars().count()
+                                                                ),
+                                                            };
+                                                            ui.label(
+                                                                egui::RichText::new(counter)
+                                                                    .small()
+                                                                    .color(
+                                                                        theme
+                                                                            .colors
+                                                                            .dialogs_text_fg,
+                                                                    ),
+                                                            );
+                                                        },
+                                                    );
+                                                });
+                                                ui.add_space(4.0);
+
+                                                let mut enter_pressed = false;
+                                                let mut escape_pressed = false;
+                                                ui.add_enabled_ui(!edit.waiting, |ui| match field {
+                                                    AccountEditField::FirstName => {
+                                                        let resp = ui.add(
+                                                            egui::TextEdit::singleline(
+                                                                &mut edit.value,
+                                                            )
+                                                            .background_color(theme.colors.window_bg)
+                                                            .margin(egui::Margin::symmetric(8, 6))
+                                                            .hint_text("First name (required)")
+                                                            .char_limit(64)
+                                                            .desired_width(f32::INFINITY),
+                                                        );
+                                                        if resp.changed() {
+                                                            edit.error = None;
+                                                        }
+                                                        if resp.has_focus() {
+                                                            enter_pressed = ui.input(|i| {
+                                                                i.key_pressed(egui::Key::Enter)
+                                                            });
+                                                            escape_pressed = ui.input_mut(|i| {
+                                                                i.consume_key(
+                                                                    egui::Modifiers::NONE,
+                                                                    egui::Key::Escape,
+                                                                )
+                                                            });
+                                                        }
+                                                    }
+                                                    AccountEditField::LastName => {
+                                                        let resp = ui.add(
+                                                            egui::TextEdit::singleline(
+                                                                &mut edit.value,
+                                                            )
+                                                            .background_color(theme.colors.window_bg)
+                                                            .margin(egui::Margin::symmetric(8, 6))
+                                                            .hint_text("Last name (optional)")
+                                                            .char_limit(64)
+                                                            .desired_width(f32::INFINITY),
+                                                        );
+                                                        if resp.changed() {
+                                                            edit.error = None;
+                                                        }
+                                                        if resp.has_focus() {
+                                                            enter_pressed = ui.input(|i| {
+                                                                i.key_pressed(egui::Key::Enter)
+                                                            });
+                                                            escape_pressed = ui.input_mut(|i| {
+                                                                i.consume_key(
+                                                                    egui::Modifiers::NONE,
+                                                                    egui::Key::Escape,
+                                                                )
+                                                            });
+                                                        }
+                                                    }
+                                                    AccountEditField::Username => {
+                                                        ui.horizontal(|ui| {
+                                                            ui.label(
+                                                                egui::RichText::new("@").color(
+                                                                    theme.colors.dialogs_text_fg,
+                                                                ),
+                                                            );
+                                                            let resp = ui.add(
+                                                                egui::TextEdit::singleline(
+                                                                    &mut edit.value,
+                                                                )
+                                                                .background_color(
+                                                                    theme.colors.window_bg,
+                                                                )
+                                                                .margin(egui::Margin::symmetric(
+                                                                    8, 6,
+                                                                ))
+                                                                .hint_text("username")
+                                                                .char_limit(32)
+                                                                .desired_width(f32::INFINITY),
+                                                            );
+                                                            if resp.changed() {
+                                                                edit.error = None;
+                                                            }
+                                                            if resp.has_focus() {
+                                                                enter_pressed = ui.input(|i| {
+                                                                    i.key_pressed(egui::Key::Enter)
+                                                                });
+                                                                escape_pressed = ui.input_mut(|i| {
+                                                                    i.consume_key(
+                                                                        egui::Modifiers::NONE,
+                                                                        egui::Key::Escape,
+                                                                    )
+                                                                });
+                                                            }
+                                                        });
+                                                    }
+                                                    AccountEditField::Bio => {
+                                                        let resp = ui.add(
+                                                            egui::TextEdit::multiline(
+                                                                &mut edit.value,
+                                                            )
+                                                            .background_color(theme.colors.window_bg)
+                                                            .margin(egui::Margin::symmetric(8, 6))
+                                                            .hint_text(
+                                                                "A few words about yourself",
+                                                            )
+                                                            .desired_rows(2)
+                                                            .char_limit(70)
+                                                            .desired_width(f32::INFINITY),
+                                                        );
+                                                        if resp.changed() {
+                                                            edit.error = None;
+                                                        }
+                                                        if resp.has_focus() {
+                                                            escape_pressed = ui.input_mut(|i| {
+                                                                i.consume_key(
+                                                                    egui::Modifiers::NONE,
+                                                                    egui::Key::Escape,
+                                                                )
+                                                            });
+                                                        }
+                                                    }
+                                                });
+
+                                                if let Some(err) = validation_error {
+                                                    ui.add_space(4.0);
+                                                    ui.colored_label(
+                                                        theme.colors.attention_button_fg,
+                                                        err,
+                                                    );
+                                                }
+                                                if let Some(err) = &edit.error {
+                                                    ui.add_space(4.0);
+                                                    ui.colored_label(
+                                                        theme.colors.attention_button_fg,
+                                                        err,
+                                                    );
+                                                }
+                                                ui.add_space(4.0);
+                                                ui.horizontal(|ui| {
+                                                    let save_label = if edit.waiting {
+                                                        "Saving…"
+                                                    } else {
+                                                        "Save"
+                                                    };
+                                                    let save_btn = if can_save {
+                                                        egui::Button::new(
+                                                            egui::RichText::new(save_label).color(
+                                                                theme.colors.active_button_fg,
+                                                            ),
+                                                        )
+                                                        .fill(theme.colors.active_button_bg)
+                                                    } else {
+                                                        egui::Button::new(save_label)
+                                                    };
+                                                    if ui.add_enabled(can_save, save_btn).clicked()
+                                                        || (enter_pressed && can_save)
+                                                    {
+                                                        submit_edit = true;
+                                                    }
+                                                    if ui
+                                                        .add_enabled(
+                                                            !edit.waiting,
+                                                            egui::Button::new("Cancel"),
+                                                        )
+                                                        .clicked()
+                                                        || (escape_pressed && !edit.waiting)
+                                                    {
+                                                        cancel_edit = true;
+                                                    }
+                                                    if edit.waiting {
+                                                        ui.spinner();
+                                                    }
+                                                    if fixture {
+                                                        ui.add_space(6.0);
+                                                        ui.weak(
+                                                            "Synthetic preview · saving is disabled.",
+                                                        );
+                                                    } else if !live || !connected {
+                                                        ui.add_space(6.0);
+                                                        ui.weak(
+                                                            "Connect to Telegram to save changes.",
+                                                        );
+                                                    }
+                                                });
+                                            } else if let Some(action) = account_detail_row(
+                                                ui,
+                                                field.label(),
+                                                display_value,
+                                                empty_text,
+                                                None,
+                                                true,
+                                                !edit_busy,
+                                                theme.colors.dialogs_text_fg,
+                                            ) {
+                                                match action {
+                                                    AccountRowAction::Copy(value) => {
+                                                        copied_value = Some(value);
+                                                    }
+                                                    AccountRowAction::Edit => {
+                                                        start_edit = Some(field);
+                                                    }
+                                                }
+                                            }
+                                            ui.separator();
                                         }
-                                        ui.separator();
-                                        if let Some(value) = account_detail_row(
-                                            ui,
-                                            "Username",
-                                            username.as_deref(),
-                                            theme.colors.dialogs_text_fg,
-                                        ) {
-                                            ui.ctx().copy_text(value);
-                                        }
-                                        ui.separator();
-                                        if let Some(value) = account_detail_row(
-                                            ui,
-                                            "Phone",
-                                            phone,
-                                            theme.colors.dialogs_text_fg,
-                                        ) {
-                                            ui.ctx().copy_text(value);
-                                        }
-                                        ui.separator();
-                                        if let Some(value) = account_detail_row(
-                                            ui,
-                                            "Bio",
-                                            bio,
-                                            theme.colors.dialogs_text_fg,
-                                        ) {
-                                            ui.ctx().copy_text(value);
+
+                                        if let Some(AccountRowAction::Copy(value)) =
+                                            account_detail_row(
+                                                ui,
+                                                "Phone",
+                                                phone_display,
+                                                "Not provided",
+                                                Some(
+                                                    "Read-only · changing phone number is not supported in this version.",
+                                                ),
+                                                false,
+                                                false,
+                                                theme.colors.dialogs_text_fg,
+                                            )
+                                        {
+                                            copied_value = Some(value);
                                         }
                                     } else if let Some(error) = self.my_account_error.clone() {
                                         ui.label(
@@ -18724,7 +19449,32 @@ impl CacheChat {
                                         );
                                     }
                                 });
-                        } else if self.settings_general {
+                        });
+                    if let Some(value) = copied_value {
+                        ui.ctx().copy_text(value);
+                        self.notify("Copied to clipboard.");
+                    }
+                    if cancel_edit {
+                        self.my_account_edit = None;
+                    } else if let Some(field) = start_edit
+                        && let Some(profile) = account_profile.as_ref()
+                    {
+                        self.my_account_edit = Some(MyAccountEdit::for_field(field, profile));
+                    } else if submit_edit
+                        && let Some(edit) = self.my_account_edit.as_mut()
+                    {
+                        let request = edit.to_request();
+                        match self.request.send(request) {
+                            Ok(()) => {
+                                edit.waiting = true;
+                                edit.error = None;
+                            }
+                            Err(error) => {
+                                edit.error = Some(format!("Could not save changes: {error}"));
+                            }
+                        }
+                    }
+                } else if self.settings_general {
                             self.autostart_card(ui, &theme);
                         } else if self.settings_security {
                             self.privacy_rows_card(ui, &theme);
@@ -19178,6 +19928,9 @@ impl CacheChat {
         self.settings_shortcuts = false;
         self.privacy_pane = None;
         self.shortcut_capture = None;
+        if self.my_account_edit.as_ref().is_some_and(|edit| !edit.waiting) {
+            self.my_account_edit = None;
+        }
         if self.passcode_form.is_some() {
             self.clear_passcode_management_inputs(ctx);
             self.passcode_form = None;
@@ -20455,6 +21208,9 @@ impl CacheChat {
         .clicked()
         {
             self.contacts_open = false;
+            if self.add_contact.as_ref().is_some_and(|dialog| !dialog.waiting) {
+                self.add_contact = None;
+            }
         }
         ui.painter().text(
             header.left_center() + vec2(54.0, 0.0),
@@ -20463,9 +21219,6 @@ impl CacheChat {
             appearance::themed_font(ui.ctx(), appearance::STYLE_HEADING),
             colors.window_fg,
         );
-        // "Adicionar contato": no core request exists yet, so the control is
-        // disabled and says so on hover instead of pretending to work.
-        let hint = "Adicionar contatos ainda não está disponível nesta versão.";
         let button_label = "Adicionar contato";
         let font = appearance::themed_font(ui.ctx(), appearance::STYLE_BUTTON);
         let button_size = vec2(
@@ -20486,21 +21239,37 @@ impl CacheChat {
         let button_response = ui.interact(
             button_rect,
             ui.scope_id().with("contacts-add-button"),
-            egui::Sense::hover(),
+            egui::Sense::click(),
         );
+        button_response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Button, true, button_label)
+        });
+        if button_response.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
         ui.painter().rect_filled(
             button_rect,
             metrics.button_radius,
-            colors.filter_input_inactive_bg.gamma_multiply(0.6),
+            if button_response.hovered() {
+                colors.active_button_bg_over
+            } else {
+                colors.active_button_bg
+            },
         );
         ui.painter().text(
             button_rect.center(),
             Align2::CENTER_CENTER,
             button_label,
             font,
-            colors.window_sub_text_fg,
+            if button_response.hovered() {
+                colors.active_button_fg_over
+            } else {
+                colors.active_button_fg
+            },
         );
-        button_response.on_hover_text(hint);
+        if button_response.clicked() {
+            self.add_contact = Some(AddContactDialog::new());
+        }
         ui.add_space(12.0);
 
         let search_height = metrics.search_height.max(34.0);
@@ -20534,6 +21303,7 @@ impl CacheChat {
                 ui.add_space(10.0);
                 ui.label(egui::RichText::new("Carregando contatos…").color(colors.dialogs_text_fg));
             });
+            self.add_contact_window(ui.ctx());
             return;
         }
         if let Some(error) = self.contacts_error.clone() {
@@ -20546,6 +21316,7 @@ impl CacheChat {
                     self.retry_contacts();
                 }
             });
+            self.add_contact_window(ui.ctx());
             return;
         }
         if self.contacts.is_empty() {
@@ -20553,6 +21324,7 @@ impl CacheChat {
             ui.vertical_centered(|ui| {
                 ui.label(egui::RichText::new("Nenhum contato encontrado").color(colors.dialogs_text_fg));
             });
+            self.add_contact_window(ui.ctx());
             return;
         }
 
@@ -20573,6 +21345,7 @@ impl CacheChat {
             ui.vertical_centered(|ui| {
                 ui.label(egui::RichText::new("Nenhum contato corresponde à busca").color(colors.dialogs_text_fg));
             });
+            self.add_contact_window(ui.ctx());
             return;
         }
 
@@ -20675,6 +21448,174 @@ impl CacheChat {
             });
         if let Some(contact) = selected {
             self.select_contact(&contact);
+        }
+        self.add_contact_window(ui.ctx());
+    }
+
+    fn add_contact_window(&mut self, ctx: &egui::Context) {
+        let fixture = self.contacts_fixture;
+        let live = self.live;
+        let connected = self.connected;
+        let Some(form) = self.add_contact.as_mut() else {
+            return;
+        };
+        let theme = crate::theme::current(ctx);
+        let colors = theme.colors;
+        let validation_error = form.validation_error();
+        let show_validation =
+            form.attempted_submit || (!form.phone.trim().is_empty() && validation_error.is_some());
+        let can_add = !fixture && live && connected && !form.waiting && validation_error.is_none();
+
+        let frame = egui::Frame::popup(&ctx.global_style())
+            .fill(theme.colors.window_bg)
+            .inner_margin(egui::Margin::same(20))
+            .corner_radius(10)
+            .stroke(egui::Stroke::new(1.0, theme.colors.border));
+        let modal = egui::Modal::new(egui::Id::unique("add_contact_dialog"))
+            .frame(frame)
+            .backdrop_color(Color32::from_black_alpha(160))
+            .show(ctx, |ui| {
+                ui.set_width(380.0);
+                ui.heading("Adicionar contato");
+                ui.add_space(4.0);
+                ui.label(
+                    egui::RichText::new(
+                        "Informe o nome e o telefone com código do país para importar o contato.",
+                    )
+                    .color(colors.window_sub_text_fg),
+                );
+                ui.add_space(12.0);
+
+                ui.label("Nome");
+                ui.add_space(4.0);
+                ui.add_enabled_ui(!form.waiting, |ui| {
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut form.first_name)
+                            .hint_text("Ex.: Maria")
+                            .char_limit(64)
+                            .desired_width(f32::INFINITY),
+                    );
+                    if resp.changed() {
+                        form.error = None;
+                    }
+                });
+                ui.add_space(8.0);
+
+                ui.label("Sobrenome");
+                ui.add_space(4.0);
+                ui.add_enabled_ui(!form.waiting, |ui| {
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut form.last_name)
+                            .hint_text("Opcional")
+                            .char_limit(64)
+                            .desired_width(f32::INFINITY),
+                    );
+                    if resp.changed() {
+                        form.error = None;
+                    }
+                });
+                ui.add_space(8.0);
+
+                ui.label("Telefone");
+                ui.add_space(4.0);
+                let mut enter_pressed = false;
+                ui.add_enabled_ui(!form.waiting, |ui| {
+                    let resp = ui.add(
+                        egui::TextEdit::singleline(&mut form.phone)
+                            .hint_text("Ex.: +55 11 99999-0000")
+                            .char_limit(24)
+                            .desired_width(f32::INFINITY),
+                    );
+                    if resp.changed() {
+                        form.error = None;
+                    }
+                    if resp.has_focus() {
+                        enter_pressed = ui.input(|i| i.key_pressed(egui::Key::Enter));
+                    }
+                });
+
+                if show_validation
+                    && let Some(error) = validation_error
+                {
+                    ui.add_space(8.0);
+                    ui.colored_label(colors.attention_button_fg, error);
+                }
+                if let Some(error) = &form.error {
+                    ui.add_space(8.0);
+                    ui.colored_label(colors.attention_button_fg, error);
+                }
+                if fixture {
+                    ui.add_space(8.0);
+                    ui.weak("Prévia sintética · o envio está desativado.");
+                } else if !live || !connected {
+                    ui.add_space(8.0);
+                    ui.weak("Conecte-se para adicionar contatos.");
+                }
+
+                ui.add_space(14.0);
+                let mut submission = None;
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(!form.waiting, egui::Button::new("Cancelar"))
+                        .clicked()
+                    {
+                        ui.close();
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let label = if form.waiting {
+                            "Adicionando…"
+                        } else {
+                            "Adicionar"
+                        };
+                        let add_btn = if can_add {
+                            egui::Button::new(
+                                egui::RichText::new(label).color(colors.active_button_fg),
+                            )
+                            .fill(colors.active_button_bg)
+                        } else {
+                            egui::Button::new(label)
+                        };
+                        let triggered = ui.add_enabled(can_add, add_btn).clicked()
+                            || (enter_pressed && can_add);
+                        if enter_pressed && !can_add {
+                            form.attempted_submit = true;
+                        }
+                        if triggered {
+                            submission = Some((
+                                form.phone.trim().to_owned(),
+                                form.first_name.trim().to_owned(),
+                                form.last_name.trim().to_owned(),
+                            ));
+                        }
+                        if form.waiting {
+                            ui.spinner();
+                        }
+                    });
+                });
+                submission
+            });
+        let should_close = modal.should_close() && !form.waiting;
+        let submission = modal.inner;
+        if should_close {
+            self.add_contact = None;
+            return;
+        }
+        if let Some((phone, first_name, last_name)) = submission {
+            match self.request.send(Request::ImportContact {
+                phone,
+                first_name,
+                last_name,
+            }) {
+                Ok(()) => {
+                    form.waiting = true;
+                    form.error = None;
+                }
+                Err(error) => {
+                    let message = format!("Não foi possível adicionar o contato: {error}");
+                    form.error = Some(message.clone());
+                    self.notify(message);
+                }
+            }
         }
     }
 
@@ -26639,5 +27580,119 @@ mod tests {
         assert!(!ChatSearchFilter::Links.matches(&text_row));
         assert!(ChatSearchFilter::Files.matches(&file_row));
         assert!(!ChatSearchFilter::Files.matches(&photo_row));
+    }
+
+    #[test]
+    fn account_profile_apply_update_merges_only_confirmed_fields() {
+        let mut profile = AccountProfile::synthetic();
+        profile.apply_update(actions::UpdatedProfile {
+            first_name: Some("Clara".into()),
+            last_name: Some(None),
+            username: None,
+            bio: Some(Some("Rust desktop dev".into())),
+        });
+        assert_eq!(profile.first_name, "Clara");
+        assert_eq!(profile.last_name, "");
+        assert_eq!(profile.name, "Clara");
+        assert_eq!(profile.username.as_deref(), Some("alex_sample_demo"));
+        assert_eq!(profile.bio.as_deref(), Some("Rust desktop dev"));
+
+        profile.apply_update(actions::UpdatedProfile {
+            first_name: None,
+            last_name: None,
+            username: Some(None),
+            bio: Some(None),
+        });
+        assert_eq!(profile.name, "Clara");
+        assert_eq!(profile.username, None);
+        assert_eq!(profile.bio, None);
+    }
+
+    #[test]
+    fn my_account_edit_validates_fields_and_tracks_changes() {
+        let profile = AccountProfile::synthetic();
+
+        let mut first = MyAccountEdit::for_field(AccountEditField::FirstName, &profile);
+        assert!(!first.has_changes(&profile));
+        first.value = "   ".into();
+        assert!(first.validation_error().is_some());
+        first.value = " Jordan ".into();
+        assert!(first.validation_error().is_none());
+        assert!(first.has_changes(&profile));
+        assert!(matches!(
+            first.to_request(),
+            Request::UpdateAccountProfile {
+                first_name: Some(ref name),
+                last_name: None,
+                bio: None,
+                username: None,
+            } if name == "Jordan"
+        ));
+
+        let mut username = MyAccountEdit::for_field(AccountEditField::Username, &profile);
+        username.value = "@alex_sample_demo".into();
+        assert!(!username.has_changes(&profile));
+        username.value = "123".into();
+        assert!(username.validation_error().is_some());
+        username.value = "new_handle".into();
+        assert!(username.validation_error().is_none());
+        assert!(username.has_changes(&profile));
+        username.value.clear();
+        assert!(username.validation_error().is_none());
+        assert!(username.has_changes(&profile));
+
+        let mut bio = MyAccountEdit::for_field(AccountEditField::Bio, &profile);
+        bio.value = "a".repeat(71);
+        assert!(bio.validation_error().is_some());
+        bio.value = "Updated bio".into();
+        assert!(bio.validation_error().is_none());
+        assert!(bio.has_changes(&profile));
+    }
+
+    #[test]
+    fn add_contact_dialog_validates_name_and_phone() {
+        let mut dialog = AddContactDialog::new();
+        assert!(dialog.validation_error().is_some());
+
+        dialog.first_name = "Marina".into();
+        assert!(dialog.validation_error().is_some());
+
+        dialog.phone = "123".into();
+        assert!(dialog.validation_error().is_some());
+
+        dialog.phone = "+55 11 abc".into();
+        assert!(dialog.validation_error().is_some());
+
+        dialog.phone = "+55 (11) 98765-4321".into();
+        assert!(dialog.validation_error().is_none());
+
+        let fixture = AddContactDialog::fixture();
+        assert!(fixture.validation_error().is_none());
+    }
+
+    #[test]
+    fn account_and_contact_error_mappers_surface_friendly_messages() {
+        assert!(
+            account_update_error(oxigram_core::error::UiError::new(
+                "USERNAME_OCCUPIED",
+                "rpc"
+            ))
+            .contains("taken")
+        );
+        assert!(
+            import_contact_error(oxigram_core::error::UiError::new(
+                "CONTACT_NOT_FOUND",
+                "rpc"
+            ))
+            .contains("Nenhuma conta")
+        );
+        assert!(
+            import_contact_error(oxigram_core::error::UiError {
+                code: "FLOOD_WAIT".into(),
+                message: "rpc".into(),
+                wait_seconds: Some(30),
+            })
+            .contains("30 s")
+        );
     }
 }

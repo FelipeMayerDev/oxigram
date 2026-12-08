@@ -703,21 +703,36 @@ enum GlobalSearchTab {
     #[default]
     Chats,
     Messages,
+    Media,
     Files,
     Links,
     Music,
     Voice,
+    Gifs,
 }
 
 impl GlobalSearchTab {
+    const ALL: [Self; 8] = [
+        Self::Chats,
+        Self::Messages,
+        Self::Media,
+        Self::Files,
+        Self::Links,
+        Self::Music,
+        Self::Voice,
+        Self::Gifs,
+    ];
+
     fn label(self) -> &'static str {
         match self {
             GlobalSearchTab::Chats => "Chats",
             GlobalSearchTab::Messages => "Messages",
+            GlobalSearchTab::Media => "Media",
             GlobalSearchTab::Files => "Files",
             GlobalSearchTab::Links => "Links",
             GlobalSearchTab::Music => "Music",
             GlobalSearchTab::Voice => "Voice",
+            GlobalSearchTab::Gifs => "GIFs",
         }
     }
 
@@ -726,10 +741,12 @@ impl GlobalSearchTab {
     fn kind(self) -> Option<&'static str> {
         match self {
             GlobalSearchTab::Chats | GlobalSearchTab::Messages => None,
+            GlobalSearchTab::Media => Some("media"),
             GlobalSearchTab::Files => Some("file"),
             GlobalSearchTab::Links => Some("link"),
             GlobalSearchTab::Music => Some("audio"),
             GlobalSearchTab::Voice => Some("voice"),
+            GlobalSearchTab::Gifs => Some("gif"),
         }
     }
 
@@ -737,10 +754,60 @@ impl GlobalSearchTab {
         match self {
             GlobalSearchTab::Chats => "No chats found.",
             GlobalSearchTab::Messages => "No messages found.",
+            GlobalSearchTab::Media => "No media found.",
             GlobalSearchTab::Files => "No files found.",
             GlobalSearchTab::Links => "No links found.",
             GlobalSearchTab::Music => "No music found.",
             GlobalSearchTab::Voice => "No voice messages found.",
+            GlobalSearchTab::Gifs => "No GIFs found.",
+        }
+    }
+}
+
+/// Type filter chips for the in-chat search window, filtering the
+/// fetched `search_results` client-side by message kind / link entities.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ChatSearchFilter {
+    #[default]
+    All,
+    Text,
+    Media,
+    Links,
+    Files,
+}
+
+impl ChatSearchFilter {
+    const ALL: [Self; 5] = [
+        Self::All,
+        Self::Text,
+        Self::Media,
+        Self::Links,
+        Self::Files,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::All => "Todos",
+            Self::Text => "Texto",
+            Self::Media => "Mídia",
+            Self::Links => "Links",
+            Self::Files => "Arquivos",
+        }
+    }
+
+    fn matches(self, row: &MessageRow) -> bool {
+        match self {
+            Self::All => true,
+            Self::Text => row.kind == "text",
+            Self::Media => image_message(row) || matches!(row.kind.as_str(), "video" | "gif"),
+            Self::Links => {
+                row.web.is_some()
+                    || row
+                        .entities
+                        .iter()
+                        .any(|entity| matches!(entity.kind.as_str(), "url" | "textUrl"))
+            }
+            Self::Files => row.kind == "document" && !image_message(row),
         }
     }
 }
@@ -7946,6 +8013,7 @@ pub struct CacheChat {
     /// Focus the header search field once, when it opens.
     message_search_focus: bool,
     search_results: Vec<MessageRow>,
+    search_filter: ChatSearchFilter,
     /// The active match as (message id, occurrence in it), or none yet.
     search_active: Option<(i32, usize)>,
     /// The query the current `search_results` answer; Enter re-navigates
@@ -8801,6 +8869,7 @@ impl CacheChat {
             message_query: String::new(),
             message_search_focus: false,
             search_results: Vec::new(),
+            search_filter: ChatSearchFilter::default(),
             search_active: None,
             search_submitted: None,
             list_search_open: false,
@@ -8814,7 +8883,14 @@ impl CacheChat {
                 String::new()
             },
             global_tab: if global_search_fixture {
-                GlobalSearchTab::Messages
+                match std::env::var("OXIGRAM_GLOBAL_SEARCH_TAB")
+                    .ok()
+                    .as_deref()
+                {
+                    Some("media") => GlobalSearchTab::Media,
+                    Some("gifs") => GlobalSearchTab::Gifs,
+                    _ => GlobalSearchTab::Messages,
+                }
             } else {
                 GlobalSearchTab::Chats
             },
@@ -9754,7 +9830,15 @@ impl CacheChat {
                         message.image_w = 0;
                         message.image_h = 0;
                     }
-                    12 => message.text = "A reunião começa às 15h.".into(),
+                    12 => {
+                        message.text = "A reunião começa às 15h em https://oxigram.app.".into();
+                        message.entities = vec![chats::Entity {
+                            kind: "url".into(),
+                            offset: 27,
+                            length: 19,
+                            target: None,
+                        }];
+                    }
                     13 => message.text = "Confirmo a reunião e envio a versão final.".into(),
                     _ => {}
                 }
@@ -9918,15 +10002,58 @@ impl CacheChat {
                     || chat.preview.as_deref().is_some_and(|preview| preview.to_lowercase().contains(&query))
             })
             .collect();
-        self.global_messages = messages
-            .into_iter()
-            .filter(|result| {
-                query.is_empty()
-                    || result.chat_title.to_lowercase().contains(&query)
-                    || result.message.sender_name.to_lowercase().contains(&query)
-                    || result.message.text.to_lowercase().contains(&query)
-            })
-            .collect();
+        self.global_messages = match self.global_tab {
+            GlobalSearchTab::Media => {
+                let mut rows = Vec::new();
+                for (index, kind) in ["photo", "video", "photo", "photo", "video", "photo"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let mut message = fixture_message(
+                        -8_101 - index as i64,
+                        500 + index as i32,
+                        "Reunião de produto",
+                        1_765_000_000 - index as i64 * 3_600,
+                    );
+                    message.kind = kind.into();
+                    rows.push(GlobalMessageResult {
+                        message,
+                        chat_title: "Projeto Aurora".into(),
+                        chat_kind: "group".into(),
+                        photo_id: None,
+                    });
+                }
+                rows
+            }
+            GlobalSearchTab::Gifs => {
+                let mut rows = Vec::new();
+                for index in 0..4 {
+                    let mut message = fixture_message(
+                        -8_101 - index as i64,
+                        600 + index as i32,
+                        "Reunião GIF",
+                        1_765_000_000 - index as i64 * 3_600,
+                    );
+                    message.kind = "gif".into();
+                    rows.push(GlobalMessageResult {
+                        message,
+                        chat_title: "Design de Produto".into(),
+                        chat_kind: "group".into(),
+                        photo_id: None,
+                    });
+                }
+                rows
+            }
+            _ => messages
+                .into_iter()
+                .filter(|result| {
+                    query.is_empty()
+                        || result.chat_title.to_lowercase().contains(&query)
+                        || result.message.sender_name.to_lowercase().contains(&query)
+                        || result.message.text.to_lowercase().contains(&query)
+                })
+                .collect(),
+        };
         self.global_total = self.global_messages.len();
     }
 
@@ -10331,6 +10458,7 @@ impl CacheChat {
         self.search_sequence += 1;
         self.search_pending = false;
         self.search_results.clear();
+        self.search_filter = ChatSearchFilter::default();
         self.search_active = None;
         self.search_submitted = None;
         self.message_query.clear();
@@ -10533,7 +10661,11 @@ impl CacheChat {
             return Vec::new();
         }
         let mut matches = Vec::new();
-        for row in &self.search_results {
+        for row in self
+            .search_results
+            .iter()
+            .filter(|row| self.search_filter.matches(row))
+        {
             for (ordinal, _) in search_match_ranges(&row.text, query).into_iter().enumerate() {
                 matches.push((row.id, ordinal));
             }
@@ -11675,6 +11807,7 @@ impl CacheChat {
         self.search_pending = false;
         self.message_query.clear();
         self.search_results.clear();
+        self.search_filter = ChatSearchFilter::default();
         self.global_search_open = false;
         self.global_query.clear();
         self.global_sequence = self.global_sequence.wrapping_add(1);
@@ -15951,6 +16084,44 @@ impl CacheChat {
                 .open(&mut open)
                 .show(ctx, |ui| {
                     let query = self.message_query.trim().to_owned();
+                    if !self.search_results.is_empty() {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+                            for chip in ChatSearchFilter::ALL {
+                                let selected = self.search_filter == chip;
+                                let count = self
+                                    .search_results
+                                    .iter()
+                                    .filter(|row| chip.matches(row))
+                                    .count();
+                                let text = if chip == ChatSearchFilter::All || count == 0 {
+                                    chip.label().to_owned()
+                                } else {
+                                    format!("{} ({count})", chip.label())
+                                };
+                                let button = egui::Button::new(
+                                    egui::RichText::new(text)
+                                        .size(theme.typography.small)
+                                        .color(if selected {
+                                            colors.window_active_text_fg
+                                        } else {
+                                            colors.window_fg
+                                        }),
+                                )
+                                .fill(if selected {
+                                    colors.dialogs_bg_active
+                                } else {
+                                    colors.filter_input_inactive_bg
+                                })
+                                .corner_radius(12.0);
+                                if ui.add(button).clicked() && self.search_filter != chip {
+                                    self.search_filter = chip;
+                                    self.search_active = None;
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                    }
                     if !query.is_empty() {
                         // "N of M" over every occurrence in the results.
                         let matches = self.search_match_list();
@@ -15990,7 +16161,13 @@ impl CacheChat {
                     egui::ScrollArea::vertical()
                         .max_height(300.0)
                         .show(ui, |ui| {
-                            for row in &self.search_results {
+                            let mut visible = 0usize;
+                            for row in self
+                                .search_results
+                                .iter()
+                                .filter(|row| self.search_filter.matches(row))
+                            {
+                                visible += 1;
                                 let masked = chats::mask_spoilers(&row.text, &row.entities);
                                 let excerpt: String = masked.chars().take(120).collect();
                                 let active =
@@ -16010,6 +16187,9 @@ impl CacheChat {
                                 {
                                     jumped = Some(row.id);
                                 }
+                            }
+                            if visible == 0 && !self.search_results.is_empty() {
+                                ui.weak("Nenhum resultado para este filtro.");
                             }
                         });
                 });
@@ -19719,16 +19899,9 @@ impl CacheChat {
         }
         ui.add_space(8.0);
         let mut selected_tab = None;
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            for tab in [
-                GlobalSearchTab::Chats,
-                GlobalSearchTab::Messages,
-                GlobalSearchTab::Files,
-                GlobalSearchTab::Links,
-                GlobalSearchTab::Music,
-                GlobalSearchTab::Voice,
-            ] {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
+            for tab in GlobalSearchTab::ALL {
                 let selected = self.global_tab == tab;
                 if ui
                     .selectable_label(
@@ -19784,6 +19957,9 @@ impl CacheChat {
                 } else {
                     match self.global_tab {
                         GlobalSearchTab::Chats => self.global_chat_rows(ui),
+                        GlobalSearchTab::Media | GlobalSearchTab::Gifs => {
+                            self.global_media_grid(ui)
+                        }
                         GlobalSearchTab::Messages
                         | GlobalSearchTab::Files
                         | GlobalSearchTab::Links
@@ -19975,6 +20151,105 @@ impl CacheChat {
             if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
                 selected = Some(index);
             }
+        }
+        if self.global_total > self.global_messages.len() {
+            ui.add_space(8.0);
+            ui.vertical_centered(|ui| {
+                ui.weak(format!("{} results", self.global_total));
+            });
+        }
+        if let Some(index) = selected {
+            let result = &self.global_messages[index];
+            let result = GlobalMessageResult {
+                message: result.message.clone(),
+                chat_title: result.chat_title.clone(),
+                chat_kind: result.chat_kind.clone(),
+                photo_id: result.photo_id.clone(),
+            };
+            self.open_global_message(&result, ui.ctx());
+        }
+    }
+
+    /// Photos, videos, and GIFs in global search as a 3-column square tile
+    /// grid matching shared media, with the date shown on hover.
+    fn global_media_grid(&mut self, ui: &mut Ui) {
+        if self.global_messages.is_empty() {
+            ui.add_space(24.0);
+            ui.vertical_centered(|ui| {
+                ui.weak(self.global_tab.empty_result());
+            });
+            return;
+        }
+        let theme = crate::theme::current(ui.ctx());
+        let colors = theme.colors;
+        let gap = 2.0;
+        let tile = ((ui.available_width() - 2.0 * gap) / 3.0).max(48.0);
+        let items: Vec<MessageRow> = self
+            .global_messages
+            .iter()
+            .map(|result| result.message.clone())
+            .collect();
+        let mut selected = None;
+        for (chunk_index, chunk) in items.chunks(3).enumerate() {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = gap;
+                for (offset, row) in chunk.iter().enumerate() {
+                    let (rect, _) =
+                        ui.allocate_exact_size(vec2(tile, tile), egui::Sense::hover());
+                    let response = ui.interact(
+                        rect,
+                        ui.make_persistent_id(("global-media-tile", row.peer_id, row.id)),
+                        egui::Sense::click(),
+                    );
+                    let texture = if image_message(row)
+                        || row.kind == "gif"
+                        || (row.kind == "video" && row.image_w > 0)
+                    {
+                        self.pictures.get(&self.request, row).cloned()
+                    } else {
+                        None
+                    };
+                    if let Some(texture) = texture {
+                        egui::Image::new((texture.id(), rect.size()))
+                            .corner_radius(2)
+                            .paint_at(ui, rect);
+                        if response.hovered() {
+                            ui.painter()
+                                .rect_filled(rect, 2, colors.msg_date_img_bg);
+                            ui.painter().text(
+                                rect.right_bottom() - vec2(6.0, 5.0),
+                                Align2::RIGHT_BOTTOM,
+                                dialog_date(row.date),
+                                appearance::themed_font(ui.ctx(), appearance::STYLE_SMALL),
+                                colors.msg_date_img_fg,
+                            );
+                        }
+                    } else {
+                        ui.painter()
+                            .rect_filled(rect, 2, colors.shared_media_placeholder_bg);
+                        let icon = match row.kind.as_str() {
+                            "gif" => Icon::Gif,
+                            "video" => Icon::Video,
+                            _ => Icon::Photo,
+                        };
+                        crate::icons::draw(
+                            ui.painter(),
+                            rect.center(),
+                            icon,
+                            22.0,
+                            colors.window_active_text_fg,
+                        );
+                    }
+                    if response
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .on_hover_text("Abrir esta mensagem no histórico")
+                        .clicked()
+                    {
+                        selected = Some(chunk_index * 3 + offset);
+                    }
+                }
+            });
+            ui.add_space(gap);
         }
         if self.global_total > self.global_messages.len() {
             ui.add_space(8.0);
@@ -22245,6 +22520,7 @@ impl CacheChat {
                     self.search_open = false;
                     self.search_active = None;
                     self.search_submitted = None;
+                    self.search_filter = ChatSearchFilter::default();
                 }
             }
         }
@@ -24951,5 +25227,54 @@ mod tests {
         };
         assert_eq!(header.chat, Some(discussion.id));
         assert!(pinned_preview(header.post.as_ref().unwrap()).ends_with("que acharam!"));
+    }
+
+    #[test]
+    fn global_search_tabs_include_media_and_gifs() {
+        assert!(GlobalSearchTab::ALL.contains(&GlobalSearchTab::Media));
+        assert!(GlobalSearchTab::ALL.contains(&GlobalSearchTab::Gifs));
+        assert_eq!(GlobalSearchTab::Media.kind(), Some("media"));
+        assert_eq!(GlobalSearchTab::Gifs.kind(), Some("gif"));
+        assert_eq!(GlobalSearchTab::Media.label(), "Media");
+        assert_eq!(GlobalSearchTab::Gifs.label(), "GIFs");
+    }
+
+    #[test]
+    fn chat_search_filter_matches_expected_message_types() {
+        let text_row = fixture_message(1, 1, "reunião", 0);
+
+        let mut photo_row = fixture_message(1, 2, "reunião foto", 0);
+        photo_row.kind = "photo".into();
+
+        let mut video_row = fixture_message(1, 3, "reunião video", 0);
+        video_row.kind = "video".into();
+
+        let mut gif_row = fixture_message(1, 4, "reunião gif", 0);
+        gif_row.kind = "gif".into();
+
+        let mut link_row = fixture_message(1, 5, "reunião https://oxigram.app", 0);
+        link_row.entities.push(chats::Entity {
+            kind: "url".into(),
+            offset: 8,
+            length: 19,
+            target: None,
+        });
+
+        let mut file_row = fixture_message(1, 6, "reunião.pdf", 0);
+        file_row.kind = "document".into();
+        file_row.file_name = "reunião.pdf".into();
+
+        let all = [&text_row, &photo_row, &video_row, &gif_row, &link_row, &file_row];
+        assert!(all.iter().all(|row| ChatSearchFilter::All.matches(row)));
+        assert!(ChatSearchFilter::Text.matches(&text_row));
+        assert!(!ChatSearchFilter::Text.matches(&photo_row));
+        assert!(ChatSearchFilter::Media.matches(&photo_row));
+        assert!(ChatSearchFilter::Media.matches(&video_row));
+        assert!(ChatSearchFilter::Media.matches(&gif_row));
+        assert!(!ChatSearchFilter::Media.matches(&text_row));
+        assert!(ChatSearchFilter::Links.matches(&link_row));
+        assert!(!ChatSearchFilter::Links.matches(&text_row));
+        assert!(ChatSearchFilter::Files.matches(&file_row));
+        assert!(!ChatSearchFilter::Files.matches(&photo_row));
     }
 }

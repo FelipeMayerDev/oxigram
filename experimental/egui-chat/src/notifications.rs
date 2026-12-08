@@ -1,10 +1,13 @@
 //! Desktop notification adapter for the core incoming-message stream.
 
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use oxigram_core::updates::{NotificationPreferences, Notifier, UiSink};
 
 static MUTE_ALL: AtomicBool = AtomicBool::new(false);
+/// Chats to open, from clicks on notification bodies; the window drains this.
+static CLICKS: Mutex<Vec<(i64, i32)>> = Mutex::new(Vec::new());
 
 pub fn mute_all() -> bool {
     MUTE_ALL.load(Ordering::Relaxed)
@@ -12,6 +15,21 @@ pub fn mute_all() -> bool {
 
 pub fn set_mute_all(on: bool) {
     MUTE_ALL.store(on, Ordering::Relaxed);
+}
+
+/// Queues a chat to open, from a notification click (D-Bus thread).
+pub fn push_click(peer: i64, message: i32) {
+    if let Ok(mut clicks) = CLICKS.lock() {
+        clicks.push((peer, message));
+    }
+}
+
+/// The queued notification clicks, oldest first; drains the queue.
+pub fn drain_clicks() -> Vec<(i64, i32)> {
+    CLICKS
+        .lock()
+        .map(|mut clicks| std::mem::take(&mut *clicks))
+        .unwrap_or_default()
 }
 
 /// egui's window focus is checked by the core before notifying the open chat.
@@ -31,10 +49,22 @@ impl Notifier for DesktopNotifier {
         self.context.input(|input| input.focused)
     }
 
-    fn show(&self, title: String, body: String, _avatar: Option<(i64, String)>, sound: bool) {
+    fn show(&self, title: String, body: String, avatar: Option<(i64, String)>, sound: bool) {
+        self.show_with_target(title, body, avatar, sound, None);
+    }
+
+    fn show_with_target(
+        &self,
+        title: String,
+        body: String,
+        _avatar: Option<(i64, String)>,
+        sound: bool,
+        target: Option<(i64, i32)>,
+    ) {
         if mute_all() {
             return;
         }
+        let context = self.context.clone();
         // D-Bus and the native notification APIs may block while showing a
         // toast, so keep the update-stream task free to receive new messages.
         std::thread::spawn(move || {
@@ -45,7 +75,67 @@ impl Notifier for DesktopNotifier {
             if sound {
                 notification.sound_name("message-new-instant");
             }
-            let _ = notification.show();
+            let Some((peer, message)) = target else {
+                let _ = notification.show();
+                return;
+            };
+            // Click-to-open: per the specification the body click activates
+            // the "default" action, so it stays invisible on servers that
+            // render actions as buttons. Daemons that ignore actions (GNOME
+            // Shell) only close the toast; the tray and the window remain.
+            notification.action("default", "");
+            if let Ok(handle) = notification.show() {
+                handle.wait_for_action(|action| {
+                    if action == "default" {
+                        push_click(peer, message);
+                        context.request_repaint();
+                    }
+                });
+            }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn clicks_queue_in_order() {
+        assert!(drain_clicks().is_empty());
+        push_click(-8010, 41);
+        push_click(723, 9);
+        assert_eq!(drain_clicks(), vec![(-8010, 41), (723, 9)]);
+        assert!(drain_clicks().is_empty());
+    }
+
+    /// Pops a real desktop toast with a click target. Run with
+    /// `cargo test -- --ignored notification_toast_opens_its_chat` to see it
+    /// and try the body click; it prints whether the click arrived, since
+    /// only daemons that honour the freedesktop "default" action report it.
+    #[test]
+    #[ignore]
+    fn notification_toast_opens_its_chat() {
+        let notifier = DesktopNotifier {
+            context: egui::Context::default(),
+        };
+        notifier.show_with_target(
+            "Maria Souza".into(),
+            "Clique nesta notificação para abrir a conversa".into(),
+            None,
+            false,
+            Some((-8010, 41)),
+        );
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while Instant::now() < deadline {
+            if !drain_clicks().is_empty() {
+                println!("click received: chat -8010, message 41");
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        println!("no click within 60 s (the daemon may not honour actions)");
     }
 }

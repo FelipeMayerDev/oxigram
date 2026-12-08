@@ -10210,6 +10210,24 @@ impl CacheChat {
         self.tray = Some(crate::tray::Controller::new(ctx));
     }
 
+    /// Notification body clicks: open the toast's chat (passcode stays in front).
+    fn handle_notification_clicks(&mut self, ctx: &egui::Context) {
+        for (peer, id) in crate::notifications::drain_clicks() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            if self.locked {
+                continue;
+            }
+            if self.peer == Some(peer) {
+                self.navigate_to_message(peer, id, ctx);
+            } else {
+                self.open(peer);
+                self.pending_jump = Some((peer, id));
+            }
+        }
+    }
+
     fn handle_tray_actions(&mut self, ctx: &egui::Context) {
         let actions = self
             .tray
@@ -10236,6 +10254,14 @@ impl CacheChat {
                     self.all_notifications_muted = !self.all_notifications_muted;
                     crate::notifications::set_mute_all(self.all_notifications_muted);
                     ctx.request_repaint();
+                }
+                crate::tray::Action::MarkAllRead => {
+                    let peers: Vec<i64> = self
+                        .dialogs
+                        .iter()
+                        .filter_map(|row| (row.unread > 0).then_some(row.id))
+                        .collect();
+                    peers.into_iter().for_each(|peer| self.mark_read(peer));
                 }
                 crate::tray::Action::Lock => {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
@@ -25560,6 +25586,7 @@ impl eframe::App for CacheChat {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.initialize_tray(ctx);
         self.handle_tray_actions(ctx);
+        self.handle_notification_clicks(ctx);
         if !self.recents_loaded
             && let Some(storage) = frame.storage_mut()
         {
@@ -25581,6 +25608,9 @@ impl eframe::App for CacheChat {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx();
         self.receive(ctx);
+        // The tray badge and tooltip share the list's unread total.
+        let unread: u64 = self.dialogs.iter().map(|row| row.unread.max(0) as u64).sum();
+        crate::tray::set_unread(unread);
         // Steps the global search field's grow animation while its surface is not shown.
         ctx.animate_bool(egui::Id::unique("global-search-expand"), self.global_search_open);
         if self.tray_menu_fixture {

@@ -102,6 +102,21 @@ pub trait Notifier: Send + Sync {
     /// `avatar`: the chat's peer ID and profile photo ID, when it has one.
     /// `sound` asks the desktop daemon to play the new-message sound.
     fn show(&self, title: String, body: String, avatar: Option<(i64, String)>, sound: bool);
+    /// Like `show`, plus the (chat ID, message ID) the toast belongs to, so a
+    /// click on it can open that chat. Notifiers that cannot map clicks back
+    /// simply show the toast. Calls keep using `show` (there is no chat to
+    /// open for a call).
+    fn show_with_target(
+        &self,
+        title: String,
+        body: String,
+        avatar: Option<(i64, String)>,
+        sound: bool,
+        target: Option<(i64, i32)>,
+    ) {
+        let _ = target;
+        self.show(title, body, avatar, sound);
+    }
 }
 
 /// User-facing controls for desktop notifications. The core applies these
@@ -236,11 +251,14 @@ impl UiSink {
         };
         // The chat's picture (a group's own, as in Telegram Desktop).
         let photo = peer.photo_id.clone().or(listed_photo);
-        notifier.show(
+        // The toast carries its chat and message so clicking it opens the
+        // conversation on the new message.
+        notifier.show_with_target(
             title,
             body,
             photo.map(|photo| (message.peer_id, photo)),
             preferences.sound,
+            Some((message.peer_id, message.id)),
         );
     }
 

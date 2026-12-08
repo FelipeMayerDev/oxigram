@@ -201,6 +201,10 @@ pub struct Preferences {
     /// Defaults to night so pre-light-theme preferences stay dark.
     #[serde(default = "default_night_mode")]
     pub night_mode: bool,
+    /// True while Visual v2 (Telegram Web K `rounded-sections` mode) is active;
+    /// false preserves Classic v1 (`tdesktop` 7.3.2 layout and palette).
+    #[serde(default)]
+    pub visual_v2: bool,
     /// Most recently used emoji from the composer picker, newest first.
     /// tdesktop keeps the recents list at roughly 18 entries.
     pub emoji_recents: Vec<String>,
@@ -239,6 +243,7 @@ impl Default for Preferences {
             wallpaper_pattern: false,
             wallpaper_index: 0,
             night_mode: true,
+            visual_v2: false,
             emoji_recents: Vec::new(),
             emoji_skin_tone: 0,
             interface_scale: None,
@@ -256,5 +261,29 @@ impl Default for Preferences {
             shortcut_bindings: BTreeMap::new(),
             auto_lock_duration: AutoLockDuration::Never,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_preferences_deserialize_with_visual_v2_false_and_night_true() {
+        let parsed: Preferences = serde_json::from_str(r#"{"info_open":true}"#).unwrap();
+        assert!(parsed.info_open);
+        assert!(parsed.night_mode);
+        assert!(!parsed.visual_v2);
+    }
+
+    #[test]
+    fn preferences_round_trip_visual_v2() {
+        let prefs = Preferences {
+            visual_v2: true,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&prefs).unwrap();
+        let restored: Preferences = serde_json::from_str(&json).unwrap();
+        assert!(restored.visual_v2);
     }
 }

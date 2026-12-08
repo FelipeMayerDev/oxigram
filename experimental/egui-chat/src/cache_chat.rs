@@ -8108,6 +8108,19 @@ pub struct CacheChat {
     picker_fixture_popup: bool,
     media_viewer: Option<MediaKey>,
     media_viewer_transform: MediaViewerTransform,
+    /// The immersive chrome-less lightbox (F key / toolbar), tdesktop's
+    /// fullscreen: the viewer is already full-window, so fullscreen only
+    /// hides the chrome. Never persisted.
+    viewer_immersive: bool,
+    /// Last pointer position and when it moved, driving the immersive
+    /// chrome auto-hide.
+    viewer_last_motion: Option<(egui::Pos2, f64)>,
+    /// The lightbox "Informações da mídia" dialog.
+    viewer_info_open: bool,
+    /// Rotate/flip kept per media while the app runs (`ViewerOrientation`):
+    /// navigation used to reset both, tdesktop keeps them while the lightbox
+    /// session lives. Not written to disk, so a restart starts neutral.
+    viewer_orientations: HashMap<MediaKey, ViewerOrientation>,
     profile_photo_viewer: Option<(String, TextureHandle)>,
     confirm_delete: Option<ConfirmDelete>,
     confirm_chat_action: Option<ChatActionConfirmation>,
@@ -8225,10 +8238,20 @@ struct MediaViewerTransform {
     key: Option<MediaKey>,
     zoom: f32,
     offset: egui::Vec2,
-    /// Local-only quarter turns (0-3) applied to the image, like tdesktop's
-    /// lightbox rotate. Not persisted; navigation resets it.
+    /// Quarter turns (0-3) applied to the image, like tdesktop's lightbox
+    /// rotate. Zoom/pan reset per media; rotation/flip come back from the
+    /// session map `viewer_orientations` when navigating returns to a media.
     rotation: u8,
-    /// Local-only horizontal mirror of the image.
+    /// Horizontal mirror of the image, kept like `rotation`.
+    flipped: bool,
+}
+
+/// The part of [`MediaViewerTransform`] the lightbox keeps per media for the
+/// whole app run: rotate/flip survive navigation, zoom/pan do not. Nothing
+/// here reaches disk, so a fresh run starts neutral.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct ViewerOrientation {
+    rotation: u8,
     flipped: bool,
 }
 
@@ -8977,6 +9000,10 @@ impl CacheChat {
             picker_fixture_popup: false,
             media_viewer: None,
             media_viewer_transform: MediaViewerTransform::default(),
+            viewer_immersive: false,
+            viewer_last_motion: None,
+            viewer_info_open: false,
+            viewer_orientations: HashMap::new(),
             profile_photo_viewer: None,
             confirm_delete: None,
             confirm_chat_action: chat_confirmation_fixture.then(|| ChatActionConfirmation {
@@ -16697,11 +16724,25 @@ impl CacheChat {
         }
     }
 
+    /// Closes the lightbox and with it the immersive chrome, the media info
+    /// dialog and the pointer idle timer, leaving the rotate/flip session
+    /// map alone so reopening restores them.
+    fn close_media_viewer(&mut self) {
+        self.media_viewer = None;
+        self.viewer_immersive = false;
+        self.viewer_info_open = false;
+        self.viewer_last_motion = None;
+        self.media_viewer_transform.reset(None);
+    }
+
     /// tdesktop-style lightbox: a full-window dark overlay (not a content-sized
     /// modal) with zoom/pan, local rotate/flip, a ⋮ menu reusing the bubble
     /// action paths, the whole loaded history in a virtualised bottom filmstrip
     /// and the caption rendered through the message entities pipeline.
     fn media_viewer(&mut self, ctx: &egui::Context) {
+        // Seconds of pointer stillness before the immersive lightbox hides
+        // its chrome (tdesktop's fullscreen auto-hide).
+        const VIEWER_CHROME_IDLE_SECS: f64 = 3.0;
         let Some(key) = self.media_viewer else {
             return;
         };
@@ -16712,14 +16753,12 @@ impl CacheChat {
             .map(|row| (row.peer_id, row.id))
             .collect();
         let Some(position) = media.iter().position(|media_key| *media_key == key) else {
-            self.media_viewer = None;
-            self.media_viewer_transform.reset(None);
+            self.close_media_viewer();
             return;
         };
         let Some(row) = self.history.iter().find(|row| (row.peer_id, row.id) == key).cloned()
         else {
-            self.media_viewer = None;
-            self.media_viewer_transform.reset(None);
+            self.close_media_viewer();
             return;
         };
         let image = self.pictures.get(&self.request, &row).cloned();
@@ -16738,9 +16777,27 @@ impl CacheChat {
         let viewer_menu_fixture = std::env::args().any(|arg| arg == "--fixture-viewer-menu");
         let connected = self.connected || viewer_menu_fixture;
         let exporting = self.exporting_photo;
+        // Screenshot fixtures (`--fixture-viewer-immersive`,
+        // `--fixture-viewer-info`): open straight into the chrome-less
+        // lightbox / with the media info dialog up. Same pattern as the
+        // menu fixture above; combine with --fixture-viewer-filmstrip or
+        // --fixture-media.
+        if std::env::args().any(|arg| arg == "--fixture-viewer-immersive") {
+            self.viewer_immersive = true;
+        }
+        if std::env::args().any(|arg| arg == "--fixture-viewer-info") {
+            self.viewer_info_open = true;
+        }
 
+        // Zoom/pan reset per media; rotate/flip come back from the session
+        // map, like tdesktop keeping them while the lightbox lives.
         if self.media_viewer_transform.key != Some(key) {
+            let restored = self.viewer_orientations.get(&key).copied();
             self.media_viewer_transform.reset(Some(key));
+            if let Some(orientation) = restored {
+                self.media_viewer_transform.rotation = orientation.rotation;
+                self.media_viewer_transform.flipped = orientation.flipped;
+            }
         }
         let mut zoom = self.media_viewer_transform.zoom;
         let mut offset = self.media_viewer_transform.offset;
@@ -16779,9 +16836,35 @@ impl CacheChat {
         if self.consume_shortcut(ctx, crate::shortcuts::ShortcutAction::MediaViewerFlip) {
             flipped = !flipped;
         }
+        // F toggles the immersive chrome-less lightbox, tdesktop's
+        // fullscreen; nothing is persisted.
         if self.consume_shortcut(ctx, crate::shortcuts::ShortcutAction::MediaViewerFullscreen) {
-            self.notify("Fullscreen media viewer is not implemented yet.");
+            self.viewer_immersive = !self.viewer_immersive;
+            self.viewer_last_motion = None;
         }
+        // I opens the media info dialog.
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::I)) {
+            self.viewer_info_open = !self.viewer_info_open;
+        }
+
+        // Immersive chrome: pointer motion restarts a short idle timer that
+        // hides the top bar, the bottom band and the chevrons; moving the
+        // mouse brings them back. The image area grows to the whole window.
+        if self.viewer_immersive {
+            let pointer = ctx.input(|input| input.pointer.latest_pos());
+            if let Some(pos) = pointer
+                && self
+                    .viewer_last_motion
+                    .is_none_or(|(last, _)| last.distance(pos) > 2.0)
+            {
+                let now = ctx.input(|input| input.time);
+                self.viewer_last_motion = Some((pos, now));
+            }
+        }
+        let chrome_visible = !self.viewer_immersive
+            || self.viewer_last_motion.is_some_and(|(_, moved_at)| {
+                ctx.input(|input| input.time) - moved_at < VIEWER_CHROME_IDLE_SECS
+            });
 
         // ⋮ menu picks accumulate here: applying the photo actions needs
         // `&mut self`, which the modal content borrows, so they run once the
@@ -16790,6 +16873,7 @@ impl CacheChat {
             Photo(photo_menu::Action),
             Rotate,
             Flip,
+            Info,
         }
 
         // The ⋮ menu picks accumulate here: applying the photo actions needs
@@ -16810,16 +16894,25 @@ impl CacheChat {
         let mut menu_open = ctx
             .data(|data| data.get_temp::<bool>(menu_open_id))
             .unwrap_or(false);
-        // Escape closes the menu first, the lightbox second.
+        // Escape closes the menu first, the media info dialog, then leaves
+        // the immersive lightbox and the lightbox last.
         if menu_open
             && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
             menu_open = false;
+        } else if self.viewer_info_open
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.viewer_info_open = false;
+        } else if self.viewer_immersive
+            && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
+        {
+            self.viewer_immersive = false;
+            self.viewer_last_motion = None;
         } else if ctx
             .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
         {
-            self.media_viewer = None;
-            self.media_viewer_transform.reset(None);
+            self.close_media_viewer();
             ctx.data_mut(|data| data.remove::<bool>(menu_open_id));
             return;
         }
@@ -16878,6 +16971,13 @@ impl CacheChat {
                 ViewerAction::Photo(photo_menu::Action::Forward),
             ));
         }
+        menu_items.push((
+            "Informações da mídia",
+            Some(Icon::Info),
+            None,
+            false,
+            ViewerAction::Info,
+        ));
         if image.is_some() {
             menu_items.push(("Girar", None, Some(MenuGlyph::Rotate), false, ViewerAction::Rotate));
             menu_items.push(("Espelhar", None, Some(MenuGlyph::Flip), false, ViewerAction::Flip));
@@ -16906,7 +17006,17 @@ impl CacheChat {
         let top_bar = Rect::from_min_max(screen.min, pos2(screen.right(), screen.top() + top_h));
         let bar_cy = top_bar.center().y;
         let mut bar_x = top_bar.right() - 12.0;
-        let (close_rect, more_rect, separator_rect, fit_rect, percent_rect, zoom_out_rect, zoom_in_rect) = {
+        let (
+            close_rect,
+            more_rect,
+            separator_rect,
+            fullscreen_rect,
+            info_rect,
+            fit_rect,
+            percent_rect,
+            zoom_out_rect,
+            zoom_in_rect,
+        ) = {
             let mut slot = |width: f32| {
                 bar_x -= width + 8.0;
                 Rect::from_center_size(pos2(bar_x + width * 0.5, bar_cy), vec2(width, 28.0))
@@ -16915,6 +17025,8 @@ impl CacheChat {
                 slot(28.0),
                 slot(28.0),
                 slot(1.0),
+                slot(28.0),
+                slot(28.0),
                 slot(96.0),
                 slot(44.0),
                 slot(28.0),
@@ -16932,32 +17044,48 @@ impl CacheChat {
                 ui.set_min_size(screen.size());
 
                 // The caption shares the message pipeline, entities and link
-                // spans included; spoilers render revealed.
+                // spans included; spoiler runs stay masked until the same
+                // click that reveals them in bubbles.
                 let caption_width = (screen.width() - 88.0).clamp(220.0, 640.0);
-                let (caption, caption_links) = if !row.text.trim().is_empty() {
-                    let (job, links, _, _) = crate::rich_text::build_message_job_with_theme(
-                        ctx,
-                        &row.text,
-                        &row.entities,
-                        row.outgoing,
-                        true,
-                        caption_width,
-                        colors,
-                        1.0,
-                    );
-                    (Some(ui.fonts_mut(|fonts| fonts.layout_job(job))), links)
+                let revealed_spoiler = self.revealed_spoilers.contains(&key);
+                let (caption, caption_links, caption_has_spoiler) = if !row.text.trim().is_empty()
+                {
+                    let (job, links, _, has_spoiler) =
+                        crate::rich_text::build_message_job_with_theme(
+                            ctx,
+                            &row.text,
+                            &row.entities,
+                            row.outgoing,
+                            revealed_spoiler,
+                            caption_width,
+                            colors,
+                            1.0,
+                        );
+                    (
+                        Some(ui.fonts_mut(|fonts| fonts.layout_job(job))),
+                        links,
+                        has_spoiler,
+                    )
                 } else {
-                    (None, Vec::new())
+                    (None, Vec::new(), false)
                 };
+                let spoiler_masked = caption_has_spoiler && !revealed_spoiler;
 
+                // In the immersive lightbox the chrome melts away and the
+                // image takes the whole window.
+                let chrome_h = if chrome_visible { top_h } else { 0.0 };
                 let info_h = 26.0;
                 let filmstrip_h = if media.len() > 1 { 74.0 } else { 0.0 };
                 let caption_h = caption
                     .as_ref()
                     .map_or(0.0, |galley| galley.size().y.min(132.0) + 8.0);
-                let bottom_h = filmstrip_h + info_h + caption_h;
+                let bottom_h = if chrome_visible {
+                    filmstrip_h + info_h + caption_h
+                } else {
+                    0.0
+                };
                 let image_area = Rect::from_min_max(
-                    pos2(screen.left(), screen.top() + top_h),
+                    pos2(screen.left(), screen.top() + chrome_h),
                     pos2(screen.right(), screen.bottom() - bottom_h),
                 );
 
@@ -16982,99 +17110,164 @@ impl CacheChat {
                     }
                 }
 
-                let mut bar = ui.new_child(
-                    egui::UiBuilder::new().max_rect(top_bar).sense(egui::Sense::click()),
-                );
-                bar.painter()
-                    .rect_filled(top_bar, 0.0, colors.media_viewer_bar_bg);
-                bar.painter().text(
-                    pos2(top_bar.left() + 18.0, bar_cy),
-                    Align2::LEFT_CENTER,
-                    format!("{} de {}", position + 1, media.len()),
-                    appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION_STRONG),
-                    colors.window_fg,
-                );
-
-                if bar
-                    .put(
-                        close_rect,
-                        egui::Button::new(egui::RichText::new("×").size(18.0)),
-                    )
-                    .on_hover_text("Fechar")
-                    .clicked()
-                {
-                    close = true;
-                }
-
-                // The ⋮ menu button, tdesktop's lightbox actions entry point.
-                let more_id = egui::Id::unique("history-media-viewer-more");
-                let more_response = bar.interact(more_rect, more_id, egui::Sense::click());
-                if more_response.hovered() {
+                // The chrome melts away in the immersive lightbox; pointer
+                // motion brings it back.
+                if chrome_visible {
+                    let mut bar = ui.new_child(
+                        egui::UiBuilder::new().max_rect(top_bar).sense(egui::Sense::click()),
+                    );
                     bar.painter()
-                        .rect_filled(more_rect, 8.0, Color32::from_white_alpha(26));
-                }
-                crate::icons::draw(
-                    bar.painter(),
-                    more_rect.center(),
-                    Icon::More,
-                    17.0,
-                    colors.window_fg,
-                );
+                        .rect_filled(top_bar, 0.0, colors.media_viewer_bar_bg);
+                    bar.painter().text(
+                        pos2(top_bar.left() + 18.0, bar_cy),
+                        Align2::LEFT_CENTER,
+                        format!("{} de {}", position + 1, media.len()),
+                        appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION_STRONG),
+                        colors.window_fg,
+                    );
 
-                bar.painter().line_segment(
-                    [
-                        pos2(separator_rect.center().x, bar_cy - 11.0),
-                        pos2(separator_rect.center().x, bar_cy + 11.0),
-                    ],
-                    egui::Stroke::new(1.0, Color32::from_white_alpha(46)),
-                );
+                    if bar
+                        .put(
+                            close_rect,
+                            egui::Button::new(egui::RichText::new("×").size(18.0)),
+                        )
+                        .on_hover_text("Fechar")
+                        .clicked()
+                    {
+                        close = true;
+                    }
 
-                if bar
-                    .put(fit_rect, egui::Button::new("Ajustar"))
-                    .on_hover_text("Ajustar à tela")
-                    .clicked()
-                {
-                    zoom = 1.0;
-                    offset = egui::Vec2::ZERO;
-                }
-                bar.painter().text(
-                    percent_rect.center(),
-                    Align2::CENTER_CENTER,
-                    format!("{:.0}%", zoom * 100.0),
-                    appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
-                    colors.dialogs_date_fg,
-                );
-                if bar
-                    .put(zoom_out_rect, egui::Button::new("−"))
-                    .on_hover_text("Reduzir zoom")
-                    .clicked()
-                {
-                    let new_zoom = (zoom / 1.25).max(1.0);
-                    offset *= new_zoom / zoom;
-                    zoom = new_zoom;
-                }
-                if bar
-                    .put(zoom_in_rect, egui::Button::new("+"))
-                    .on_hover_text("Ampliar imagem")
-                    .clicked()
-                {
-                    let new_zoom = (zoom * 1.25).min(6.0);
-                    offset *= new_zoom / zoom;
-                    zoom = new_zoom;
-                }
+                    // The ⋮ menu button, tdesktop's lightbox actions entry point.
+                    let more_id = egui::Id::unique("history-media-viewer-more");
+                    let more_response = bar.interact(more_rect, more_id, egui::Sense::click());
+                    if more_response.hovered() {
+                        bar.painter()
+                            .rect_filled(more_rect, 8.0, Color32::from_white_alpha(26));
+                    }
+                    crate::icons::draw(
+                        bar.painter(),
+                        more_rect.center(),
+                        Icon::More,
+                        17.0,
+                        colors.window_fg,
+                    );
 
-                if more_response.clicked() {
-                    menu_open = !menu_open;
-                }
-                // Screenshot fixture: open the menu straight away once.
-                if viewer_menu_fixture {
-                    let seeded_id = menu_open_id.with("fixture-seeded");
-                    if bar.data(|data| data.get_temp::<bool>(seeded_id).is_none()) {
-                        bar.data_mut(|data| {
-                            data.insert_temp(seeded_id, true);
-                            data.insert_temp(menu_open_id, true);
-                        });
-                        menu_open = true;
+                    bar.painter().line_segment(
+                        [
+                            pos2(separator_rect.center().x, bar_cy - 11.0),
+                            pos2(separator_rect.center().x, bar_cy + 11.0),
+                        ],
+                        egui::Stroke::new(1.0, Color32::from_white_alpha(46)),
+                    );
+
+                    // Immersive toggle, tdesktop's fullscreen: the viewer is
+                    // already full-window, so this hides the chrome; F does
+                    // the same and Esc leaves. Nothing is persisted.
+                    let fullscreen_label = if self.viewer_immersive {
+                        "Sair da tela cheia (F)"
+                    } else {
+                        "Tela cheia (F)"
+                    };
+                    let fullscreen_response = bar
+                        .interact(
+                            fullscreen_rect,
+                            egui::Id::unique("history-media-viewer-fullscreen"),
+                            egui::Sense::click(),
+                        )
+                        .on_hover_text(fullscreen_label);
+                    if fullscreen_response.hovered() {
+                        bar.painter()
+                            .rect_filled(fullscreen_rect, 8.0, Color32::from_white_alpha(26));
+                    }
+                    let fullscreen_icon = if self.viewer_immersive {
+                        Icon::FullscreenExit
+                    } else {
+                        Icon::Fullscreen
+                    };
+                    crate::icons::draw(
+                        bar.painter(),
+                        fullscreen_rect.center(),
+                        fullscreen_icon,
+                        17.0,
+                        colors.window_fg,
+                    );
+                    if fullscreen_response.clicked() {
+                        self.viewer_immersive = !self.viewer_immersive;
+                        self.viewer_last_motion = None;
+                    }
+
+                    // Media info: what the message itself carries, in the
+                    // app's window family (the dialog renders after the
+                    // overlay below).
+                    let info_response = bar
+                        .interact(
+                            info_rect,
+                            egui::Id::unique("history-media-viewer-info"),
+                            egui::Sense::click(),
+                        )
+                        .on_hover_text("Informações da mídia (I)");
+                    if info_response.hovered() {
+                        bar.painter()
+                            .rect_filled(info_rect, 8.0, Color32::from_white_alpha(26));
+                    }
+                    crate::icons::draw(
+                        bar.painter(),
+                        info_rect.center(),
+                        Icon::Info,
+                        17.0,
+                        colors.window_fg,
+                    );
+                    if info_response.clicked() {
+                        self.viewer_info_open = true;
+                    }
+
+                    if bar
+                        .put(fit_rect, egui::Button::new("Ajustar"))
+                        .on_hover_text("Ajustar à tela")
+                        .clicked()
+                    {
+                        zoom = 1.0;
+                        offset = egui::Vec2::ZERO;
+                    }
+                    bar.painter().text(
+                        percent_rect.center(),
+                        Align2::CENTER_CENTER,
+                        format!("{:.0}%", zoom * 100.0),
+                        appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
+                        colors.dialogs_date_fg,
+                    );
+                    if bar
+                        .put(zoom_out_rect, egui::Button::new("−"))
+                        .on_hover_text("Reduzir zoom")
+                        .clicked()
+                    {
+                        let new_zoom = (zoom / 1.25).max(1.0);
+                        offset *= new_zoom / zoom;
+                        zoom = new_zoom;
+                    }
+                    if bar
+                        .put(zoom_in_rect, egui::Button::new("+"))
+                        .on_hover_text("Ampliar imagem")
+                        .clicked()
+                    {
+                        let new_zoom = (zoom * 1.25).min(6.0);
+                        offset *= new_zoom / zoom;
+                        zoom = new_zoom;
+                    }
+
+                    if more_response.clicked() {
+                        menu_open = !menu_open;
+                    }
+                    // Screenshot fixture: open the menu straight away once.
+                    if viewer_menu_fixture {
+                        let seeded_id = menu_open_id.with("fixture-seeded");
+                        if bar.data(|data| data.get_temp::<bool>(seeded_id).is_none()) {
+                            bar.data_mut(|data| {
+                                data.insert_temp(seeded_id, true);
+                                data.insert_temp(menu_open_id, true);
+                            });
+                            menu_open = true;
+                        }
                     }
                 }
 
@@ -17182,8 +17375,11 @@ impl CacheChat {
                 }
 
                 // Side chevrons, like tdesktop's neighbour navigation. Added
-                // after the image interact so the buttons win the hit test.
-                if let Some(previous) = previous {
+                // after the image interact so the buttons win the hit test;
+                // hidden while the immersive chrome is.
+                if chrome_visible
+                    && let Some(previous) = previous
+                {
                     let rect = Rect::from_center_size(
                         pos2(screen.left() + 26.0, image_area.center().y),
                         vec2(36.0, 60.0),
@@ -17195,7 +17391,9 @@ impl CacheChat {
                         destination = Some(previous);
                     }
                 }
-                if let Some(next) = next {
+                if chrome_visible
+                    && let Some(next) = next
+                {
                     let rect = Rect::from_center_size(
                         pos2(screen.right() - 26.0, image_area.center().y),
                         vec2(36.0, 60.0),
@@ -17208,10 +17406,14 @@ impl CacheChat {
                     }
                 }
 
-                // Bottom band: caption over the info row over the filmstrip.
+                // Bottom band: caption over the info row over the filmstrip;
+                // hidden while the immersive chrome is.
                 let bottom_top = screen.bottom() - bottom_h;
                 let bottom_bar =
                     Rect::from_min_max(pos2(screen.left(), bottom_top), screen.max);
+                if !chrome_visible {
+                    return;
+                }
                 let band = ui.new_child(
                     egui::UiBuilder::new().max_rect(bottom_bar).sense(egui::Sense::click()),
                 );
@@ -17226,6 +17428,25 @@ impl CacheChat {
                     band.painter()
                         .with_clip_rect(caption_rect)
                         .galley(caption_rect.min, galley.clone(), colors.window_fg);
+                    // While a spoiler caption is masked, the same tap that
+                    // reveals it in bubbles covers the caption and the links
+                    // stay dormant.
+                    if spoiler_masked {
+                        let reveal = band
+                            .interact(
+                                caption_rect,
+                                egui::Id::unique("history-viewer-caption-spoiler"),
+                                egui::Sense::click(),
+                            )
+                            .on_hover_text("Clique para revelar");
+                        if reveal.clicked() {
+                            self.revealed_spoilers.insert(key);
+                        }
+                        if reveal.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        return;
+                    }
                     // Link rects from the same galley, clickable like bubble text.
                     let text = &galley.job.text;
                     let chars =
@@ -17476,6 +17697,7 @@ impl CacheChat {
                 match menu_items.swap_remove(index).4 {
                     ViewerAction::Rotate => rotation = (rotation + 1) % 4,
                     ViewerAction::Flip => flipped = !flipped,
+                    ViewerAction::Info => self.viewer_info_open = true,
                     ViewerAction::Photo(action) => menu_action = Some(action),
                 }
                 menu_open = false;
@@ -17488,14 +17710,23 @@ impl CacheChat {
                 data.remove::<bool>(menu_open_id);
             }
         });
+        // Persist session rotate/flip for the current media before closing or
+        // navigating away so returning to it restores the orientation.
+        if rotation != 0 || flipped {
+            self.viewer_orientations
+                .insert(key, ViewerOrientation { rotation, flipped });
+        } else {
+            self.viewer_orientations.remove(&key);
+        }
+
         if close {
-            self.media_viewer = None;
-            self.media_viewer_transform.reset(None);
+            self.close_media_viewer();
             ctx.data_mut(|data| {
                 data.remove::<bool>(menu_open_id);
             });
         } else if let Some(destination) = destination {
             self.media_viewer = Some(destination);
+            self.viewer_info_open = false;
         } else {
             if let Some(action) = menu_action {
                 // Forward and delete hand over to their own windows, so the
@@ -17506,8 +17737,7 @@ impl CacheChat {
                         | photo_menu::Action::Delete
                         | photo_menu::Action::DeleteEveryone
                 ) {
-                    self.media_viewer = None;
-                    self.media_viewer_transform.reset(None);
+                    self.close_media_viewer();
                 }
                 if connected
                     && let Some(index) = self
@@ -17525,6 +17755,99 @@ impl CacheChat {
                 self.media_viewer_transform.rotation = rotation;
                 self.media_viewer_transform.flipped = flipped;
             }
+        }
+
+        if self.media_viewer.is_some() && self.viewer_info_open {
+            self.media_viewer_info_dialog(ctx, &row, image.as_ref(), rotation, flipped);
+        }
+    }
+
+    /// Modal dialog showing metadata for the currently open lightbox media
+    /// (sender, timestamp, type, file name, dimensions, file size, duration,
+    /// and any active session rotate/flip).
+    fn media_viewer_info_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        row: &MessageRow,
+        image: Option<&TextureHandle>,
+        rotation: u8,
+        flipped: bool,
+    ) {
+        let colors = crate::theme::current(ctx).colors;
+        let rows = viewer_info_rows(row, image.map(|t| t.size_vec2()), rotation, flipped);
+        let mut close_info = false;
+        let modal = egui::Modal::new(egui::Id::unique("history-media-viewer-info"))
+            .frame(
+                egui::Frame::NONE
+                    .fill(colors.window_bg)
+                    .stroke(egui::Stroke::new(1.0, colors.window_fg.gamma_multiply(0.14)))
+                    .corner_radius(egui::CornerRadius::same(12))
+                    .inner_margin(egui::Margin::same(18)),
+            )
+            .show(ctx, |ui| {
+                ui.set_min_width(320.0);
+                ui.set_max_width(420.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        egui::RichText::new("Informações da mídia")
+                            .size(16.0)
+                            .strong()
+                            .color(colors.window_fg),
+                    );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui
+                            .add(
+                                egui::Button::new(
+                                    egui::RichText::new("×")
+                                        .size(18.0)
+                                        .color(colors.window_sub_text_fg),
+                                )
+                                .frame(false),
+                            )
+                            .clicked()
+                        {
+                            close_info = true;
+                        }
+                    });
+                });
+                ui.add_space(10.0);
+                egui::Grid::new("history-media-viewer-info-grid")
+                    .num_columns(2)
+                    .spacing(vec2(16.0, 8.0))
+                    .show(ui, |ui| {
+                        for (label, value) in &rows {
+                            ui.label(
+                                egui::RichText::new(*label)
+                                    .size(13.0)
+                                    .color(colors.window_sub_text_fg),
+                            );
+                            ui.label(
+                                egui::RichText::new(value)
+                                    .size(13.0)
+                                    .color(colors.window_fg),
+                            );
+                            ui.end_row();
+                        }
+                    });
+                ui.add_space(14.0);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new("Fechar")
+                                    .size(13.5)
+                                    .color(colors.window_active_text_fg),
+                            )
+                            .frame(false),
+                        )
+                        .clicked()
+                    {
+                        close_info = true;
+                    }
+                });
+            });
+        if close_info || modal.should_close() {
+            self.viewer_info_open = false;
         }
     }
 
@@ -25999,9 +26322,84 @@ fn top_edge_shadow(painter: &egui::Painter, rect: Rect, color: Color32) {
     painter.add(egui::Shape::mesh(mesh));
 }
 
+/// Key/value metadata rows for the lightbox media info dialog.
+fn viewer_info_rows(
+    row: &MessageRow,
+    texture_size: Option<egui::Vec2>,
+    rotation: u8,
+    flipped: bool,
+) -> Vec<(&'static str, String)> {
+    let mut rows = Vec::new();
+    if !row.sender_name.is_empty() {
+        rows.push(("Remetente", row.sender_name.clone()));
+    }
+    if row.date > 0 {
+        rows.push(("Data", local_time(row.date)));
+    }
+    let kind_label = match row.kind.as_str() {
+        "photo" => "Foto",
+        "video" => "Vídeo",
+        "gif" => "GIF",
+        "sticker" => "Sticker",
+        "document" => "Arquivo",
+        other if !other.is_empty() => other,
+        _ => "Mídia",
+    };
+    rows.push(("Tipo", kind_label.to_string()));
+    if !row.file_name.is_empty() {
+        rows.push(("Arquivo", row.file_name.clone()));
+    }
+    if let Some(dim) = texture_size.or_else(|| {
+        (row.image_w > 0 && row.image_h > 0).then(|| vec2(row.image_w as f32, row.image_h as f32))
+    }) {
+        rows.push((
+            "Dimensões",
+            format!("{} × {} px", dim.x.round() as i32, dim.y.round() as i32),
+        ));
+    }
+    if row.file_size > 0 {
+        rows.push(("Tamanho", download_size(row.file_size as u64)));
+    }
+    if row.duration > 0 {
+        let mins = row.duration / 60;
+        let secs = row.duration % 60;
+        rows.push(("Duração", format!("{mins}:{secs:02}")));
+    }
+    if rotation != 0 || flipped {
+        let mut parts = Vec::new();
+        if rotation != 0 {
+            parts.push(format!("{}°", (rotation % 4) as u16 * 90));
+        }
+        if flipped {
+            parts.push("espelhada".into());
+        }
+        rows.push(("Orientação", parts.join(", ")));
+    }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn viewer_info_rows_include_metadata_and_orientation() {
+        let mut row = fixture_message(-71, 42, "legenda", 1_700_000_000);
+        row.kind = "photo".into();
+        row.file_name = "praia.jpg".into();
+        row.image_w = 1920;
+        row.image_h = 1080;
+        row.file_size = 2 * 1024 * 1024;
+        row.duration = 0;
+
+        let rows = viewer_info_rows(&row, None, 1, true);
+        assert!(rows.iter().any(|(k, v)| *k == "Tipo" && v == "Foto"));
+        assert!(rows.iter().any(|(k, v)| *k == "Arquivo" && v == "praia.jpg"));
+        assert!(rows.iter().any(|(k, v)| *k == "Dimensões" && v == "1920 × 1080 px"));
+        assert!(rows.iter().any(|(k, v)| *k == "Tamanho" && !v.is_empty()));
+        assert!(rows.iter().any(|(k, v)| *k == "Orientação" && v == "90°, espelhada"));
+        assert!(!rows.iter().any(|(k, _)| *k == "Duração"));
+    }
 
     #[test]
     fn cache_reader_is_read_only_and_respects_the_profile_lock() {

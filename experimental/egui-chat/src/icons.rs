@@ -74,6 +74,8 @@ pub enum Icon {
     Play,
     Pause,
     Fullscreen,
+    FullscreenExit,
+    Info,
 }
 
 #[derive(Clone, Default)]
@@ -334,6 +336,26 @@ pub fn draw(p: &Painter, center: Pos2, icon: Icon, size: f32, color: Color32) {
             poly(&[(4.5, -8.0), (8.0, -8.0), (8.0, -4.5)], stroke);
             poly(&[(-8.0, 4.5), (-8.0, 8.0), (-4.5, 8.0)], stroke);
             poly(&[(4.5, 8.0), (8.0, 8.0), (8.0, 4.5)], stroke);
+        }
+        // The fullscreen corners with arrows pointing back to the center,
+        // so the immersive toggle reads apart from the enter one.
+        Icon::FullscreenExit => {
+            for &(sx, sy) in &[(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0)] {
+                poly(&[(8.0 * sx, 8.0 * sy), (4.2 * sx, 4.2 * sy)], stroke);
+                poly(&[(4.2 * sx, 4.2 * sy), (4.2 * sx + 2.6 * sx, 4.2 * sy)], stroke);
+                poly(&[(4.2 * sx, 4.2 * sy), (4.2 * sx, 4.2 * sy + 2.6 * sy)], stroke);
+            }
+        }
+        // No upstream asset ships for the media info button; the circled i
+        // keeps the stroke weight of the other painter-drawn glyphs.
+        Icon::Info => {
+            p.circle_stroke(center, 8.0 * s, stroke);
+            p.circle_filled(pt(0.0, -4.4), 1.6 * s, color);
+            p.rect_filled(
+                Rect::from_min_max(pt(-1.1, -1.4), pt(1.1, 6.6)),
+                1.0 * s,
+                color,
+            );
         }
         // Rendered from upstream assets above; unreachable.
         _ => {}

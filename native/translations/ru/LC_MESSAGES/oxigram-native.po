@@ -154,6 +154,21 @@ msgstr "Контакт"
 msgid "Poll"
 msgstr "Опрос"
 
+msgid "Quiz"
+msgstr "Викторина"
+
+msgid "Closed poll"
+msgstr "Опрос закрыт"
+
+msgid "Closed quiz"
+msgstr "Викторина закрыта"
+
+msgid "{n} vote"
+msgid_plural "{n} votes"
+msgstr[0] "{n} голос"
+msgstr[1] "{n} голоса"
+msgstr[2] "{n} голосов"
+
 msgid "Location"
 msgstr "Геопозиция"
 

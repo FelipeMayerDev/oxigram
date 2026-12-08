@@ -227,6 +227,20 @@ pub fn presence_text(presence: Option<&Presence>) -> String {
     }
 }
 
+/// Formats a large count compactly (42, 1.2K, 15K, 2.3M) for view counters
+/// and poll vote tallies.
+pub fn compact_count(count: i32) -> String {
+    if count >= 1_000_000 {
+        format!("{:.1}M", count as f64 / 1_000_000.0)
+    } else if count >= 10_000 {
+        format!("{}K", count / 1_000)
+    } else if count >= 1_000 {
+        format!("{:.1}K", count as f64 / 1_000.0)
+    } else {
+        count.to_string()
+    }
+}
+
 pub fn kind_label(kind: &str) -> Option<String> {
     Some(match kind {
         "text" | "service" => return None,
@@ -363,5 +377,13 @@ mod tests {
     fn avatar_colors_use_the_bare_id() {
         assert_eq!(avatar_color(-1_000_000_000_008), avatar_color(8));
         assert_eq!(avatar_color(-15), avatar_color(15));
+    }
+
+    #[test]
+    fn compact_counts_format_cleanly() {
+        assert_eq!(compact_count(42), "42");
+        assert_eq!(compact_count(1_250), "1.2K");
+        assert_eq!(compact_count(15_400), "15K");
+        assert_eq!(compact_count(2_340_000), "2.3M");
     }
 }

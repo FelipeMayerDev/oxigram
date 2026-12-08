@@ -58,7 +58,7 @@ use std::time::Duration;
 
 use oxigram_core::chats;
 use oxigram_core::error::UiError;
-use oxigram_core::store::chats::{DialogRow, MessageRow};
+use oxigram_core::store::chats::{DialogRow, MessageRow, PollData, SendState};
 use oxigram_core::tg::{Telegram, UiState};
 use oxigram_core::{tr, trn};
 use oxigram_core::updates::{EventSink, UiEvent};
@@ -1430,7 +1430,7 @@ impl App {
             if let Some(mut item) = self.message_model.row_data(index)
                 && !item.hidden
             {
-                let ticks = if message.id <= read { 2 } else { 1 };
+                let ticks = message_ticks(message, read, self.chat_kind());
                 if item.ticks != ticks {
                     item.ticks = ticks;
                     self.message_model.set_row_data(index, item);
@@ -1502,16 +1502,8 @@ impl App {
         let joined = prev.is_some_and(|p| self.continues(p, m));
         let tail = next.is_none_or(|n| !self.continues(m, n));
         let service = m.kind == "service";
-        let saved = self.chat_kind() == "saved";
         let group = self.chat_kind() == "group";
-        let ticks = if saved && !service {
-            // Saved Messages are always read.
-            2
-        } else if m.outgoing && !service && self.chat_kind() != "channel" {
-            if m.id <= self.read_outbox() { 2 } else { 1 }
-        } else {
-            0
-        };
+        let ticks = message_ticks(m, self.read_outbox(), self.chat_kind());
         // Each album caption keeps its formatting at its new UTF-16 offset.
         let mut text = String::new();
         let mut entities = Vec::new();
@@ -1529,10 +1521,10 @@ impl App {
             text.push_str(&part.text);
             offset += part.text.encode_utf16().count() as i32;
         }
-        // A label only for what is not drawn as a picture (files, voice…).
+        // A label only for what is not drawn as a picture (files, voice, poll…).
         let label = parts
             .iter()
-            .find(|p| !pictures::has_picture(p) && !audio::is_track(p) && !files::is_file(p))
+            .find(|p| !pictures::has_picture(p) && !audio::is_track(p) && !files::is_file(p) && p.poll.is_none())
             .and_then(|p| format::kind_label(&p.kind))
             .unwrap_or_default();
         // What Oxigram cannot draw (paid posts, stories, giveaways…): say so,
@@ -1573,11 +1565,13 @@ impl App {
         };
         let replies = if group { m.comments } else { 0 };
         let comments = if self.chat_kind() == "channel" { comments_text(m.comments) } else { String::new() };
+        let views_text = if m.views > 0 { format::compact_count(m.views) } else { String::new() };
+        let (has_poll, poll_kind, poll_question, poll_options, poll_footer) = poll_view(m.poll.as_ref());
         let time = format::time(m.date);
-        let meta_pad = if track.kind > 0 || text.is_empty() || has_reactions || m.web.is_some() || !comments.is_empty() {
+        let meta_pad = if track.kind > 0 || text.is_empty() || has_reactions || m.web.is_some() || !comments.is_empty() || has_poll {
             String::new()
         } else {
-            meta_pad(&time, m.edited, ticks > 0, replies)
+            meta_pad(&time, m.edited, ticks > 0, replies, &views_text)
         };
         let rich_pad = markdown
             .filter(|_| !meta_pad.is_empty())
@@ -1593,6 +1587,12 @@ impl App {
             media_link: media_link.into(),
             buttons: buttons::rows(m),
             comments_text: comments.into(),
+            views_text: views_text.into(),
+            has_poll,
+            poll_kind,
+            poll_question,
+            poll_options,
+            poll_footer,
             replies,
             meta_pad: meta_pad.into(),
             track: track.kind,
@@ -1934,7 +1934,7 @@ mod latin_shortcut_tests {
 /// they are not trailing blanks the line breaker would hang.
 // ponytail: widths are estimated per character (13px UI font, no-break space
 // ~3.4px); measure the Meta row if a font change makes the gap visibly off.
-fn meta_pad(time: &str, edited: bool, ticks: bool, replies: i32) -> String {
+fn meta_pad(time: &str, edited: bool, ticks: bool, replies: i32, views: &str) -> String {
     let mut chars = time.chars().count();
     if edited {
         chars += tr!("edited ").chars().count();
@@ -1946,5 +1946,172 @@ fn meta_pad(time: &str, edited: bool, ticks: bool, replies: i32) -> String {
     if replies > 0 {
         px += 20.0 + 7.0 * replies.to_string().len() as f32;
     }
+    if !views.is_empty() {
+        px += 20.0 + 7.0 * views.chars().count() as f32;
+    }
     format!(" {}\u{2060}", "\u{a0}".repeat((px / 3.4).ceil() as usize))
+}
+
+/// Maps `MessageRow.send_state` and outbox read cursor to the Slint `ticks`
+/// value: 0 none, 1 sent, 2 read, 3 pending (clock), 4 failed ("!").
+fn message_ticks(m: &MessageRow, read_outbox: i32, chat_kind: &str) -> i32 {
+    if m.kind == "service" {
+        return 0;
+    }
+    if m.outgoing || chat_kind == "saved" {
+        match m.send_state {
+            SendState::Pending => return 3,
+            SendState::Failed => return 4,
+            SendState::Sent => {}
+        }
+    }
+    if chat_kind == "saved" {
+        // Saved Messages are always read.
+        2
+    } else if m.outgoing && chat_kind != "channel" {
+        if m.id <= read_outbox { 2 } else { 1 }
+    } else {
+        0
+    }
+}
+
+/// Converts optional `PollData` into the Slint poll card properties.
+fn poll_view(poll: Option<&PollData>) -> (bool, SharedString, SharedString, ModelRc<PollOptionItem>, SharedString) {
+    let Some(poll) = poll else {
+        return (false, SharedString::new(), SharedString::new(), ModelRc::default(), SharedString::new());
+    };
+    let kind = match (poll.quiz, poll.closed) {
+        (true, true) => oxigram_core::tr!("Closed quiz"),
+        (true, false) => oxigram_core::tr!("Quiz"),
+        (false, true) => oxigram_core::tr!("Closed poll"),
+        (false, false) => oxigram_core::tr!("Poll"),
+    };
+    let total = poll
+        .total_voters
+        .unwrap_or_else(|| poll.options.iter().filter_map(|o| o.result.as_ref().and_then(|r| r.voters)).sum());
+    let options: Vec<PollOptionItem> = poll
+        .options
+        .iter()
+        .map(|opt| {
+            let result = opt.result.as_ref();
+            let has_result = result.is_some_and(|r| r.voters.is_some() || r.chosen || r.correct);
+            let voters_count = result.and_then(|r| r.voters);
+            let fraction = voters_count
+                .map(|v| if total > 0 { (v as f32 / total as f32).clamp(0.0, 1.0) } else { 0.0 })
+                .unwrap_or(0.0);
+            let percent = voters_count
+                .map(|_| format!("{}%", (fraction * 100.0).round() as i32))
+                .unwrap_or_default();
+            let voters = voters_count.map(format::compact_count).unwrap_or_default();
+            PollOptionItem {
+                text: opt.text.as_str().into(),
+                voters: voters.into(),
+                percent: percent.into(),
+                fraction,
+                has_result,
+                chosen: result.is_some_and(|r| r.chosen),
+                correct: result.is_some_and(|r| r.correct),
+            }
+        })
+        .collect();
+    let footer = poll
+        .total_voters
+        .map(|n| oxigram_core::trn!("{n} vote", "{n} votes", n))
+        .unwrap_or_default();
+    (
+        true,
+        kind.into(),
+        poll.question.as_str().into(),
+        ModelRc::new(VecModel::from(options)),
+        footer.into(),
+    )
+}
+
+#[cfg(test)]
+mod message_render_tests {
+    use super::{message_ticks, poll_view};
+    use oxigram_core::store::chats::{PollData, PollOption, PollOptionResult, SendState};
+    use slint::Model;
+
+    fn sample_row(outgoing: bool, send_state: SendState) -> super::MessageRow {
+        super::MessageRow {
+            id: 10,
+            peer_id: 1,
+            sender_id: None,
+            sender_name: String::new(),
+            sender_photo: None,
+            unread_mention: false,
+            sender_rank: String::new(),
+            date: 0,
+            text: String::new(),
+            kind: "text".into(),
+            special_media: None,
+            outgoing,
+            edited: false,
+            send_state,
+            image_w: 0,
+            image_h: 0,
+            file_name: String::new(),
+            file_size: 0,
+            playable: false,
+            duration: 0,
+            waveform: Vec::new(),
+            track: String::new(),
+            grouped_id: None,
+            reactions: Vec::new(),
+            reply_to_id: None,
+            comments: 0,
+            views: 0,
+            entities: Vec::new(),
+            web: None,
+            buttons: Vec::new(),
+            poll: None,
+        }
+    }
+
+    #[test]
+    fn send_state_maps_to_ticks_codes() {
+        assert_eq!(message_ticks(&sample_row(true, SendState::Pending), 100, "user"), 3);
+        assert_eq!(message_ticks(&sample_row(true, SendState::Failed), 100, "user"), 4);
+        assert_eq!(message_ticks(&sample_row(true, SendState::Sent), 10, "user"), 2);
+        assert_eq!(message_ticks(&sample_row(true, SendState::Sent), 5, "user"), 1);
+        assert_eq!(message_ticks(&sample_row(false, SendState::Sent), 100, "user"), 0);
+        assert_eq!(message_ticks(&sample_row(true, SendState::Pending), 100, "saved"), 3);
+        assert_eq!(message_ticks(&sample_row(true, SendState::Sent), 0, "saved"), 2);
+    }
+
+    #[test]
+    fn poll_view_populates_options_and_percentages() {
+        let poll = PollData {
+            question: "Best language?".into(),
+            options: vec![
+                PollOption {
+                    text: "Rust".into(),
+                    result: Some(PollOptionResult { voters: Some(3), chosen: true, correct: true }),
+                },
+                PollOption {
+                    text: "Other".into(),
+                    result: Some(PollOptionResult { voters: Some(1), chosen: false, correct: false }),
+                },
+            ],
+            total_voters: Some(4),
+            closed: true,
+            multiple_choice: false,
+            quiz: true,
+            revoting_disabled: true,
+        };
+        let (has, kind, question, options, footer) = poll_view(Some(&poll));
+        assert!(has);
+        assert!(!kind.is_empty());
+        assert_eq!(question, "Best language?");
+        assert_eq!(options.row_count(), 2);
+        let first = options.row_data(0).unwrap();
+        assert_eq!(first.text, "Rust");
+        assert_eq!(first.percent, "75%");
+        assert_eq!(first.voters, "3");
+        assert!(first.has_result);
+        assert!(first.chosen);
+        assert!(first.correct);
+        assert!(!footer.is_empty());
+    }
 }

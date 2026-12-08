@@ -56,7 +56,9 @@ OXIGRAM_HOME="$tray_preview_root/home" XDG_DATA_HOME="$tray_preview_root/data" c
 
 ![Prévia sintética do menu da bandeja](screenshots/tray-menu.png)
 
-Na execução conectada, o menu restaura a janela, silencia ou reativa todas as notificações, bloqueia um perfil protegido e encerra o cliente. Se a bandeja não iniciar, fechar a janela continua encerrando o aplicativo.
+Na execução conectada, o menu restaura a janela, silencia ou reativa todas as notificações, marca todas as conversas como lidas, bloqueia um perfil protegido e encerra o cliente. Se a bandeja não iniciar, fechar a janela continua encerrando o aplicativo.
+
+O ícone mostra o total de não lidas da lista de conversas: um selo vermelho com a contagem é pintado sobre o ícone (e o mesmo número aparece como rótulo nos painéis que exibem rótulos do AppIndicator), e o tooltip vira "Oxigram — N não lidas"; como o AppIndicator no Linux ignora tooltips, o selo é o que garante a leitura ali. Clicar no corpo de uma notificação de mensagem abre o aplicativo na conversa de origem, rolando até a mensagem nova — o caminho usa a ação "default" do freedesktop, então depende do daemon honrar ações (GNOME Shell, por exemplo, ignora e apenas fecha o aviso).
 
 ## Histórico local
 

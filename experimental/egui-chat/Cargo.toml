@@ -41,14 +41,24 @@ gstreamer = "0.25"
 gstreamer-app = "0.25"
 gstreamer-video = "0.25"
 tempfile = "3"
+# Video stickers (webm/VP9 + alpha): raw bindings over the system libav
+# libraries — the same engine tdesktop uses. Pinned to the ffmpeg major the
+# app builds against (9.1 on Arch today); only the demux/decode/scale
+# libraries are linked (no devices, filters or audio resampling). Needs
+# `pkg-config` and `libclang` at build time (both in Arch's base tools).
+ffmpeg-sys-next = { version = "=9.1.1", optional = true, default-features = false, features = ["avformat", "avcodec", "swscale"] }
 
 [dev-dependencies]
 tempfile = "3"
 
 [features]
 # Enables the existing Linux video backend from native/.
-default = ["gstreamer"]
+default = ["gstreamer", "webm-stickers"]
 gstreamer = []
+# Webm (VP9 + alpha) stickers decode in-process via the system libav. Off
+# means the module compiles to a stub that keeps webm stickers on their
+# static preview.
+webm-stickers = ["dep:ffmpeg-sys-next"]
 
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Registry"] }

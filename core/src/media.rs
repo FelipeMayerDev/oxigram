@@ -478,6 +478,81 @@ fn pick_thumb(sizes: &[tl::enums::PhotoSize]) -> Option<(String, i32, i32)> {
     fitting.or(smallest)
 }
 
+/// Byte counts of the media cache grouped by content type, as shown in the
+/// storage settings. `other` covers avatars, custom emoji, picker downloads
+/// and anything not matching the markers below, so the types always sum to
+/// the size `Telegram::cache_size` reports.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CacheUsage {
+    pub photos: u64,
+    pub videos: u64,
+    pub documents: u64,
+    pub audio: u64,
+    pub stickers: u64,
+    pub other: u64,
+}
+
+impl CacheUsage {
+    pub fn total(self) -> u64 {
+        self.photos + self.videos + self.documents + self.audio + self.stickers + self.other
+    }
+}
+
+/// Walks `cache_dir` (the root passed to [`crate::tg::Telegram::new`]) once,
+/// grouping every file by the directory and extension markers the download
+/// paths use: `messages/` holds image thumbnails, `files/` holds originals
+/// named by their real extension, everything else (avatars, emoji, picker)
+/// counts as `other`. Static and video stickers cannot be told apart from
+/// photos and videos by name alone, so only `.tgs` files are counted as
+/// stickers; in-progress `.part` files are skipped.
+pub fn cache_usage(cache_dir: &Path) -> CacheUsage {
+    fn walk(dir: &Path, usage: &mut CacheUsage) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let path = entry.path();
+            if meta.is_dir() {
+                walk(&path, usage);
+                continue;
+            }
+            let extension = path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .map(str::to_ascii_lowercase);
+            if extension.as_deref() == Some("part") {
+                // An interrupted download still being written.
+                continue;
+            }
+            let bytes = meta.len();
+            match dir.file_name().and_then(|name| name.to_str()) {
+                // Message pictures are always image thumbnails (jpg/webp).
+                Some("messages") => usage.photos += bytes,
+                Some("files") => match extension.as_deref() {
+                    Some("tgs") | Some("lottie") => usage.stickers += bytes,
+                    Some(
+                        "mp4" | "webm" | "mov" | "mkv" | "avi" | "m4v" | "3gp",
+                    ) => usage.videos += bytes,
+                    Some("mp3" | "ogg" | "oga" | "m4a" | "wav" | "opus" | "flac") => {
+                        usage.audio += bytes
+                    }
+                    Some("jpg" | "jpeg" | "png" | "webp" | "heic" | "gif") => {
+                        usage.photos += bytes
+                    }
+                    _ => usage.documents += bytes,
+                },
+                _ => usage.other += bytes,
+            }
+        }
+    }
+    let mut usage = CacheUsage::default();
+    walk(cache_dir, &mut usage);
+    usage
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -513,5 +588,34 @@ mod tests {
 
         // Inline-only previews cannot be requested from the server.
         assert_eq!(pick_thumb(&[stripped]), None);
+    }
+
+    #[test]
+    fn groups_cache_files_by_type_markers() {
+        let root = std::env::temp_dir().join(format!("oxigram-cache-usage-{}", std::process::id()));
+        for (dir, name) in [
+            ("messages", "77_1.jpg"),
+            ("messages", "77_2.webp"),
+            ("files", "77_3.mp4"),
+            ("files", "77_4.tgs"),
+            ("files", "77_5.wav"),
+            ("files", "77_6.pdf"),
+            ("files", "77_7.jpg.part"),
+            ("avatars", "77_8.jpg"),
+        ] {
+            let dir = root.join(dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join(name), [0u8; 10]).unwrap();
+        }
+
+        let usage = cache_usage(&root);
+        assert_eq!(usage.photos, 20);
+        assert_eq!(usage.videos, 10);
+        assert_eq!(usage.stickers, 10);
+        assert_eq!(usage.audio, 10);
+        assert_eq!(usage.documents, 10);
+        assert_eq!(usage.other, 10);
+        assert_eq!(usage.total(), 70);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }

@@ -25754,7 +25754,7 @@ impl CacheChat {
             ui,
             menu_rect,
             "chat-menu",
-            Icon::More,
+            Icon::MoreVertical,
             colors.menu_icon_fg,
             true,
         );
@@ -25846,6 +25846,26 @@ impl CacheChat {
                 }
             }
             right_edge = info_rect.left() - 2.0;
+
+            if selected_dialog.as_ref().is_some_and(|row| row.kind == "user") {
+                let call_rect = Rect::from_min_size(
+                    pos2(right_edge - btn_size, btn_y),
+                    vec2(btn_size, btn_size),
+                );
+                // ponytail: calls are not implemented, so this is a disabled placeholder.
+                appearance::on_hover_text(
+                    icon_button(
+                        ui,
+                        call_rect,
+                        "chat-call",
+                        Icon::Call,
+                        colors.menu_icon_fg,
+                        false,
+                    ),
+                    "Chamadas ainda não são suportadas",
+                );
+                right_edge = call_rect.left() - 2.0;
+            }
 
             let wallpaper_rect = Rect::from_min_size(
                 pos2(right_edge - btn_size, btn_y),
@@ -27309,6 +27329,17 @@ impl CacheChat {
         let colors = theme.colors;
         let is_v2 = crate::theme::is_visual_v2(ui.ctx());
         if is_v2 {
+            if self.peer.is_none() {
+                // Web K shows only the wallpaper plus a small hint pill, no topbar.
+                crate::bubble::paint_date_pill(
+                    ui.painter(),
+                    ui.max_rect().center().x,
+                    ui.max_rect().center().y,
+                    "Selecione uma conversa",
+                    theme,
+                );
+                return;
+            }
             if !self.conversation_header_v2(ui, show_back, can_open_info) {
                 return;
             }
@@ -28047,10 +28078,16 @@ impl CacheChat {
             first_visible_date = visible_rows
                 .clone()
                 .filter(|index| !self.layout[*index].is_hidden())
-                .filter_map(|index| self.history.get(index))
-                .find_map(|row| {
-                    crate::bubble::local_date(row.date).map(crate::rich_text::format_day_pill)
-                });
+                .find_map(|index| {
+                    let row = self.history.get(index)?;
+                    // The inline pill of the first row is still fully on screen: it is
+                    // the one date shown (Web K), so skip the sticky duplicate.
+                    if self.layout[index].day.is_some() && self.offsets[index] >= viewport.min.y {
+                        return Some(None);
+                    }
+                    Some(crate::bubble::local_date(row.date).map(crate::rich_text::format_day_pill))
+                })
+                .flatten();
             #[cfg(target_os = "linux")]
             {
                 self.music_queue.update_visibility(
@@ -31168,6 +31205,25 @@ mod tests {
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false,
         )
+    }
+
+    #[test]
+    fn visual_v2_without_open_chat_draws_no_topbar() {
+        let ctx = egui::Context::default();
+        let mut app = make_visual_v2_test_app(&ctx, true, true);
+        app.peer = None;
+        let raw_input = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            ctx.run_ui(raw_input.clone(), |ui| {
+                egui::CentralPanel::default()
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |ui| app.conversation(ui, false, true));
+            });
+        }
+        assert!(ctx.data(|d| d.get_temp::<Rect>(v2_topbar_rect_id(None))).is_none());
     }
 
     #[test]

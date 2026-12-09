@@ -79,6 +79,8 @@ pub enum Icon {
     SkipPrevious,
     SkipNext,
     Paperclip,
+    Call,
+    MoreVertical,
 }
 
 #[derive(Clone, Default)]
@@ -168,6 +170,12 @@ fn source(icon: Icon) -> Option<Source> {
         Icon::Poll => Svg(svg!("poll/general/outline_poll_add.svg")),
         Icon::Contact => Svg(svg!("chat/large_user_tag.svg")),
         Icon::Refresh => Svg(svg!("chat/refresh.svg")),
+        Icon::Call => Svg(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#ffffff" d="M6.6 10.8c1.4 2.8 3.8 5.1 6.6 6.6l2.2-2.2c.3-.3.7-.4 1-.2 1.1.4 2.3.6 3.6.6.6 0 1 .4 1 1V20c0 .6-.4 1-1 1C10.6 21 3 13.4 3 4c0-.6.4-1 1-1h3.5c.6 0 1 .4 1 1 0 1.3.2 2.5.6 3.6.1.3 0 .7-.2 1z"/></svg>"##,
+        ),
+        Icon::MoreVertical => Svg(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="#ffffff"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></g></svg>"##,
+        ),
         Icon::Paperclip => Svg(
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>"##,
         ),

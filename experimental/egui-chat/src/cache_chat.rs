@@ -1511,6 +1511,9 @@ enum Request {
         key: MediaKey,
         original: bool,
     },
+    /// Chat-list preview thumbnail: decoded from media already on disk only,
+    /// so the list never competes with bubbles for downloads.
+    PreviewImage(MediaKey),
     /// Resolves the discussion group of a channel post via
     /// `chats::discussion`: (discussion chat, thread-root message).
     Discussion {
@@ -2033,6 +2036,7 @@ enum Update {
         rows: Result<Vec<MessageRow>, String>,
     },
     Image(MediaKey, Option<ColorImage>),
+    PreviewImage(MediaKey, Option<ColorImage>),
     Avatar((i64, i64), Option<ColorImage>),
     PickedAttachment {
         peer: i64,
@@ -5044,6 +5048,13 @@ fn worker(
                         .ok()
                         .and_then(|profile| thumbnail(&profile.media, key, original)),
                 ),
+                Request::PreviewImage(key) => Update::PreviewImage(
+                    key,
+                    profile
+                        .as_ref()
+                        .ok()
+                        .and_then(|profile| thumbnail(&profile.media, key, false)),
+                ),
             };
             if !publish(update) {
                 break;
@@ -6414,6 +6425,17 @@ fn online_worker(
                     sink.publish(Update::Image(key, image));
                 });
             }
+            Request::PreviewImage(key) => {
+                let root = profile.media.clone();
+                let sink = sink.clone();
+                runtime.spawn(async move {
+                    let image = tokio::task::spawn_blocking(move || thumbnail(&root, key, false))
+                        .await
+                        .ok()
+                        .flatten();
+                    sink.publish(Update::PreviewImage(key, image));
+                });
+            }
             #[cfg(target_os = "linux")]
             Request::Clip(key) => {
                 let sink = sink.clone();
@@ -7022,7 +7044,7 @@ impl Pictures {
         if !self.entries.contains_key(&key)
             && self.pending.len() < THUMB_IN_FLIGHT
             && !self.pending.contains(&key)
-            && request.send(Request::Image { key, original: false }).is_ok()
+            && request.send(Request::PreviewImage(key)).is_ok()
         {
             self.pending.push(key);
         }
@@ -13434,12 +13456,8 @@ impl CacheChat {
                         );
                     }
                 }
-                Update::Image(key, image) => {
-                    if self.previews.pending.contains(&key) {
-                        self.previews.finish(ctx, key, image.clone());
-                    }
-                    self.pictures.finish(ctx, key, image)
-                }
+                Update::Image(key, image) => self.pictures.finish(ctx, key, image),
+                Update::PreviewImage(key, image) => self.previews.finish(ctx, key, image),
                 Update::DownloadProgress(key, received) => {
                     if let Some(received) = received {
                         self.download_progress

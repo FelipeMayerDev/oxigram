@@ -333,6 +333,29 @@ pub fn wallpaper_texture(ctx: &Context, index: u8) -> TextureHandle {
     )
 }
 
+/// The default doodle as a full-strength alpha mask (the bundled PNG peaks at
+/// alpha 17), so Web A's gradient tint shows at its sampled colors. Cached in ctx.
+pub fn wallpaper_mask_texture(ctx: &Context) -> TextureHandle {
+    let id = eframe::egui::Id::new("oxigram-wallpaper-mask");
+    if let Some(texture) = ctx.data(|d| d.get_temp::<TextureHandle>(id)) {
+        return texture;
+    }
+    let mut image = image::load_from_memory(include_bytes!("../assets/pattern.png"))
+        .expect("bundled Oxigram wallpaper")
+        .into_rgba8();
+    let max_alpha = image.pixels().map(|p| p.0[3]).max().unwrap_or(0).max(1) as u32;
+    for p in image.pixels_mut() {
+        p.0 = [255, 255, 255, (p.0[3] as u32 * 255 / max_alpha) as u8];
+    }
+    let texture = ctx.load_texture(
+        "Oxigram wallpaper mask",
+        ColorImage::from_rgba_unmultiplied([360, 360], image.as_raw()),
+        TextureOptions::LINEAR_REPEAT,
+    );
+    ctx.data_mut(|d| d.insert_temp(id, texture.clone()));
+    texture
+}
+
 /// Draws the history background: solid tones always, patterns only while the
 /// wallpaper toggle is on, dimmed by the theme's translucent scrim so bubbles
 /// stay readable over the tiled shapes.

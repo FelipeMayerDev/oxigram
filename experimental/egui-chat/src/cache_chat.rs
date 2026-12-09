@@ -26702,7 +26702,10 @@ impl CacheChat {
         if self.wallpaper_index == 0 {
             // Web A: the doodle is tinted by a vertical multi-stop gradient.
             let stops = crate::visual_v2::wallpaper_gradient(night);
-            let mut mesh = egui::Mesh::with_texture(texture.id());
+            let mask = appearance::wallpaper_mask_texture(ui.ctx());
+            let mut mesh = egui::Mesh::with_texture(mask.id());
+            // Web A dims the doodle so it reads as texture, not foreground.
+            let tint = |c: Color32| c.gamma_multiply(0.6);
             for w in stops.windows(2) {
                 let (y0, c0) = w[0];
                 let (y1, c1) = w[1];
@@ -26718,7 +26721,7 @@ impl CacheChat {
                     (strip.right_bottom(), uv.right(), y1, c1),
                     (strip.left_bottom(), uv.left(), y1, c1),
                 ] {
-                    mesh.vertices.push(egui::epaint::Vertex { pos, uv: pos2(u, v(y)), color: c });
+                    mesh.vertices.push(egui::epaint::Vertex { pos, uv: pos2(u, v(y)), color: tint(c) });
                 }
                 mesh.indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
             }
@@ -32413,7 +32416,8 @@ impl CacheChat {
         let prev_active = ui.visuals().widgets.active.fg_stroke;
         ui.visuals_mut().widgets.hovered.fg_stroke = egui::Stroke::NONE;
         ui.visuals_mut().widgets.active.fg_stroke = egui::Stroke::NONE;
-        let list = egui::Panel::left("chat-list-v2")
+        // ponytail: id bumped so widths persisted before the 446px Web A default reset once.
+        let list = egui::Panel::left("chat-list-v2-weba")
             .default_size(default_panel)
             .size_range(min_panel..=max_panel)
             .resizable(true)
@@ -32423,8 +32427,9 @@ impl CacheChat {
                 ui.visuals_mut().widgets.hovered.fg_stroke = prev_hovered;
                 ui.visuals_mut().widgets.active.fg_stroke = prev_active;
                 let card_rect = ui.max_rect();
+                // Unclipped: the panel clip cut the shadow into a square strip below the card.
                 crate::visual_v2::soft_shadow_rect(
-                    ui.painter(),
+                    &ui.painter().with_clip_rect(ui.ctx().content_rect()),
                     card_rect,
                     radius,
                     if crate::theme::night(ui.ctx()) { 122 } else { theme.colors.shell_shadow_fg.a() },

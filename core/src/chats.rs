@@ -2466,6 +2466,79 @@ pub async fn who_reacted(
         .collect())
 }
 
+/// Who read an own message in a small group (`messages.getMessageReadParticipants`),
+/// with the read time in `date`, most recent first. Names and photo ids come from
+/// one `users.getUsers` over the readers the session can resolve; the rest keep an
+/// empty name (the caller shows a fallback).
+pub async fn read_participants(
+    tg: &Telegram,
+    peer_id: i64,
+    message_id: i32,
+) -> Result<Vec<cache::ReactionPeer>, UiError> {
+    let handles = tg.handles().await?;
+    let peer = resolve_peer(&handles, peer_id).await?;
+    let dates = handles
+        .client
+        .invoke(&tl::functions::messages::GetMessageReadParticipants {
+            peer: (&peer).into(),
+            msg_id: message_id,
+        })
+        .await?;
+    let mut inputs = Vec::new();
+    for tl::enums::ReadParticipantDate::Date(read) in &dates {
+        if let Some(user) = PeerId::user(read.user_id)
+            && let Ok(Some(user_ref)) = handles.session.peer_ref(user).await
+        {
+            inputs.push((&user_ref).into());
+        }
+    }
+    let users = if inputs.is_empty() {
+        Vec::new()
+    } else {
+        handles
+            .client
+            .invoke(&tl::functions::users::GetUsers { id: inputs })
+            .await
+            .unwrap_or_default()
+    };
+    let mut peers: Vec<cache::ReactionPeer> = dates
+        .iter()
+        .filter_map(|tl::enums::ReadParticipantDate::Date(read)| {
+            let id = dialog_id(PeerId::user(read.user_id)?);
+            let (name, photo_id) = users
+                .iter()
+                .find_map(|user| match user {
+                    tl::enums::User::User(user) if user.id == read.user_id => Some((
+                        [user.first_name.as_deref(), user.last_name.as_deref()]
+                            .into_iter()
+                            .flatten()
+                            .filter(|part| !part.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                        match user.photo.as_ref() {
+                            Some(tl::enums::UserProfilePhoto::Photo(photo)) => {
+                                photo.photo_id.to_string()
+                            }
+                            _ => String::new(),
+                        },
+                    )),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            Some(cache::ReactionPeer {
+                peer_id: id,
+                name,
+                photo_id,
+                emoji: String::new(),
+                mine: false,
+                date: i64::from(read.date),
+            })
+        })
+        .collect();
+    peers.sort_by(|a, b| b.date.cmp(&a.date));
+    Ok(peers)
+}
+
 /// The reactions under a message, most popular first (Telegram's order).
 pub fn reactions(raw: Option<&tl::enums::MessageReactions>) -> Vec<cache::Reaction> {
     let Some(tl::enums::MessageReactions::Reactions(raw)) = raw else {

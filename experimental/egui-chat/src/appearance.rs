@@ -54,6 +54,16 @@ pub fn configure(ctx: &Context, fonts: &mut egui::FontDefinitions) {
         .entry(FontFamily::Proportional)
         .or_default()
         .insert(0, "Oxigram Regular".into());
+    // Colour emoji (Web K look): needs epaint's `color_fonts`. Appended last so text
+    // stays Open Sans and only emoji fall through. ponytail: system font only (Linux
+    // path); bundling a ~10 MB font or an image atlas is the upgrade if other OSes need it.
+    if let Some(bytes) = ["/usr/share/fonts/noto/NotoColorEmoji.ttf", "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf", "/usr/share/fonts/google-noto-color-emoji-fonts/Noto-COLRv1.ttf"]
+        .into_iter()
+        .find_map(|path| std::fs::read(path).ok())
+    {
+        fonts.font_data.insert("Oxigram Color Emoji".into(), egui::FontData::from_owned(bytes).into());
+        fonts.families.entry(FontFamily::Proportional).or_default().insert(1, "Oxigram Color Emoji".into());
+    }
     let mut bold = fonts.families[&FontFamily::Proportional].clone();
     bold.insert(0, STRONG.into());
     fonts.families.insert(FontFamily::Name(STRONG.into()), bold);

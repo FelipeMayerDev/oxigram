@@ -645,11 +645,41 @@ pub fn format_dialog_date(unix: i64) -> String {
     if unix <= 0 {
         return String::new();
     }
-    let date = date.with_timezone(&Local);
-    if date.date_naive() == Local::now().date_naive() {
-        format_clock(date)
+    dialog_date_at(date.with_timezone(&Local), Local::now(), format_locale())
+}
+
+/// tdesktop's chat-list rule: today → clock, last 7 days → weekday,
+/// same year → day + short month, older → numeric date with year.
+fn dialog_date_at(date: DateTime<Local>, now: DateTime<Local>, locale: FormatLocale) -> String {
+    const EN_DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    const PT_DAYS: [&str; 7] = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"];
+    const EN_MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    const PT_MONTHS: [&str; 12] = [
+        "jan.", "fev.", "mar.", "abr.", "mai.", "jun.", "jul.", "ago.", "set.", "out.", "nov.",
+        "dez.",
+    ];
+    let (day, today) = (date.date_naive(), now.date_naive());
+    let age = (today - day).num_days();
+    if age == 0 {
+        return date.format(if locale.twelve_hour_clock { "%-I:%M %p" } else { "%H:%M" }).to_string();
+    }
+    let days = if locale.english { EN_DAYS } else { PT_DAYS };
+    let months = if locale.english { EN_MONTHS } else { PT_MONTHS };
+    if (1..7).contains(&age) {
+        days[day.weekday().num_days_from_monday() as usize].to_owned()
+    } else if day.year() == today.year() && age > 0 {
+        let month = months[day.month0() as usize];
+        if locale.month_first {
+            format!("{month} {}", day.day())
+        } else {
+            format!("{} {month}", day.day())
+        }
+    } else if locale.month_first {
+        date.format("%-m/%-d/%y").to_string()
     } else {
-        format_short_date(date)
+        date.format("%d/%m/%Y").to_string()
     }
 }
 
@@ -735,6 +765,23 @@ mod tests {
     use super::*;
     use eframe::egui::text::FontFamily;
     use crate::theme::DEFAULT_THEME;
+
+    #[test]
+    fn dialog_date_follows_tdesktop_rule() {
+        use chrono::TimeZone;
+        let at = |y, m, d, h| Local.with_ymd_and_hms(y, m, d, h, 52, 0).unwrap();
+        let now = at(2026, 12, 9, 12); // Wednesday
+        let pt = FormatLocale::portuguese();
+        let en = FormatLocale::from_tag("en_US.UTF-8");
+        assert_eq!(dialog_date_at(at(2026, 12, 9, 8), now, pt), "08:52");
+        assert_eq!(dialog_date_at(at(2026, 12, 9, 8), now, en), "8:52 AM");
+        assert_eq!(dialog_date_at(at(2026, 12, 7, 8), now, pt), "seg");
+        assert_eq!(dialog_date_at(at(2026, 12, 7, 8), now, en), "Mon");
+        assert_eq!(dialog_date_at(at(2026, 12, 2, 8), now, pt), "2 dez.");
+        assert_eq!(dialog_date_at(at(2026, 12, 2, 8), now, en), "Dec 2");
+        assert_eq!(dialog_date_at(at(2025, 12, 2, 8), now, pt), "02/12/2025");
+        assert_eq!(dialog_date_at(at(2025, 12, 2, 8), now, en), "12/2/25");
+    }
 
     #[test]
     fn clock_is_24h_except_us_style_locales() {

@@ -130,18 +130,18 @@ impl WebV2Metrics {
         avatar_topbar: 40.0,
         avatar_bubble: 34.0,
         topbar_height: 48.0,
-        topbar_radius: 24.0,
+        topbar_radius: 32.0,
         pinned_radius: 16.0,
-        chat_max_width: 696.0,
+        chat_max_width: 760.0,
         composer_height: 48.0,
         composer_radius: 24.0,
         composer_btn_size: 40.0,
         go_down_size: 48.0,
         fab_size: 54.0,
         bubble_radius_large: 15.0,
-        bubble_radius_small: 5.0,
-        date_pill_height: 29.0,
-        date_pill_radius: 14.0,
+        bubble_radius_small: 6.0,
+        date_pill_height: 25.0,
+        date_pill_radius: 13.0,
         menu_width: 212.0,
         menu_radius: 16.0,
         menu_row_height: 32.0,
@@ -232,9 +232,9 @@ const WEB_V2_THEME_METRICS: Metrics = Metrics {
     search_radius: 22.0,
     bubble_max_width: 480.0,
     bubble_radius_large: 15.0,
-    bubble_radius_small: 5.0,
-    bubble_pad_x: 12.0,
-    bubble_pad_y: 8.0,
+    bubble_radius_small: 6.0,
+    bubble_pad_x: 8.0,
+    bubble_pad_y: 5.5,
     bubble_gap_grouped: 2.5,
     bubble_gap: 8.0,
     chat_avatar: 34.0,
@@ -287,8 +287,8 @@ pub const WEB_V2_NIGHT_THEME: Theme = Theme {
         history_text_out_fg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
         dialogs_text_fg: Color32::from_rgb(0xAA, 0xAA, 0xAA),
         dialogs_date_fg: Color32::from_rgb(0xAA, 0xAA, 0xAA),
-        msg_in_date_fg: Color32::from_rgb(0xAA, 0xAA, 0xAA),
-        msg_out_date_fg: Color32::from_rgba_unmultiplied_const(0xFF, 0xFF, 0xFF, 0x99),
+        msg_in_date_fg: Color32::from_rgba_unmultiplied_const(0xFF, 0xFF, 0xFF, 0x80),
+        msg_out_date_fg: Color32::from_rgba_unmultiplied_const(0xFF, 0xFF, 0xFF, 0xA6),
         window_active_text_fg: Color32::from_rgb(0x87, 0x74, 0xE1),
         window_bg_active: Color32::from_rgb(0x87, 0x74, 0xE1),
         active_button_bg: Color32::from_rgb(0x87, 0x74, 0xE1),
@@ -297,7 +297,7 @@ pub const WEB_V2_NIGHT_THEME: Theme = Theme {
         updating_bar_bg: Color32::from_rgb(0x2C, 0x2C, 0x2C),
         dialogs_draft_fg: Color32::from_rgb(0xFF, 0x59, 0x5A),
         msg_in_bg: Color32::from_rgb(0x21, 0x21, 0x21),
-        msg_out_bg: Color32::from_rgb(0x87, 0x74, 0xE1),
+        msg_out_bg: Color32::from_rgb(0x76, 0x6A, 0xC8),
         msg_in_bg_selected: Color32::from_rgb(0x29, 0x27, 0x30),
         reply_in_bg: Color32::from_rgb(0x29, 0x27, 0x30),
         reply_out_bg: Color32::from_rgba_unmultiplied_const(0xFF, 0xFF, 0xFF, 0x1A),
@@ -311,7 +311,7 @@ pub const WEB_V2_NIGHT_THEME: Theme = Theme {
         code_out_bg: Color32::from_rgba_unmultiplied_const(0x00, 0x00, 0x00, 0x33),
         spoiler_in_bg: Color32::from_rgb(0x37, 0x3E, 0x4E),
         spoiler_out_bg: Color32::from_rgb(0x6A, 0x5A, 0xC2),
-        msg_service_bg: Color32::from_rgba_unmultiplied_const(0x77, 0x30, 0x90, 0x66),
+        msg_service_bg: Color32::from_rgba_unmultiplied_const(0x00, 0x00, 0x00, 0x70),
         dialogs_unread_bg: Color32::from_rgb(0x87, 0x74, 0xE1),
         dialogs_unread_bg_muted: Color32::from_rgb(0x70, 0x75, 0x79),
         fab_bg: Color32::from_rgb(0x87, 0x74, 0xE1),
@@ -781,18 +781,18 @@ mod tests {
         assert_eq!(m.avatar_topbar, 40.0);
         assert_eq!(m.avatar_bubble, 34.0);
         assert_eq!(m.topbar_height, 48.0);
-        assert_eq!(m.topbar_radius, 24.0);
+        assert_eq!(m.topbar_radius, 32.0);
         assert_eq!(m.pinned_radius, 16.0);
-        assert_eq!(m.chat_max_width, 696.0);
+        assert_eq!(m.chat_max_width, 760.0);
         assert_eq!(m.composer_height, 48.0);
         assert_eq!(m.composer_radius, 24.0);
         assert_eq!(m.composer_btn_size, 40.0);
         assert_eq!(m.go_down_size, 48.0);
         assert_eq!(m.fab_size, 54.0);
         assert_eq!(m.bubble_radius_large, 15.0);
-        assert_eq!(m.bubble_radius_small, 5.0);
-        assert_eq!(m.date_pill_height, 29.0);
-        assert_eq!(m.date_pill_radius, 14.0);
+        assert_eq!(m.bubble_radius_small, 6.0);
+        assert_eq!(m.date_pill_height, 25.0);
+        assert_eq!(m.date_pill_radius, 13.0);
         assert_eq!(m.menu_width, 212.0);
         assert_eq!(m.menu_radius, 16.0);
         assert_eq!(m.menu_row_height, 32.0);
@@ -810,7 +810,7 @@ mod tests {
         let m = WebV2Metrics::DEFAULT;
         let wide = Rect::from_min_size(pos2(352.0, 0.0), vec2(1000.0, 760.0));
         let centered = v2_chat_column_rect(wide, &m);
-        assert_eq!(centered.width(), 696.0);
+        assert_eq!(centered.width(), 760.0);
         assert!((centered.center().x - wide.center().x).abs() < 1e-4);
         assert_eq!(centered.height(), 760.0);
 
@@ -837,7 +837,7 @@ mod tests {
         );
         assert_eq!(
             WEB_V2_NIGHT_THEME.colors.msg_out_bg,
-            Color32::from_rgb(0x87, 0x74, 0xE1)
+            Color32::from_rgb(0x76, 0x6A, 0xC8)
         );
         assert_eq!(
             WEB_V2_NIGHT_THEME.sidebar_icons.saved_avatar_top,

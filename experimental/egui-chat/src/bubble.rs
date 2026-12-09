@@ -16,8 +16,8 @@ use crate::{appearance::Icon, icons};
 pub const UNREAD_DIVIDER_HEIGHT: f32 = 30.0;
 
 /// Visual v2 (Telegram Web K) bubble drop shadow `rgba(16, 35, 47, 0.15)`.
-const V2_BUBBLE_SHADOW_RGB: (u8, u8, u8) = (16, 35, 47);
-const V2_BUBBLE_SHADOW_ALPHA: u8 = 38;
+const V2_BUBBLE_SHADOW_RGB: (u8, u8, u8) = (16, 16, 16);
+const V2_BUBBLE_SHADOW_ALPHA: u8 = 156;
 const V2_BUBBLE_SHADOW_OFFSET_Y: f32 = 1.0;
 const V2_BUBBLE_SHADOW_SPREAD: f32 = 2.0;
 
@@ -81,11 +81,9 @@ fn bubble_corners(
         let v2 = WebV2Metrics::from_theme(&theme);
         let r_lg = v2.bubble_radius_large.round() as u8;
         let r_sm = v2.bubble_radius_small.round() as u8;
-        let bottom_side = if tail {
-            if standalone_media { r_sm } else { 0 }
-        } else {
-            r_sm
-        };
+        // Web A: no SVG tail, the tail corner is just the small radius.
+        let _ = (tail, standalone_media);
+        let bottom_side = r_sm;
         if left_aligned {
             CornerRadius {
                 nw: if attached_top { r_sm } else { r_lg },
@@ -307,6 +305,7 @@ fn v2_bubble_tail_points(rect: Rect, right: bool) -> Vec<Pos2> {
 /// The tail region is star-shaped from `origin = (edge - dir, bottom)`, so fanning triangles
 /// from `origin` to each sampled Bezier point renders the true concave curve without overlap,
 /// plus a 0.5-pixel outer feather strip for crisp edges at any DPI.
+#[allow(dead_code)] // Web K curved tail; Web A draws none.
 fn paint_v2_bubble_tail(p: &egui::Painter, rect: Rect, right: bool, color: Color32) {
     if color.a() == 0 || !rect.is_positive() {
         return;
@@ -399,15 +398,7 @@ fn paint_v2_bubble_shadow(
         };
         p.rect_filled(shifted.expand(expand), expanded, color);
     }
-    if let Some(right) = tail_right {
-        let tail_alpha = (base_alpha * 0.55).round().clamp(1.0, 255.0) as u8;
-        paint_v2_bubble_tail(
-            p,
-            shifted,
-            right,
-            Color32::from_rgba_unmultiplied(r, g, b, tail_alpha),
-        );
-    }
+    let _ = tail_right;
 }
 
 /// tdesktop large link-preview geometry: the photo fills the bubble width,
@@ -3066,12 +3057,8 @@ impl Bubble {
                 paint_v2_bubble_shadow(p, rect, corners, self.tail.then_some(!self.left_aligned));
             }
             p.rect_filled(rect, corners, bubble_fill);
-            if self.tail {
-                if is_v2 {
-                    paint_v2_bubble_tail(p, rect, !self.left_aligned, bubble_fill);
-                } else {
-                    appearance::draw_bubble_tail(p, rect, !self.left_aligned, bubble_fill);
-                }
+            if self.tail && !is_v2 {
+                appearance::draw_bubble_tail(p, rect, !self.left_aligned, bubble_fill);
             }
 
             let inner_x = x + self.pad_x;
@@ -3943,7 +3930,7 @@ pub fn paint_date_pill(
     theme: Theme,
 ) {
     let is_v2 = theme::is_visual_v2(p.ctx());
-    let font = appearance::themed_font(
+    let mut font = appearance::themed_font(
         p.ctx(),
         if is_v2 {
             appearance::STYLE_CAPTION_STRONG
@@ -3951,6 +3938,9 @@ pub fn paint_date_pill(
             appearance::STYLE_CAPTION
         },
     );
+    if is_v2 {
+        font.size = 15.0; // Web A date separator: 15px / 500
+    }
     let galley = p.layout_no_wrap(label.to_owned(), font, theme.colors.window_fg_active);
     let pill = date_pill_geometry(galley.size(), is_v2, theme);
     let rect = Rect::from_center_size(pos2(center_x, center_y), pill.size);
@@ -4307,11 +4297,11 @@ mod tests {
         assert_eq!(history_column_width(1100.0, false, theme::DEFAULT_THEME), 1100.0);
 
         let v2_col = bubble_column_rect(wide, true, crate::visual_v2::WEB_V2_NIGHT_THEME);
-        assert_eq!(v2_col.width(), 696.0);
+        assert_eq!(v2_col.width(), 760.0);
         assert!((v2_col.center().x - wide.center().x).abs() < 1e-4);
         assert_eq!(
             history_column_width(1100.0, true, crate::visual_v2::WEB_V2_NIGHT_THEME),
-            696.0
+            760.0
         );
 
         let narrow = Rect::from_min_size(pos2(0.0, 0.0), vec2(500.0, 800.0));
@@ -4336,44 +4326,17 @@ mod tests {
         let v2 = crate::visual_v2::WEB_V2_NIGHT_THEME;
         let v1 = theme::DEFAULT_THEME;
 
-        // Visual v2: 15px large, 5px grouped, 0px tail corner.
-        assert_eq!(
-            bubble_corners(true, false, true, false, true, v2),
-            CornerRadius { nw: 15, ne: 15, sw: 0, se: 15 }
-        );
-        assert_eq!(
-            bubble_corners(false, false, true, false, true, v2),
-            CornerRadius { nw: 15, ne: 15, sw: 15, se: 0 }
-        );
-        assert_eq!(
-            bubble_corners(true, false, false, false, true, v2),
-            CornerRadius { nw: 15, ne: 15, sw: 5, se: 15 }
-        );
-        assert_eq!(
-            bubble_corners(true, true, false, false, true, v2),
-            CornerRadius { nw: 5, ne: 15, sw: 5, se: 15 }
-        );
-        assert_eq!(
-            bubble_corners(true, true, true, false, true, v2),
-            CornerRadius { nw: 5, ne: 15, sw: 0, se: 15 }
-        );
-        assert_eq!(
-            bubble_corners(false, false, false, false, true, v2),
-            CornerRadius { nw: 15, ne: 15, sw: 15, se: 5 }
-        );
-        assert_eq!(
-            bubble_corners(false, true, false, false, true, v2),
-            CornerRadius { nw: 15, ne: 5, sw: 15, se: 5 }
-        );
-        assert_eq!(
-            bubble_corners(false, true, true, false, true, v2),
-            CornerRadius { nw: 15, ne: 5, sw: 15, se: 0 }
-        );
-        // Standalone media has no drawn tail: the tail corner is the small radius.
-        assert_eq!(
-            bubble_corners(true, false, true, true, true, v2),
-            CornerRadius { nw: 15, ne: 15, sw: 5, se: 15 }
-        );
+        // Visual v2 (Web A): 15px large, 6px small corner, tail corner is also 6px (no SVG tail).
+        for (left, top, tail, media, want) in [
+            (true, false, true, false, CornerRadius { nw: 15, ne: 15, sw: 6, se: 15 }),
+            (false, false, true, false, CornerRadius { nw: 15, ne: 15, sw: 15, se: 6 }),
+            (true, false, false, false, CornerRadius { nw: 15, ne: 15, sw: 6, se: 15 }),
+            (true, true, false, false, CornerRadius { nw: 6, ne: 15, sw: 6, se: 15 }),
+            (false, true, true, false, CornerRadius { nw: 15, ne: 6, sw: 15, se: 6 }),
+            (true, false, true, true, CornerRadius { nw: 15, ne: 15, sw: 6, se: 15 }),
+        ] {
+            assert_eq!(bubble_corners(left, top, tail, media, true, v2), want);
+        }
 
         // Classic v1: 16px large, 6px small, untouched.
         assert_eq!(
@@ -4432,20 +4395,20 @@ mod tests {
 
         // Exact Web K Night/Day bubble & text/time colors.
         assert_eq!(night.colors.msg_in_bg, Color32::from_rgb(0x21, 0x21, 0x21));
-        assert_eq!(night.colors.msg_out_bg, Color32::from_rgb(0x87, 0x74, 0xE1));
+        assert_eq!(night.colors.msg_out_bg, Color32::from_rgb(0x76, 0x6A, 0xC8));
         assert_eq!(night.colors.history_text_out_fg, Color32::from_rgb(0xFF, 0xFF, 0xFF));
         assert_eq!(
             night.colors.msg_out_date_fg,
-            Color32::from_rgba_unmultiplied_const(0xFF, 0xFF, 0xFF, 0x99)
+            Color32::from_rgba_unmultiplied_const(0xFF, 0xFF, 0xFF, 0xA6)
         );
         assert_eq!(day.colors.msg_in_bg, Color32::from_rgb(0xFF, 0xFF, 0xFF));
         assert_eq!(day.colors.msg_out_bg, Color32::from_rgb(0xEE, 0xFF, 0xDE));
         assert_eq!(day.colors.history_text_out_fg, Color32::from_rgb(0x00, 0x00, 0x00));
         assert_eq!(day.colors.msg_out_date_fg, Color32::from_rgb(0x4F, 0xAE, 0x4E));
 
-        // Shadow matches rgba(16, 35, 47, 0.15).
-        assert_eq!(V2_BUBBLE_SHADOW_RGB, (16, 35, 47));
-        assert_eq!(V2_BUBBLE_SHADOW_ALPHA, 38);
+        // Web A shadow rgba(16, 16, 16, 0.61).
+        assert_eq!(V2_BUBBLE_SHADOW_RGB, (16, 16, 16));
+        assert_eq!(V2_BUBBLE_SHADOW_ALPHA, 156);
 
         // Outgoing reply quote box: rgba(255,255,255,0.10), 2px #FFFFFF left bar, radius 4px.
         let v2_night_reply = reply_box_style(
@@ -4494,16 +4457,16 @@ mod tests {
         // Date pill: radius 14px, padding 4.5px 10px, Night rgba(119,48,144,0.40) / Day rgba(0,0,0,0.22).
         let text_sz = vec2(64.0, 20.0);
         let pill_night = date_pill_geometry(text_sz, true, night);
-        assert_eq!(pill_night.radius, 14);
+        assert_eq!(pill_night.radius, 13);
         assert_eq!(pill_night.size, vec2(84.0, 29.0));
         assert_eq!(
             pill_night.bg,
-            Color32::from_rgba_unmultiplied_const(119, 48, 144, 0x66)
+            Color32::from_rgba_unmultiplied_const(0, 0, 0, 0x70)
         );
         assert_eq!(pill_night.fg, Color32::WHITE);
 
         let pill_day = date_pill_geometry(text_sz, true, day);
-        assert_eq!(pill_day.radius, 14);
+        assert_eq!(pill_day.radius, 13);
         assert_eq!(
             pill_day.bg,
             Color32::from_rgba_unmultiplied_const(0, 0, 0, 0x38)
@@ -4640,16 +4603,6 @@ mod tests {
             rects
         };
 
-        let has_mesh = |shapes: &[egui::epaint::ClippedShape]| -> bool {
-            fn walk(shape: &Shape) -> bool {
-                match shape {
-                    Shape::Mesh(_) => true,
-                    Shape::Vec(v) => v.iter().any(walk),
-                    _ => false,
-                }
-            }
-            shapes.iter().any(|c| walk(&c.shape))
-        };
 
         // 1. Classic v1 path must remain 100% untouched.
         let (v1_out, v1_shapes) = run_pass(false, true);
@@ -4681,24 +4634,23 @@ mod tests {
         let (v2_out, v2_shapes) = run_pass(true, true);
         let v2_rects = collect_rects(&v2_shapes);
         let expected_col = bubble_column_rect(history, true, crate::visual_v2::WEB_V2_NIGHT_THEME);
-        assert_eq!(expected_col.width(), 696.0);
+        assert_eq!(expected_col.width(), 760.0);
         assert!(v2_out[0].bounds.left() > expected_col.left());
         assert!(v2_out[2].bounds.right() <= expected_col.right());
-        assert!(v2_out[2].bounds.right() - v2_out[0].bounds.left() <= 696.0);
-        assert!(has_mesh(&v2_shapes));
+        assert!(v2_out[2].bounds.right() - v2_out[0].bounds.left() <= 760.0);
         // Incoming first-of-group (15/15/5/15) and last-of-group (5/15/0/15) fills.
         assert!(v2_rects.iter().any(|r| {
             r.fill == Color32::from_rgb(0x21, 0x21, 0x21)
-                && r.corner_radius == CornerRadius { nw: 15, ne: 15, sw: 5, se: 15 }
+                && r.corner_radius == CornerRadius { nw: 15, ne: 15, sw: 6, se: 15 }
         }));
         assert!(v2_rects.iter().any(|r| {
             r.fill == Color32::from_rgb(0x21, 0x21, 0x21)
-                && r.corner_radius == CornerRadius { nw: 5, ne: 15, sw: 0, se: 15 }
+                && r.corner_radius == CornerRadius { nw: 6, ne: 15, sw: 6, se: 15 }
         }));
-        // Outgoing purple bubble with 0px tail corner.
+        // Outgoing #766AC8 bubble with 6px tail corner.
         assert!(v2_rects.iter().any(|r| {
-            r.fill == Color32::from_rgb(0x87, 0x74, 0xE1)
-                && r.corner_radius == CornerRadius { nw: 15, ne: 15, sw: 15, se: 0 }
+            r.fill == Color32::from_rgb(0x76, 0x6A, 0xC8)
+                && r.corner_radius == CornerRadius { nw: 15, ne: 15, sw: 15, se: 6 }
         }));
         // Outgoing reply quote box: rgba(255,255,255,0.10), radius 4px, 2px #FFFFFF left bar.
         assert!(v2_rects.iter().any(|r| {
@@ -4709,10 +4661,10 @@ mod tests {
             r.fill == Color32::from_rgb(0xFF, 0xFF, 0xFF)
                 && (r.rect.width() - 2.0).abs() < 1e-4
         }));
-        // Date pill & service pill: radius 14px, bg rgba(119,48,144,0.40).
+        // Date pill & service pill: radius 13px, bg rgba(0,0,0,0.44).
         assert!(v2_rects.iter().any(|r| {
-            r.fill == Color32::from_rgba_unmultiplied_const(119, 48, 144, 0x66)
-                && r.corner_radius == CornerRadius::same(14)
+            r.fill == Color32::from_rgba_unmultiplied_const(0, 0, 0, 0x70)
+                && r.corner_radius == CornerRadius::same(13)
         }));
         // Media time overlay: #00000059.
         assert!(v2_rects.iter().any(|r| {
@@ -4730,15 +4682,15 @@ mod tests {
         let v2_day_rects = collect_rects(&v2_day_shapes);
         assert!(v2_day_rects.iter().any(|r| {
             r.fill == Color32::from_rgb(0xFF, 0xFF, 0xFF)
-                && r.corner_radius == CornerRadius { nw: 5, ne: 15, sw: 0, se: 15 }
+                && r.corner_radius == CornerRadius { nw: 6, ne: 15, sw: 6, se: 15 }
         }));
         assert!(v2_day_rects.iter().any(|r| {
             r.fill == Color32::from_rgb(0xEE, 0xFF, 0xDE)
-                && r.corner_radius == CornerRadius { nw: 15, ne: 15, sw: 15, se: 0 }
+                && r.corner_radius == CornerRadius { nw: 15, ne: 15, sw: 15, se: 6 }
         }));
         assert!(v2_day_rects.iter().any(|r| {
             r.fill == Color32::from_rgba_unmultiplied_const(0, 0, 0, 0x38)
-                && r.corner_radius == CornerRadius::same(14)
+                && r.corner_radius == CornerRadius::same(13)
         }));
     }
 }

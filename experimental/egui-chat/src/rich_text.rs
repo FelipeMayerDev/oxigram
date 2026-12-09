@@ -101,10 +101,9 @@ fn translated_or_fallback(source: &str, portuguese: &str) -> String {
     }
 }
 
-fn format_clock(date: DateTime<Local>, include_space: bool) -> String {
+fn format_clock(date: DateTime<Local>) -> String {
     if format_locale().twelve_hour_clock {
-        date.format(if include_space { "%-I:%M %p" } else { "%-I:%M%p" })
-            .to_string()
+        date.format("%-I:%M %p").to_string()
     } else {
         date.format("%H:%M").to_string()
     }
@@ -558,14 +557,14 @@ pub fn format_presence(presence: &Presence) -> (String, bool) {
                 format!("visto há {} min", delta / 60)
             } else if delta < 86_400 {
                 let dt = chrono::DateTime::from_timestamp(presence.at, 0)
-                    .map(|d| format_clock(d.with_timezone(&Local), true))
+                    .map(|d| format_clock(d.with_timezone(&Local)))
                     .unwrap_or_default();
                 format!("visto às {dt}")
             } else {
                 let dt = chrono::DateTime::from_timestamp(presence.at, 0)
                     .map(|d| {
                         let d = d.with_timezone(&Local);
-                        format!("{} {}", format_short_date(d), format_clock(d, true))
+                        format!("{} {}", format_short_date(d), format_clock(d))
                     })
                     .unwrap_or_default();
                 format!("visto em {dt}")
@@ -635,7 +634,7 @@ fn format_short_date(date: DateTime<Local>) -> String {
 
 pub fn format_time(unix: i64) -> String {
     chrono::DateTime::from_timestamp(unix, 0)
-        .map(|date| format_clock(date.with_timezone(&Local), true))
+        .map(|date| format_clock(date.with_timezone(&Local)))
         .unwrap_or_default()
 }
 
@@ -648,7 +647,7 @@ pub fn format_dialog_date(unix: i64) -> String {
     }
     let date = date.with_timezone(&Local);
     if date.date_naive() == Local::now().date_naive() {
-        format_clock(date, false)
+        format_clock(date)
     } else {
         format_short_date(date)
     }
@@ -736,6 +735,14 @@ mod tests {
     use super::*;
     use eframe::egui::text::FontFamily;
     use crate::theme::DEFAULT_THEME;
+
+    #[test]
+    fn clock_is_24h_except_us_style_locales() {
+        assert!(FormatLocale::from_tag("en_US.UTF-8").twelve_hour_clock);
+        for tag in ["pt_BR.UTF-8", "de_DE", "ru_RU", "en_GB"] {
+            assert!(!FormatLocale::from_tag(tag).twelve_hour_clock, "{tag}");
+        }
+    }
 
     #[test]
     fn formats_rich_entities_and_hides_spoilers_until_revealed() {

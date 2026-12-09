@@ -25367,17 +25367,12 @@ impl CacheChat {
                         }
 
                         // Top line right: timestamp (`12px`) and outgoing checkmarks (`#8774E1` / white on active).
-                        let date = if show_online_presence {
-                            "online".to_owned()
-                        } else {
-                            dialog_date(row.last_date)
-                        };
+                        // Web A: online is only the avatar dot; the time stays.
+                        let date = dialog_date(row.last_date);
                         let date_font =
                             appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_DATE);
                         let date_color = if active {
                             active_fg
-                        } else if show_online_presence {
-                            online_green
                         } else {
                             colors.dialogs_date_fg
                         };

@@ -20715,6 +20715,23 @@ impl CacheChat {
                             .hint_text("Search settings"),
                     );
                     ui.add_space(10.0);
+                    let mut desired_v2 = self.visual_v2;
+                    ui.horizontal(|ui| {
+                        ui.label(egui::RichText::new("Visual v2").strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if crate::visual_v2::v2_toggle_switch(
+                                ui,
+                                &mut desired_v2,
+                                theme.colors.window_active_text_fg,
+                                theme.colors.slider_bg_inactive,
+                            )
+                            .changed()
+                            {
+                                self.set_visual_v2(ui.ctx(), desired_v2);
+                            }
+                        });
+                    });
+                    ui.add_space(10.0);
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .show(ui, |ui| {

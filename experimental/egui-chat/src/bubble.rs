@@ -4472,7 +4472,7 @@ mod tests {
         assert_eq!(pill_day.radius, 13);
         assert_eq!(
             pill_day.bg,
-            Color32::from_rgba_unmultiplied_const(0, 0, 0, 0x38)
+            Color32::from_rgba_unmultiplied_const(0x4A, 0x95, 0x45, 0x99)
         );
         assert_eq!(pill_day.fg, Color32::WHITE);
 
@@ -4692,7 +4692,7 @@ mod tests {
                 && r.corner_radius == CornerRadius { nw: 15, ne: 15, sw: 15, se: 6 }
         }));
         assert!(v2_day_rects.iter().any(|r| {
-            r.fill == Color32::from_rgba_unmultiplied_const(0, 0, 0, 0x38)
+            r.fill == Color32::from_rgba_unmultiplied_const(0x4A, 0x95, 0x45, 0x99)
                 && r.corner_radius == CornerRadius::same(13)
         }));
     }

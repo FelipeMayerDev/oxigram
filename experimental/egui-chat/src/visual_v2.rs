@@ -293,10 +293,10 @@ pub fn wallpaper_gradient(night: bool) -> &'static [(f32, Color32)] {
         (1.0, Color32::from_rgb(44, 45, 110)),
     ];
     const DAY: [(f32, Color32); 4] = [
-        (0.0, Color32::from_rgb(0xB9, 0xD9, 0xA6)),
-        (0.35, Color32::from_rgb(0xD5, 0xC6, 0xE8)),
-        (0.7, Color32::from_rgb(0xE8, 0xB8, 0xD6)),
-        (1.0, Color32::from_rgb(0xB5, 0xB0, 0xE6)),
+        (0.0, Color32::from_rgb(0xDB, 0xDD, 0xBB)),
+        (0.35, Color32::from_rgb(0x6B, 0xA5, 0x87)),
+        (0.7, Color32::from_rgb(0xD5, 0xD8, 0x8D)),
+        (1.0, Color32::from_rgb(0x88, 0xB8, 0x84)),
     ];
     if night { &NIGHT } else { &DAY }
 }
@@ -506,7 +506,7 @@ pub const WEB_V2_DAY_THEME: Theme = Theme {
         code_out_bg: Color32::from_rgba_unmultiplied_const(0x4F, 0xAE, 0x4E, 0x1F),
         spoiler_in_bg: Color32::from_rgb(0xDD, 0xE3, 0xE9),
         spoiler_out_bg: Color32::from_rgb(0xC5, 0xE5, 0xB5),
-        msg_service_bg: Color32::from_rgba_unmultiplied_const(0x00, 0x00, 0x00, 0x38),
+        msg_service_bg: Color32::from_rgba_unmultiplied_const(0x4A, 0x95, 0x45, 0x99),
         dialogs_unread_bg: Color32::from_rgb(0x33, 0x90, 0xEC),
         dialogs_unread_bg_muted: Color32::from_rgb(0xC4, 0xC9, 0xCC),
         fab_bg: Color32::from_rgb(0x33, 0x90, 0xEC),

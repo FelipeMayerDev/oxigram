@@ -26847,29 +26847,39 @@ impl CacheChat {
             // Web A: the doodle is tinted by a vertical multi-stop gradient.
             let stops = crate::visual_v2::wallpaper_gradient(night);
             let mask = appearance::wallpaper_mask_texture(ui.ctx());
-            let mut mesh = egui::Mesh::with_texture(mask.id());
-            // Web A dims the doodle so it reads as texture, not foreground.
-            let tint = |c: Color32| c.gamma_multiply(0.6);
-            for w in stops.windows(2) {
-                let (y0, c0) = w[0];
-                let (y1, c1) = w[1];
-                let strip = Rect::from_min_max(
-                    pos2(area.left(), area.top() + y0 * area.height()),
-                    pos2(area.right(), area.top() + y1 * area.height()),
-                );
-                let v = |y: f32| uv.top() + y * uv.height();
-                let base = mesh.vertices.len() as u32;
-                for (pos, u, y, c) in [
-                    (strip.left_top(), uv.left(), y0, c0),
-                    (strip.right_top(), uv.right(), y0, c0),
-                    (strip.right_bottom(), uv.right(), y1, c1),
-                    (strip.left_bottom(), uv.left(), y1, c1),
-                ] {
-                    mesh.vertices.push(egui::epaint::Vertex { pos, uv: pos2(u, v(y)), color: tint(c) });
+            // Day (Web A light): the gradient is the wallpaper itself and the
+            // doodle is a dark translucent overlay. Night: the gradient tints the doodle.
+            let strips = |tex: egui::TextureId, uv_of: &dyn Fn(f32, bool) -> Pos2, tint: &dyn Fn(Color32) -> Color32| {
+                let mut mesh = egui::Mesh::with_texture(tex);
+                for w in stops.windows(2) {
+                    let (y0, c0) = w[0];
+                    let (y1, c1) = w[1];
+                    let (t, b) = (area.top() + y0 * area.height(), area.top() + y1 * area.height());
+                    let base = mesh.vertices.len() as u32;
+                    for (pos, right, y, c) in [
+                        (pos2(area.left(), t), false, y0, c0),
+                        (pos2(area.right(), t), true, y0, c0),
+                        (pos2(area.right(), b), true, y1, c1),
+                        (pos2(area.left(), b), false, y1, c1),
+                    ] {
+                        mesh.vertices.push(egui::epaint::Vertex { pos, uv: uv_of(y, right), color: tint(c) });
+                    }
+                    mesh.indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
                 }
-                mesh.indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
+                painter.add(egui::Shape::mesh(mesh));
+            };
+            if !night {
+                strips(egui::TextureId::default(), &|_, _| egui::epaint::WHITE_UV, &|c| c);
             }
-            painter.add(egui::Shape::mesh(mesh));
+            let doodle_uv = |y: f32, right: bool| {
+                pos2(if right { uv.right() } else { uv.left() }, uv.top() + y * uv.height())
+            };
+            if night {
+                // Web A dims the doodle so it reads as texture, not foreground.
+                strips(mask.id(), &doodle_uv, &|c| c.gamma_multiply(0.6));
+            } else {
+                strips(mask.id(), &doodle_uv, &|_| Color32::from_rgba_unmultiplied(0x14, 0x3C, 0x1E, 0x33));
+            }
         } else {
             painter.image(texture.id(), area, uv, Color32::WHITE);
             painter.rect_filled(area, 0, theme.colors.wallpaper_scrim_fg);

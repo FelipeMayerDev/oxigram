@@ -352,6 +352,8 @@ fn scheduled_media_details(media: &tl::enums::MessageMedia) -> (&'static str, St
 pub struct GroupMember {
     pub id: i64,
     pub name: String,
+    /// Without the `@`; empty when the member has none.
+    pub username: String,
     pub rank: String,
     pub administrator: bool,
     pub creator: bool,
@@ -374,6 +376,7 @@ pub async fn group_members(tg: &Telegram, peer_id: i64) -> Result<Vec<GroupMembe
         members.push(GroupMember {
             id: dialog_id(participant.user.id()),
             name: participant.user.full_name(),
+            username: participant.user.username().unwrap_or_default().to_owned(),
             rank: rank.unwrap_or_default().to_owned(),
             administrator,
             creator,

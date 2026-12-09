@@ -287,7 +287,9 @@ pub fn bubble_frame(ctx: &Context, area: egui::Rect, row: &MessageRow) -> Option
         Source::Fixture(path)
     } else if let Some(path) = webm_fixture_file() {
         Source::Fixture(path)
-    } else if is_tgs(&row.file_name) || is_webm(&row.file_name) {
+    } else if row.playable || is_tgs(&row.file_name) || is_webm(&row.file_name) {
+        // `playable` is core's `.tgs`/`.webm` flag for stickers, whether or not
+        // Telegram sent a file name.
         Source::Message(row.peer_id, row.id)
     } else {
         // Static stickers (webp) and anything else keep their preview.

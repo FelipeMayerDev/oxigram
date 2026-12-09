@@ -2778,6 +2778,27 @@ fn v2_composer_rect_id(peer: i64) -> egui::Id {
     egui::Id::unique(("v2-composer-pill-rect", peer))
 }
 
+/// Web K subtitle: "1.234 membros" / "1.234 inscritos", plus " · N online".
+fn member_subtitle(kind: &str, members: Option<i32>, online: Option<i32>) -> String {
+    let group = |n: i32| {
+        let digits = n.to_string();
+        let mut out = String::new();
+        for (i, c) in digits.chars().enumerate() {
+            if i > 0 && (digits.len() - i) % 3 == 0 {
+                out.push('.');
+            }
+            out.push(c);
+        }
+        out
+    };
+    let word = if kind == "channel" { "inscritos" } else { "membros" };
+    match (members, online) {
+        (Some(m), Some(o)) if kind != "channel" => format!("{} {word}, {} online", group(m), group(o)),
+        (Some(m), _) => format!("{} {word}", group(m)),
+        _ => (if kind == "channel" { "Canal" } else { "Grupo" }).to_owned(),
+    }
+}
+
 fn v2_topbar_rect_id(peer: Option<i64>) -> egui::Id {
     egui::Id::unique(("v2-topbar-pill-rect", peer))
 }
@@ -27028,6 +27049,13 @@ impl CacheChat {
             .iter()
             .find(|row| Some(row.id) == self.peer)
             .cloned();
+        if self.connected
+            && let Some(dialog) = selected_dialog.as_ref()
+            && matches!(dialog.kind.as_str(), "group" | "supergroup" | "channel")
+            && self.peer_info_requested.insert(dialog.id)
+        {
+            let _ = self.request.send(Request::PeerInfo(dialog.id));
+        }
         let title = selected_dialog.as_ref().map_or("Oxigram", dialog_title);
         let status = if self.connected {
             if let Some(presence) = selected_dialog
@@ -27038,33 +27066,14 @@ impl CacheChat {
             } else {
                 match selected_dialog.as_ref().map(|row| row.kind.as_str()) {
                     Some(kind @ ("group" | "supergroup" | "channel")) => {
-                        let label = if kind == "channel" {
-                            ("Canal", "inscritos")
-                        } else {
-                            ("Grupo", "participantes")
-                        };
-                        let members = selected_dialog
+                        let info = selected_dialog
                             .as_ref()
-                            .and_then(|row| self.peer_info.get(&row.id))
-                            .and_then(|info| info.members);
-                        match members {
-                            Some(members) => {
-                                let online = selected_dialog
-                                    .as_ref()
-                                    .and_then(|row| self.peer_info.get(&row.id))
-                                    .and_then(|info| info.online);
-                                match online {
-                                    Some(online) => {
-                                        format!(
-                                            "{} · {members} {} · {online} online",
-                                            label.0, label.1
-                                        )
-                                    }
-                                    None => format!("{} · {members} {}", label.0, label.1),
-                                }
-                            }
-                            None => label.0.to_owned(),
-                        }
+                            .and_then(|row| self.peer_info.get(&row.id));
+                        member_subtitle(
+                            kind,
+                            info.and_then(|info| info.members),
+                            info.and_then(|info| info.online),
+                        )
                     }
                     Some("bot") => "Bot".to_owned(),
                     Some(_) | None => "Telegram".to_owned(),
@@ -27174,6 +27183,24 @@ impl CacheChat {
                 } else {
                     self.chat_menu_sync_item(ui);
                 }
+                ui.menu_button("Papel de parede", |ui| {
+                    if ui
+                        .selectable_label(!self.wallpaper_pattern, "Sólido")
+                        .clicked()
+                    {
+                        self.set_wallpaper_pattern(ui.ctx(), false);
+                        ui.close();
+                    }
+                    for (index, name) in appearance::wallpaper_names().enumerate() {
+                        let index = index as u8;
+                        let selected = self.wallpaper_index == index
+                            && (index > 0 || self.wallpaper_pattern);
+                        if ui.selectable_label(selected, name).clicked() {
+                            self.set_wallpaper_index(ui.ctx(), index);
+                            ui.close();
+                        }
+                    }
+                });
             });
         self.chat_menu_open = chat_menu_open;
         if let Some(confirmation) = chat_menu_confirmation {
@@ -27222,34 +27249,6 @@ impl CacheChat {
             }
             right_edge = search_rect.left() - 2.0;
 
-            let info_rect = Rect::from_min_size(
-                pos2(right_edge - btn_size, btn_y),
-                vec2(btn_size, btn_size),
-            );
-            let info = appearance::on_hover_text(
-                icon_button(
-                    ui,
-                    info_rect,
-                    "chat-info",
-                    Icon::InfoSidebar,
-                    colors.menu_icon_fg,
-                    true,
-                ),
-                if can_open_info {
-                    "Informações (Ctrl+])"
-                } else {
-                    "Amplie a janela para abrir Informações"
-                },
-            );
-            if info.clicked() {
-                if can_open_info {
-                    self.info_open = !self.info_open;
-                } else {
-                    self.notify("Amplie a janela para mostrar Informações.");
-                }
-            }
-            right_edge = info_rect.left() - 2.0;
-
             if selected_dialog.as_ref().is_some_and(|row| row.kind == "user") {
                 let call_rect = Rect::from_min_size(
                     pos2(right_edge - btn_size, btn_y),
@@ -27269,53 +27268,6 @@ impl CacheChat {
                 );
                 right_edge = call_rect.left() - 2.0;
             }
-
-            let wallpaper_rect = Rect::from_min_size(
-                pos2(right_edge - btn_size, btn_y),
-                vec2(btn_size, btn_size),
-            );
-            let wallpaper = appearance::on_hover_text(
-                appearance::icon_button_active(
-                    ui,
-                    wallpaper_rect,
-                    "chat-wallpaper",
-                    Icon::Photo,
-                    self.wallpaper_menu_open,
-                ),
-                if self.wallpaper_pattern {
-                    "Plano de fundo: padrão"
-                } else {
-                    "Plano de fundo: sólido"
-                },
-            );
-            let mut wallpaper_menu_open = self.wallpaper_menu_open;
-            if wallpaper.clicked() {
-                wallpaper_menu_open = !wallpaper_menu_open;
-            }
-            egui::Popup::menu(&wallpaper)
-                .open_bool(&mut wallpaper_menu_open)
-                .show(|ui| {
-                    ui.label("Plano de fundo");
-                    ui.separator();
-                    if ui
-                        .selectable_label(!self.wallpaper_pattern, "Sólido")
-                        .clicked()
-                    {
-                        self.set_wallpaper_pattern(ui.ctx(), false);
-                        ui.close();
-                    }
-                    for (index, name) in appearance::wallpaper_names().enumerate() {
-                        let index = index as u8;
-                        let selected = self.wallpaper_index == index
-                            && (index > 0 || self.wallpaper_pattern);
-                        if ui.selectable_label(selected, name).clicked() {
-                            self.set_wallpaper_index(ui.ctx(), index);
-                            ui.close();
-                        }
-                    }
-                });
-            self.wallpaper_menu_open = wallpaper_menu_open;
-            right_edge = wallpaper_rect.left() - 2.0;
         }
 
         // Title (16px Medium/SemiBold) + Subtitle (14px #AAAAAA / #707579).
@@ -29412,7 +29364,18 @@ impl CacheChat {
                     .push(self.offsets.last().unwrap() + layout.extent());
             }
         }
-        if self.more {
+        if self.more && crate::theme::is_visual_v2(ui.ctx()) {
+            // Web K has no button: load older messages when scrolled near the
+            // top and show a small centered pill only while loading.
+            if !self.pending && !self.history.is_empty() && self.previous_top < 200.0 {
+                self.page(self.history.first().map(|row| row.id));
+            }
+            if self.pending {
+                ui.vertical_centered(|ui| {
+                    ui.label(egui::RichText::new("Carregando mensagens…").small());
+                });
+            }
+        } else if self.more {
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(!self.pending, egui::Button::new("Mensagens anteriores"))
@@ -33207,6 +33170,14 @@ mod tests {
             false, false, false, false, false, false, false, false, false, false, false, false,
             false, false, false, false, false, false, false,
         )
+    }
+
+    #[test]
+    fn member_subtitle_uses_pt_br_counts() {
+        assert_eq!(member_subtitle("group", Some(13), None), "13 membros");
+        assert_eq!(member_subtitle("supergroup", Some(1234), Some(5)), "1.234 membros, 5 online");
+        assert_eq!(member_subtitle("channel", Some(1234567), Some(9)), "1.234.567 inscritos");
+        assert_eq!(member_subtitle("group", None, None), "Grupo");
     }
 
     #[test]

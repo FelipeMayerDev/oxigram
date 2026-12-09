@@ -4075,12 +4075,16 @@ fn paint_unread_divider(p: &egui::Painter, history: Rect, center_y: f32, theme: 
 /// Video notes are circles of this diameter (Web A: 240 px).
 const ROUND_VIDEO_SIDE: f32 = 240.0;
 
+/// UV rect that center-crops a texture of `tex` pixels to fill a `area` box
+/// without stretching (object-fit: cover).
+fn cover_uv(area: egui::Vec2, tex: egui::Vec2) -> Rect {
+    let scale = (area.x / tex.x.max(1.0)).max(area.y / tex.y.max(1.0));
+    Rect::from_center_size(pos2(0.5, 0.5), area / (tex.max(vec2(1.0, 1.0)) * scale))
+}
+
 /// Paints `tex` center-cropped into the circle inscribed in `area`.
 fn paint_circle_image(p: &egui::Painter, area: Rect, tex: &TextureHandle) {
-    let size = tex.size_vec2();
-    let scale = (area.width() / size.x).max(area.height() / size.y);
-    let visible = area.size() / (size * scale);
-    let uv = Rect::from_center_size(pos2(0.5, 0.5), visible);
+    let uv = cover_uv(area.size(), tex.size_vec2());
     let mut mesh = egui::Mesh::with_texture(tex.id());
     let radius = area.width().min(area.height()) * 0.5;
     let center = area.center();
@@ -4153,12 +4157,8 @@ fn paint_media_box(
     }
     p.rect_filled(area, corners, theme.colors.history_bg);
     if let Some(tex) = image {
-        let size = tex.size_vec2();
-        let scale = (area.width() / size.x).max(area.height() / size.y);
-        let visible = area.size() / (size * scale);
-        let uv = Rect::from_center_size(pos2(0.5, 0.5), visible);
         egui::Image::new((tex.id(), area.size()))
-            .uv(uv)
+            .uv(cover_uv(area.size(), tex.size_vec2()))
             .corner_radius(corners)
             .paint_at(ui, area);
     }
@@ -4344,6 +4344,22 @@ mod tests {
         assert!(text_right <= ticks_left && ticks_left >= pill.left());
         let wider = super::media_time_pill_rect(area, meta, super::V2_TICKS_W, 30.0, 40.0);
         assert!(wider.width() >= pill.width() + 70.0);
+    }
+
+    #[test]
+    fn cover_uv_crops_without_stretching() {
+        // 16:9 frame into a 9:16 box: full height, centered horizontal slice.
+        let uv = cover_uv(vec2(270.0, 480.0), vec2(1280.0, 720.0));
+        assert!((uv.height() - 1.0).abs() < 1e-5);
+        assert!((uv.width() - 0.31640625).abs() < 1e-5);
+        assert!((uv.center().x - 0.5).abs() < 1e-5);
+        // Matching ratio: whole texture.
+        let uv = cover_uv(vec2(360.0, 640.0), vec2(720.0, 1280.0));
+        assert!((uv.width() - 1.0).abs() < 1e-5 && (uv.height() - 1.0).abs() < 1e-5);
+        // Region pixel ratio always equals the box ratio.
+        let tex = vec2(320.0, 180.0);
+        let uv = cover_uv(vec2(200.0, 300.0), tex);
+        assert!(((uv.width() * tex.x) / (uv.height() * tex.y) - 200.0 / 300.0).abs() < 1e-4);
     }
 
     #[test]

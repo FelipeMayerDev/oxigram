@@ -382,6 +382,7 @@ fn document_info(media: &tl::types::MessageMediaDocument) -> MediaInfo {
     let mut is_voice = false;
     let mut is_round = false;
     let mut image_size = None;
+    let mut video_size = None;
     let mut file_name = String::new();
     let mut duration = 0;
     let mut waveform = Vec::new();
@@ -405,6 +406,7 @@ fn document_info(media: &tl::types::MessageMediaDocument) -> MediaInfo {
             A::Video(video) => {
                 is_round = video.round_message;
                 duration = video.duration.round() as i32;
+                video_size = Some((video.w, video.h));
             }
             A::ImageSize(size) => image_size = Some((size.w, size.h)),
             A::Filename(name) => file_name = name.file_name.clone(),
@@ -452,7 +454,7 @@ fn document_info(media: &tl::types::MessageMediaDocument) -> MediaInfo {
         })
     } else {
         // Videos, animated stickers and files show their preview frame.
-        document_thumbnail(document)
+        document_thumbnail(document).map(|thumb| with_video_size(thumb, video_size))
     };
 
     // Formats the WebView can play. Anything else stays a plain file row.
@@ -489,6 +491,16 @@ fn document_info(media: &tl::types::MessageMediaDocument) -> MediaInfo {
         waveform,
         track,
     }
+}
+
+/// The box ratio of a video comes from `DocumentAttributeVideo`, which is
+/// authoritative; the preview thumb's size can differ (rounding, rotation).
+fn with_video_size(mut thumb: ImageSource, video: Option<(i32, i32)>) -> ImageSource {
+    if let Some((w, h)) = video.filter(|(w, h)| *w > 0 && *h > 0) {
+        thumb.width = w;
+        thumb.height = h;
+    }
+    thumb
 }
 
 fn document_thumbnail(document: &tl::types::Document) -> Option<ImageSource> {
@@ -620,6 +632,29 @@ pub fn cache_usage(cache_dir: &Path) -> CacheUsage {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn video_attribute_size_overrides_thumb() {
+        let thumb = || ImageSource {
+            location: tl::types::InputDocumentFileLocation {
+                id: 1,
+                access_hash: 2,
+                file_reference: Vec::new(),
+                thumb_size: "m".into(),
+            }
+            .into(),
+            dc_id: None,
+            width: 320,
+            height: 180,
+            ext: "jpg",
+        };
+        let t = with_video_size(thumb(), Some((720, 1280)));
+        assert_eq!((t.width, t.height), (720, 1280));
+        for none in [None, Some((0, 1280)), Some((720, 0))] {
+            let t = with_video_size(thumb(), none);
+            assert_eq!((t.width, t.height), (320, 180));
+        }
+    }
 
     fn size(kind: &str, w: i32, h: i32) -> tl::enums::PhotoSize {
         tl::types::PhotoSize {

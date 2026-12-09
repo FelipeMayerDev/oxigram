@@ -1521,6 +1521,7 @@ enum Request {
     },
     PeerInfo(i64),
     PeerPresence(i64),
+    PeerOnlines(i64),
     MyAccount,
     GroupMembers(i64),
     BotCommands(i64),
@@ -2053,6 +2054,7 @@ enum Update {
     FolderSaved(Result<Vec<Folder>, String>),
     PeerInfo(i64, Result<online::PeerInfo, String>),
     PeerPresence(i64, Option<chats::Presence>),
+    PeerOnlines(i64, Option<i32>),
     MyAccount(Result<AccountProfile, String>),
     GroupMembers(i64, Result<Vec<online::GroupMember>, String>),
     SendAsPeers(i64, Result<Vec<online::SendAsIdentity>, String>),
@@ -2808,6 +2810,8 @@ const V2_COMPOSER_LINK_BAR_HEIGHT: f32 = 34.0;
 fn v2_composer_rect_id(peer: i64) -> egui::Id {
     egui::Id::unique(("v2-composer-pill-rect", peer))
 }
+
+const V2_ONLINES_REFRESH: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// Web K subtitle: "1.234 membros" / "1.234 inscritos", plus " · N online".
 fn member_subtitle(kind: &str, members: Option<i32>, online: Option<i32>) -> String {
@@ -5105,6 +5109,7 @@ fn worker(
                 | Request::Mute { .. }
                 | Request::PeerInfo(_)
                 | Request::PeerPresence(_)
+                | Request::PeerOnlines(_)
                 | Request::GroupMembers(_)
                 | Request::SendAs(_)
                 | Request::BotCommands(_)
@@ -5737,6 +5742,15 @@ fn online_worker(
                 runtime.spawn(async move {
                     let info = online::peer_info(&telegram, peer).await.map_err(live_error);
                     sink.publish(Update::PeerInfo(peer, info));
+                });
+            }
+            Request::PeerOnlines(peer) => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    // An error hides the count rather than showing a stale one.
+                    let online = online::peer_onlines(&telegram, peer).await.ok().flatten();
+                    sink.publish(Update::PeerOnlines(peer, online));
                 });
             }
             Request::PeerPresence(peer) => {
@@ -8876,6 +8890,7 @@ pub struct CacheChat {
     peer_info: HashMap<i64, online::PeerInfo>,
     peer_info_requested: HashSet<i64>,
     peer_presence_requested: HashSet<i64>,
+    peer_onlines_asked: HashMap<i64, std::time::Instant>,
     peer_info_errors: HashMap<i64, String>,
     info_media_tab: SharedMediaTab,
     shared_media_pending: HashMap<(i64, SharedMediaTab), u64>,
@@ -9762,6 +9777,7 @@ impl CacheChat {
             peer_info: HashMap::new(),
             peer_info_requested: HashSet::new(),
             peer_presence_requested: HashSet::new(),
+            peer_onlines_asked: HashMap::new(),
             peer_info_errors: HashMap::new(),
             info_media_tab: SharedMediaTab::default(),
             shared_media_pending: HashMap::new(),
@@ -13097,6 +13113,7 @@ impl CacheChat {
         self.peer_info.clear();
         self.peer_info_requested.clear();
         self.peer_presence_requested.clear();
+        self.peer_onlines_asked.clear();
         self.peer_info_errors.clear();
         self.my_account = None;
         self.my_account_requested = false;
@@ -13690,6 +13707,11 @@ impl CacheChat {
                         self.peer_info_errors.insert(peer, error);
                     }
                 },
+                Update::PeerOnlines(peer, online) => {
+                    if let Some(info) = self.peer_info.get_mut(&peer) {
+                        info.online = online;
+                    }
+                }
                 Update::PeerPresence(peer, presence) => {
                     if let Some(dialog) = self.dialogs.iter_mut().find(|d| d.id == peer) {
                         dialog.presence = presence;
@@ -27729,6 +27751,19 @@ impl CacheChat {
         {
             let _ = self.request.send(Request::PeerInfo(dialog.id));
         }
+        // Web A refreshes the online count about every minute while the chat is open.
+        if self.connected
+            && let Some(dialog) = selected_dialog.as_ref()
+            && matches!(dialog.kind.as_str(), "group" | "supergroup")
+            && self
+                .peer_onlines_asked
+                .get(&dialog.id)
+                .is_none_or(|at| at.elapsed() >= V2_ONLINES_REFRESH)
+        {
+            self.peer_onlines_asked.insert(dialog.id, std::time::Instant::now());
+            let _ = self.request.send(Request::PeerOnlines(dialog.id));
+            ui.ctx().request_repaint_after(V2_ONLINES_REFRESH);
+        }
         self.request_peer_presence(selected_dialog.as_ref());
         let title = selected_dialog.as_ref().map_or("Oxigram", dialog_title);
         let status = if self.connected {
@@ -33966,6 +34001,7 @@ mod tests {
     #[test]
     fn member_subtitle_uses_pt_br_counts() {
         assert_eq!(member_subtitle("group", Some(13), None), "13 membros");
+        assert_eq!(member_subtitle("group", Some(13), Some(3)), "13 membros, 3 online");
         assert_eq!(member_subtitle("supergroup", Some(1234), Some(5)), "1.234 membros, 5 online");
         assert_eq!(member_subtitle("channel", Some(1234567), Some(9)), "1.234.567 inscritos");
         assert_eq!(member_subtitle("group", None, None), "Grupo");

@@ -15322,7 +15322,54 @@ impl CacheChat {
     fn show_music_mini_player(&mut self, ui: &mut Ui) {
         let playing = self.audio_playing.as_ref().map(|(k, p)| (*k, p));
         let cover = playing.and_then(|(k, _)| self.pictures.cached(k));
-        match crate::chat_playback::show_mini_player(ui, &self.music_queue, playing, cover) {
+        let action = if crate::theme::is_visual_v2(ui.ctx()) {
+            None
+        } else {
+            crate::chat_playback::show_mini_player(ui, &self.music_queue, playing, cover)
+        };
+        self.handle_player_action(ui, action);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn show_top_player_v2(&mut self, ui: &mut Ui) {
+        let Some((key, player)) = &self.audio_playing else { return };
+        let key = *key;
+        let row = self.history.iter().find(|row| (row.peer_id, row.id) == key);
+        let queue = self.music_queue.state(key);
+        let (title, subtitle) = match (self.music_queue.meta(key), row) {
+            (Some(meta), _) if queue.is_some() => (meta.title.clone(), meta.performer.clone()),
+            (_, Some(row)) => (
+                if row.sender_name.is_empty() { "Mensagem de voz".to_owned() } else { row.sender_name.clone() },
+                "Mensagem de voz".to_owned(),
+            ),
+            _ => ("Mensagem de voz".to_owned(), String::new()),
+        };
+        let fallback = row.map_or(0.0, |row| f64::from(row.duration.max(0)));
+        let action = crate::chat_playback::show_top_player_v2(
+            ui, key, player, &title, &subtitle, fallback, queue, self.audio_speed,
+        );
+        self.handle_player_action(ui, action);
+    }
+
+    #[cfg(target_os = "linux")]
+    fn handle_player_action(
+        &mut self,
+        ui: &mut Ui,
+        action: Option<crate::chat_playback::MiniPlayerAction>,
+    ) {
+        match action {
+            Some(crate::chat_playback::MiniPlayerAction::Speed(rate)) => {
+                self.audio_speed = rate;
+                if let Some((_, player)) = &mut self.audio_playing {
+                    player.set_rate(rate);
+                }
+            }
+            Some(crate::chat_playback::MiniPlayerAction::Volume(level)) => {
+                if let Some((_, player)) = &mut self.audio_playing {
+                    player.set_muted(false);
+                    player.set_volume(level);
+                }
+            }
             Some(crate::chat_playback::MiniPlayerAction::Toggle(key)) => {
                 self.toggle_audio(key, ui.ctx());
             }
@@ -29709,6 +29756,10 @@ impl CacheChat {
         }
         if self.live && !self.connected && ui.button("Conectar").clicked() {
             self.refresh();
+        }
+        #[cfg(target_os = "linux")]
+        if crate::chat_playback::top_player_visible(is_v2, self.audio_playing.is_some(), false) {
+            self.show_top_player_v2(ui);
         }
         self.pinned_bar(ui);
         self.scheduled_bar(ui);

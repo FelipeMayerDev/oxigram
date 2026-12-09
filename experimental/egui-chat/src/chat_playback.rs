@@ -350,6 +350,231 @@ pub enum MiniPlayerAction {
     Seek((i64, i32), f64),
     Jump((i64, i32)),
     Close,
+    /// Visual v2 top player: new playback speed / volume (0.0..=1.0).
+    Speed(f64),
+    Volume(f32),
+}
+
+/// Visual v2 shows the top player whenever playback is active (playing or
+/// paused, not closed), regardless of scroll; Classic keeps the docked
+/// mini-player that only appears once the playing bubble scrolls away.
+pub fn top_player_visible(is_v2: bool, active: bool, classic_mini_player: bool) -> bool {
+    active && (is_v2 || classic_mini_player)
+}
+
+const TOP_PLAYER_HEIGHT: f32 = 48.0;
+
+/// Telegram Web A style AudioPlayer pill, laid out in normal flow right below
+/// the v2 header (same column width, `PINNED_GAP` above) so the history below
+/// naturally starts under it.
+#[allow(clippy::too_many_arguments)]
+pub fn show_top_player_v2(
+    ui: &mut Ui,
+    key: (i64, i32),
+    player: &Playback,
+    title: &str,
+    subtitle: &str,
+    fallback_duration: f64,
+    queue: Option<(usize, usize)>,
+    speed: f64,
+) -> Option<MiniPlayerAction> {
+    let colors = theme::current(ui.ctx()).colors;
+    let v2 = crate::visual_v2::WebV2Metrics::from_theme(&theme::current(ui.ctx()));
+    let gap = crate::visual_v2::WebV2Metrics::PINNED_GAP;
+    let (band, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), gap + TOP_PLAYER_HEIGHT),
+        egui::Sense::hover(),
+    );
+    let col = crate::visual_v2::v2_chat_column_rect(band, &v2);
+    let rect = Rect::from_min_size(
+        pos2(col.left(), band.top() + gap),
+        vec2(col.width(), TOP_PLAYER_HEIGHT),
+    );
+    let radius = v2.pinned_radius.round() as u8;
+    crate::visual_v2::soft_shadow_rect(ui.painter(), rect, radius, 32, 8.0, 1.0);
+    ui.painter().rect_filled(rect, radius, colors.window_bg);
+
+    let mut action = None;
+    let is_playing = !player.is_paused();
+    let duration = {
+        let live = player.duration();
+        if live > 0.0 { live } else { fallback_duration }
+    };
+    let position = player.position().clamp(0.0, duration.max(0.0));
+    let cy = rect.center().y;
+    let mut left = rect.left() + 10.0;
+
+    if let Some((pos, total)) = queue.filter(|(_, total)| *total > 1) {
+        let r = Rect::from_center_size(pos2(left + 13.0, cy), vec2(26.0, 26.0));
+        let resp = icons::button(
+            ui, r, "top-player-prev", icons::Icon::SkipPrevious, colors.menu_icon_fg,
+            colors.window_fg, colors.dialogs_bg_over, None, pos > 1,
+        );
+        if resp.on_hover_text("Faixa anterior").clicked() {
+            action = Some(MiniPlayerAction::Step(-1));
+        }
+        left += 28.0;
+        let _ = total;
+    }
+    let play = Rect::from_center_size(pos2(left + 16.0, cy), vec2(32.0, 32.0));
+    let play_resp = ui.interact(play, ui.scope_id().with("top-player-toggle"), Sense::click());
+    ui.painter().circle_filled(
+        play.center(),
+        16.0,
+        if play_resp.hovered() { colors.window_active_text_fg } else { colors.window_bg_active },
+    );
+    icons::draw(
+        ui.painter(),
+        play.center(),
+        if is_playing { icons::Icon::Pause } else { icons::Icon::Play },
+        14.0,
+        Color32::WHITE,
+    );
+    if play_resp
+        .on_hover_cursor(egui::CursorIcon::PointingHand)
+        .on_hover_text(if is_playing { "Pausar" } else { "Reproduzir" })
+        .clicked()
+    {
+        action = Some(MiniPlayerAction::Toggle(key));
+    }
+    left += 36.0;
+    if let Some((pos, total)) = queue.filter(|(_, total)| *total > 1) {
+        let r = Rect::from_center_size(pos2(left + 13.0, cy), vec2(26.0, 26.0));
+        let resp = icons::button(
+            ui, r, "top-player-next", icons::Icon::SkipNext, colors.menu_icon_fg,
+            colors.window_fg, colors.dialogs_bg_over, None, pos < total,
+        );
+        if resp.on_hover_text("Próxima faixa").clicked() {
+            action = Some(MiniPlayerAction::Step(1));
+        }
+        left += 28.0;
+    }
+
+    // Right cluster, laid out right to left: close, speed (voice), volume, time.
+    let close = Rect::from_center_size(pos2(rect.right() - 22.0, cy), vec2(28.0, 28.0));
+    let resp = icons::button(
+        ui, close, "top-player-close", icons::Icon::Close, colors.menu_icon_fg,
+        colors.window_fg, colors.dialogs_bg_over, None, true,
+    );
+    if resp.on_hover_text("Fechar player").clicked() {
+        action = Some(MiniPlayerAction::Close);
+    }
+    let mut right = close.left() - 4.0;
+
+    if queue.is_none() {
+        let r = Rect::from_center_size(pos2(right - 20.0, cy), vec2(40.0, 24.0));
+        let resp = ui
+            .interact(r, ui.scope_id().with("top-player-speed"), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Velocidade");
+        if resp.hovered() {
+            ui.painter().rect_filled(r, 12.0, colors.dialogs_bg_over);
+        }
+        ui.painter().text(
+            r.center(),
+            egui::Align2::CENTER_CENTER,
+            format!("{speed}×"),
+            appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
+            colors.window_fg,
+        );
+        if resp.clicked() {
+            let next = [1.0, 1.5, 2.0]
+                .into_iter()
+                .find(|rate| *rate > speed + f64::EPSILON)
+                .unwrap_or(1.0);
+            action = Some(MiniPlayerAction::Speed(next));
+        }
+        right = r.left() - 4.0;
+    }
+
+    let volume = player.volume();
+    let icon = Rect::from_center_size(pos2(right - 14.0, cy), vec2(28.0, 28.0));
+    let slider = Rect::from_min_size(pos2(icon.left() - 68.0, cy - 9.0), vec2(64.0, 18.0));
+    let hover_zone = Rect::from_min_max(slider.min, icon.max);
+    let resp = icons::button(
+        ui,
+        icon,
+        "top-player-volume",
+        if volume <= 0.0 { icons::Icon::VolumeMuted } else { icons::Icon::Volume },
+        colors.menu_icon_fg,
+        colors.window_fg,
+        colors.dialogs_bg_over,
+        None,
+        true,
+    );
+    if resp.on_hover_text("Volume").clicked() {
+        action = Some(MiniPlayerAction::Volume(if volume > 0.0 { 0.0 } else { 1.0 }));
+    }
+    right = icon.left() - 4.0;
+    if ui.rect_contains_pointer(hover_zone) {
+        let sresp = ui.interact(
+            slider,
+            ui.scope_id().with("top-player-volume-slider"),
+            Sense::click_and_drag(),
+        );
+        if (sresp.clicked() || sresp.dragged())
+            && let Some(pointer) = sresp.interact_pointer_pos()
+        {
+            let level = ((pointer.x - slider.left()) / slider.width().max(1.0)).clamp(0.0, 1.0);
+            action = Some(MiniPlayerAction::Volume(level));
+        }
+        let rail = Rect::from_center_size(slider.center(), vec2(slider.width(), 4.0));
+        ui.painter().rect_filled(rail, 2.0, colors.history_scroll_bar_bg);
+        ui.painter().rect_filled(
+            Rect::from_min_size(rail.min, vec2(rail.width() * volume, 4.0)),
+            2.0,
+            colors.window_active_text_fg,
+        );
+        right = slider.left() - 4.0;
+    }
+
+    let time = format!("{} / {}", format_playback_time(position), format_playback_time(duration));
+    let galley = ui.painter().layout_no_wrap(
+        time,
+        appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
+        colors.dialogs_text_fg,
+    );
+    let time_w = galley.size().x;
+    ui.painter().galley(
+        pos2(right - time_w, cy - galley.size().y * 0.5),
+        galley,
+        colors.dialogs_text_fg,
+    );
+    right -= time_w + 10.0;
+
+    let text_left = left + 6.0;
+    let text_w = (right - text_left).max(0.0);
+    if text_w > 24.0 {
+        let text_rect = Rect::from_min_max(
+            pos2(text_left, rect.top() + 4.0),
+            pos2(right, rect.bottom() - 4.0),
+        );
+        let jump = ui
+            .interact(text_rect, ui.scope_id().with(("top-player-jump", key)), Sense::click())
+            .on_hover_cursor(egui::CursorIcon::PointingHand)
+            .on_hover_text("Ir para a mensagem");
+        if jump.clicked() {
+            action = Some(MiniPlayerAction::Jump(key));
+        }
+        for (text, y, style, color) in [
+            (title, rect.top() + 7.0, appearance::STYLE_BODY_STRONG, colors.window_fg),
+            (subtitle, rect.top() + 26.0, appearance::STYLE_CAPTION, colors.dialogs_text_fg),
+        ] {
+            let mut job = egui::text::LayoutJob::simple(
+                text.to_owned(),
+                appearance::themed_font(ui.ctx(), style),
+                color,
+                text_w,
+            );
+            job.wrap.max_rows = 1;
+            job.wrap.break_anywhere = true;
+            let galley = ui.painter().layout_job(job);
+            ui.painter()
+                .with_clip_rect(text_rect)
+                .galley(pos2(text_left, y), galley, color);
+        }
+    }
+    action
 }
 
 fn format_playback_time(seconds: f64) -> String {
@@ -951,6 +1176,10 @@ impl Playback {
         self.set_volume(self.volume);
     }
 
+    pub fn volume(&self) -> f32 {
+        if self.muted { 0.0 } else { self.volume }
+    }
+
     /// 0.0..=1.0.
     pub fn set_volume(&mut self, volume: f32) {
         self.volume = volume.clamp(0.0, 1.0);
@@ -1020,6 +1249,17 @@ impl Playback {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn top_player_visibility_rule() {
+        use super::top_player_visible;
+        // v2: shown whenever active, scroll position irrelevant.
+        assert!(top_player_visible(true, true, false));
+        assert!(!top_player_visible(true, false, true));
+        // Classic: follows the mini-player rule only.
+        assert!(!top_player_visible(false, true, false));
+        assert!(top_player_visible(false, true, true));
+    }
+
     use super::*;
 
     fn sample_row(peer: i64, id: i32, kind: &str, track: &str, playable: bool) -> MessageRow {

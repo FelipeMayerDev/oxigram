@@ -1798,6 +1798,7 @@ impl App {
                                 last_sender: message.sender_name.clone(),
                                 last_kind: message.kind.clone(),
                                 last_has_image: message.image_w > 0 && message.image_h > 0,
+                                last_sticker_emoji: String::new(),
                             },
                             id: message.peer_id,
                             can_post: peer.kind != "channel",

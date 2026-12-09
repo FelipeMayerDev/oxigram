@@ -49,6 +49,23 @@ pub struct DialogRow {
     pub can_post: bool,
 }
 
+impl DialogRow {
+    /// Own messages up to this ID show as read. Saved Messages are always read.
+    pub fn read_outbox_limit(&self) -> i32 {
+        if self.kind == "saved" { i32::MAX } else { self.read_outbox }
+    }
+
+    /// A reloaded list (DB cache, or a page fetched before a live read
+    /// receipt landed) never lowers the read marker already known.
+    pub fn keep_read_outbox(old: &[DialogRow], new: &mut [DialogRow]) {
+        for row in new {
+            if let Some(old) = old.iter().find(|old| old.id == row.id) {
+                row.read_outbox = row.read_outbox.max(old.read_outbox);
+            }
+        }
+    }
+}
+
 /// Fresh dialog metadata. Cached rows are usable before it arrives.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -758,6 +775,19 @@ pub fn load_messages(
 mod tests {
     use super::*;
     use crate::store;
+
+    #[test]
+    fn read_marker_never_lowers_and_saved_is_always_read() {
+        let mut old = dialog(1, "a");
+        old.read_outbox = 9;
+        let mut new = [dialog(1, "a"), dialog(2, "b")];
+        DialogRow::keep_read_outbox(&[old], &mut new);
+        assert_eq!((new[0].read_outbox, new[1].read_outbox), (9, 0));
+        
+        new[1].kind = "saved".into();
+        assert_eq!(new[1].read_outbox_limit(), i32::MAX);
+        assert_eq!(new[0].read_outbox_limit(), 9);
+    }
 
     fn dialog(id: i64, title: &str) -> DialogRow {
         DialogRow {

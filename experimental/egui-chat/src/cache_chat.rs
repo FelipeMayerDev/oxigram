@@ -13199,13 +13199,15 @@ impl CacheChat {
                     self.passcode_error = Some(error);
                     self.clear_locked_view(ctx);
                 }
-                Update::CachedDialogs(dialogs) => {
+                Update::CachedDialogs(mut dialogs) => {
+                    DialogRow::keep_read_outbox(&self.dialogs, &mut dialogs);
                     self.dialogs = dialogs;
                     self.filter();
                 }
                 Update::Dialogs(Ok(mut dialogs)) => {
                     self.connection_activity = None;
                     keep_fresh_details(&self.dialogs, &mut dialogs);
+                    DialogRow::keep_read_outbox(&self.dialogs, &mut dialogs);
                     self.dialogs = dialogs;
                     self.filter();
                 }
@@ -24730,7 +24732,7 @@ impl CacheChat {
                         let mut top_right =
                             rect.right() - metrics.dialog_right_padding - date_width - 4.0;
                         if row.last_outgoing {
-                            let read = row.last_id <= row.read_outbox;
+                            let read = row.last_id <= row.read_outbox_limit();
                             let tick_color = if active {
                                 active_fg
                             } else if night {
@@ -26240,7 +26242,7 @@ impl CacheChat {
                         paint_preview_thumb(ui, texture, thumb);
                     }
                     if row.last_outgoing {
-                        let read = row.last_id <= row.read_outbox;
+                        let read = row.last_id <= row.read_outbox_limit();
                         appearance::draw_checkmarks(
                             &p,
                             pos2(
@@ -29226,7 +29228,7 @@ impl CacheChat {
             );
         }
         let group = dialog.is_some_and(|row| row.kind == "group");
-        let read_outbox = dialog.map_or(0, |row| row.read_outbox);
+        let read_outbox = dialog.map_or(0, DialogRow::read_outbox_limit);
         let can_post = dialog.is_none_or(|row| row.can_post);
         let can_report = dialog.is_some_and(|row| channel_peer(row.id) || row.bot);
         let column_width = crate::bubble::history_column_width(

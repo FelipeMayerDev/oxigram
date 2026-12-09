@@ -1059,6 +1059,14 @@ fn viewable_media(row: &MessageRow) -> bool {
     image_message(row) || matches!(row.kind.as_str(), "gif" | "sticker")
 }
 
+/// Visual v2 plays inline videos in the lightbox (Telegram Web A).
+fn v2_video_viewable(ctx: &egui::Context, row: &MessageRow) -> bool {
+    cfg!(target_os = "linux")
+        && crate::theme::is_visual_v2(ctx)
+        && row.kind == "video"
+        && row.playable
+}
+
 /// Own single media whose caption the composer can edit through
 /// `Request::Edit`. Albums are left out: editing one caption would not
 /// represent the album.
@@ -6774,6 +6782,58 @@ const VIDEO_SPEEDS: [f64; 6] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0];
 fn playback_time(seconds: f64) -> String {
     let seconds = seconds.max(0.0).floor() as u64;
     format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+/// Remaining time label (Web A shows the full duration until playback moves).
+#[cfg(target_os = "linux")]
+fn remaining_label(duration: f64, position: f64) -> String {
+    playback_time((duration - position).max(0.0).ceil())
+}
+
+/// Web A inline video chrome: a top-left remaining-time pill with a muted
+/// speaker, and a centered play disc while the clip is not playing.
+#[cfg(target_os = "linux")]
+fn draw_inline_video_v2(
+    ui: &Ui,
+    media: Rect,
+    fallback_duration: i32,
+    playback: Option<&crate::chat_playback::Playback>,
+    downloading: bool,
+) {
+    let colors = crate::theme::current(ui.ctx()).colors;
+    let duration = playback
+        .map(crate::chat_playback::Playback::duration)
+        .filter(|duration| *duration > 0.0)
+        .unwrap_or(f64::from(fallback_duration.max(0)));
+    let position = playback.map_or(0.0, crate::chat_playback::Playback::position);
+    let painter = ui.painter();
+    let galley = painter.layout_no_wrap(
+        remaining_label(duration, position),
+        FontId::proportional(12.5),
+        Color32::WHITE,
+    );
+    let pill = Rect::from_min_size(
+        media.left_top() + vec2(4.0, 4.0),
+        vec2(galley.size().x + 8.0 + 4.0 + 12.0 + 6.0, 20.0),
+    );
+    painter.rect_filled(pill, 10, colors.msg_date_img_bg);
+    painter.galley(
+        pos2(pill.left() + 8.0, pill.center().y - galley.size().y * 0.5),
+        galley,
+        Color32::WHITE,
+    );
+    crate::icons::draw(
+        painter,
+        pos2(pill.right() - 12.0, pill.center().y),
+        Icon::Mute,
+        12.0,
+        Color32::WHITE,
+    );
+    if playback.is_none() && !downloading {
+        let center = media.center();
+        painter.circle_filled(center, 27.0, colors.msg_date_img_bg);
+        crate::icons::draw(painter, center, Icon::Play, 26.0, Color32::WHITE);
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -15017,8 +15077,9 @@ impl CacheChat {
     fn animate(&mut self, ctx: &egui::Context, visible: std::ops::Range<usize>) {
         self.animate_audio(ctx);
         let visible_rows = || visible.clone().filter_map(|index| self.history.get(index));
+        let viewer = self.media_viewer;
         let requested = self.manual_clip.filter(|key| {
-            visible_rows().any(|row| (row.peer_id, row.id) == *key)
+            viewer == Some(*key) || visible_rows().any(|row| (row.peer_id, row.id) == *key)
         });
         let automatic = (self.connected && self.autoplay).then(|| {
             let playable = |row: &&MessageRow| {
@@ -15043,6 +15104,12 @@ impl CacheChat {
             if player.tick(ctx).is_err() {
                 self.failed_clip = Some(*key);
                 self.playing = None;
+            } else if player.ended()
+                && viewer != Some(*key)
+                && crate::theme::is_visual_v2(ctx)
+            {
+                // Web A: inline videos loop while visible.
+                player.restart();
             }
         } else if let Some(key) = wanted
             && self.pending_clip.is_none()
@@ -18982,6 +19049,15 @@ impl CacheChat {
     /// dialog and the pointer idle timer, leaving the rotate/flip session
     /// map alone so reopening restores them.
     fn close_media_viewer(&mut self) {
+        #[cfg(target_os = "linux")]
+        if self.media_viewer.is_some() && self.manual_clip == self.media_viewer {
+            // The viewer unmuted the clip; inline playback is silent again.
+            self.manual_clip = None;
+            self.video_muted = true;
+            if let Some((_, player)) = &mut self.playing {
+                player.set_muted(true);
+            }
+        }
         self.media_viewer = None;
         self.viewer_immersive = false;
         self.viewer_info_open = false;
@@ -19003,7 +19079,7 @@ impl CacheChat {
         let media: Vec<_> = self
             .history
             .iter()
-            .filter(|row| viewable_media(row))
+            .filter(|row| viewable_media(row) || v2_video_viewable(ctx, row))
             .map(|row| (row.peer_id, row.id))
             .collect();
         let Some(position) = media.iter().position(|media_key| *media_key == key) else {
@@ -19015,7 +19091,39 @@ impl CacheChat {
             self.close_media_viewer();
             return;
         };
-        let image = self.pictures.get(&self.request, &row).cloned();
+        #[allow(unused_mut)]
+        let mut image = self.pictures.get(&self.request, &row).cloned();
+        #[cfg(target_os = "linux")]
+        let video_viewer = v2_video_viewable(ctx, &row);
+        #[cfg(target_os = "linux")]
+        if video_viewer {
+            if self.manual_clip != Some(key) {
+                // Load (or reuse) the player with sound for the lightbox.
+                self.manual_clip = Some(key);
+                self.video_muted = false;
+                if let Some((playing, player)) = &mut self.playing
+                    && *playing == key
+                {
+                    player.set_muted(false);
+                    player.set_volume(self.video_volume);
+                }
+            }
+            if let Some((_, player)) = self.playing.as_ref().filter(|(playing, _)| *playing == key)
+                && let Some(texture) = &player.texture
+            {
+                image = Some(texture.clone());
+            }
+            if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Space))
+                && let Some((playing, player)) = &mut self.playing
+                && *playing == key
+            {
+                if player.ended() {
+                    player.restart();
+                } else {
+                    player.toggle();
+                }
+            }
+        }
         let previous = position.checked_sub(1).and_then(|index| media.get(index)).copied();
         let next = media.get(position + 1).copied();
         let theme = crate::theme::current(ctx);
@@ -19657,6 +19765,37 @@ impl CacheChat {
                         .clicked()
                     {
                         destination = Some(next);
+                    }
+                }
+
+                #[cfg(target_os = "linux")]
+                if video_viewer && chrome_visible {
+                    let width = image_area.width().min(720.0);
+                    let media = Rect::from_min_max(
+                        pos2(image_area.center().x - width * 0.5, image_area.top()),
+                        pos2(image_area.center().x + width * 0.5, image_area.bottom() - 12.0),
+                    );
+                    let playback = self
+                        .playing
+                        .as_mut()
+                        .filter(|(playing, _)| *playing == key)
+                        .map(|(_, playback)| playback);
+                    match draw_video_controls(
+                        ui,
+                        media,
+                        key,
+                        row.duration,
+                        playback,
+                        &mut self.video_speed,
+                        &mut self.video_muted,
+                        &mut self.video_volume,
+                    ) {
+                        Some(VideoAction::Fullscreen) => {
+                            self.viewer_immersive = !self.viewer_immersive;
+                            self.viewer_last_motion = None;
+                        }
+                        Some(VideoAction::Start) => self.manual_clip = Some(key),
+                        None => {}
                     }
                 }
 
@@ -29745,11 +29884,14 @@ impl CacheChat {
                     let Some(media_rect) = target.media_rect else {
                         continue;
                     };
-                    target.video_controls_rect = Some(if gif {
-                        gif_toggle_rect(media_rect)
+                    target.video_controls_rect = if gif {
+                        Some(gif_toggle_rect(media_rect))
+                    } else if crate::theme::is_visual_v2(ui.ctx()) {
+                        // Web A: no control bar, the whole video opens the viewer.
+                        None
                     } else {
-                        video_controls_rect(media_rect)
-                    });
+                        Some(video_controls_rect(media_rect))
+                    };
                 }
                 let has_spoiler = bubble.has_spoiler;
                 interaction_targets.extend(
@@ -30076,7 +30218,15 @@ impl CacheChat {
                         .as_mut()
                         .filter(|(playing, _)| *playing == key)
                         .map(|(_, playback)| playback);
-                    if let Some(action) = draw_video_controls(
+                    if crate::theme::is_visual_v2(ui.ctx()) {
+                        draw_inline_video_v2(
+                            ui,
+                            media_rect,
+                            row.duration,
+                            playback.as_deref(),
+                            self.download_progress.contains_key(&key),
+                        );
+                    } else if let Some(action) = draw_video_controls(
                         ui,
                         media_rect,
                         key,
@@ -30178,7 +30328,7 @@ impl CacheChat {
                     }
                 }
                 if self.selection.is_empty()
-                    && viewable_media(row)
+                    && (viewable_media(row) || v2_video_viewable(ui.ctx(), row))
                     && response.clicked()
                         && output.media_rect.is_some_and(|media_rect| {
                             ui.input(|input| {
@@ -32691,6 +32841,14 @@ fn viewer_info_rows(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn video_remaining_label_counts_down() {
+        assert_eq!(super::remaining_label(10.0, 0.0), "0:10");
+        assert_eq!(super::remaining_label(10.0, 4.2), "0:06");
+        assert_eq!(super::remaining_label(70.0, 80.0), "0:00");
+    }
+
     #[test]
     fn reloaded_dialogs_keep_fresh_details_until_last_message_changes() {
         let mut fresh = folder_fixture_dialog(1, "group", "G", 0, false, false, false, 0);

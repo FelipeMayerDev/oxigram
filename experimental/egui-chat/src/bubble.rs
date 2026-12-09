@@ -4051,7 +4051,10 @@ fn paint_media_box(
             appearance::themed_font(p.ctx(), appearance::STYLE_TINY),
             Color32::WHITE,
         );
-    } else if row.kind == "video" && row.duration > 0 {
+    } else if row.kind == "video"
+        && row.duration > 0
+        && !(cfg!(target_os = "linux") && row.playable && theme::is_visual_v2(p.ctx()))
+    {
         let text = format!("{}:{:02}", row.duration / 60, row.duration % 60);
         let badge = Rect::from_min_size(area.left_top() + vec2(6.0, 6.0), vec2(40.0, 18.0));
         p.rect_filled(badge, 9, badge_bg);

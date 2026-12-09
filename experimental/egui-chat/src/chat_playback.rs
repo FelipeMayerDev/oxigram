@@ -908,6 +908,14 @@ impl Playback {
         }
     }
 
+    /// Seeks to the start and plays (loop / replay after the end).
+    pub fn restart(&mut self) {
+        if let Source::Video(player) | Source::Audio(player) = &mut self.source {
+            player.seek(0.0);
+            player.play();
+        }
+    }
+
     pub fn position(&self) -> f64 {
         match &self.source {
             Source::Gif { .. } => 0.0,

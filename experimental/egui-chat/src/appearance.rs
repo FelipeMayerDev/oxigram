@@ -557,6 +557,43 @@ pub fn draw_checkmarks(p: &Painter, right_center: Pos2, read: bool, color: Color
     }
 }
 
+/// Web A `icon-check` / `icon-double-check`: every check is the same 11x7 px
+/// glyph; the read icon repeats it 5.5 px to the right so two checks stay
+/// distinct (16.5 px total). `right_center` is the right end of the icon.
+pub const V2_CHECK_W: f32 = 11.0;
+pub const V2_CHECK_STEP: f32 = 5.5;
+
+pub fn v2_checkmark_points(right_center: Pos2, dx: f32) -> Vec<Pos2> {
+    let x = right_center.x + dx - V2_CHECK_W;
+    vec![
+        pos2(x, right_center.y + 0.4),
+        pos2(x + 3.4, right_center.y + 3.6),
+        pos2(x + V2_CHECK_W, right_center.y - 3.4),
+    ]
+}
+
+#[cfg(test)]
+#[test]
+fn v2_double_check_has_two_separate_checks() {
+    let right = pos2(100.0, 50.0);
+    let second = v2_checkmark_points(right, 0.0);
+    let first = v2_checkmark_points(right, -V2_CHECK_STEP);
+    assert_eq!(second[2].x - second[0].x, first[2].x - first[0].x);
+    assert_eq!(second[0].x - first[0].x, V2_CHECK_STEP);
+    assert_eq!(second[2].x, right.x);
+    assert_eq!(second[2].x - first[0].x, V2_CHECK_W + V2_CHECK_STEP);
+    // The first check's tip clears the second check's short leg.
+    assert!(first[2].x > second[1].x);
+}
+
+pub fn draw_checkmarks_v2(p: &Painter, right_center: Pos2, read: bool, color: Color32) {
+    let stroke = Stroke::new(1.5, color);
+    if read {
+        p.add(Shape::line(v2_checkmark_points(right_center, -V2_CHECK_STEP), stroke));
+    }
+    p.add(Shape::line(v2_checkmark_points(right_center, 0.0), stroke));
+}
+
 /// tdesktop sends a small clock instead of ticks while a message is pending:
 /// the `Sending` state of `HistoryView`'s send-status icons.
 pub fn draw_send_clock(p: &Painter, center: Pos2, color: Color32) {

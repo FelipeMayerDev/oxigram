@@ -8801,6 +8801,11 @@ pub struct CacheChat {
     revealed_spoilers: HashSet<MediaKey>,
     at_bottom: bool,
     force_latest: bool,
+    /// Unread boundary captured when the chat opened (`mark_read` zeroes the
+    /// dialog counter right away); keeps the divider like Web A until the chat changes.
+    open_unread: Option<(i64, i32)>,
+    /// Land on the first unread message once, instead of the bottom.
+    scroll_to_unread: bool,
     history_established: bool,
     history_latest_id: Option<i32>,
     new_message_count: usize,
@@ -9675,6 +9680,8 @@ impl CacheChat {
             revealed_spoilers: HashSet::new(),
             at_bottom: true,
             force_latest: !(new_messages_fixture || history_date_pill_fixture),
+            open_unread: None,
+            scroll_to_unread: false,
             history_established: false,
             history_latest_id: None,
             new_message_count: 0,
@@ -11672,6 +11679,19 @@ impl CacheChat {
         self.new_message_count = 0;
         self.new_message_ids.clear();
         self.error = None;
+        // Snapshot the read boundary before `mark_read` clears the counter.
+        let unread_boundary = self
+            .dialogs
+            .iter()
+            .find(|row| row.id == peer && row.unread > 0)
+            .and_then(|row| row.read_inbox);
+        if let Some(boundary) = unread_boundary {
+            self.open_unread = Some((peer, boundary));
+            self.scroll_to_unread = true;
+        } else if self.open_unread.is_some_and(|(open, _)| open != peer) {
+            self.open_unread = None;
+            self.scroll_to_unread = false;
+        }
         self.page(None);
         self.load_pinned(peer);
         self.scheduled = None;
@@ -29571,12 +29591,15 @@ impl CacheChat {
         }
 
         let dialog = self.dialogs.iter().find(|row| Some(row.id) == self.peer);
-        let read_inbox = dialog.and_then(|row| row.read_inbox);
+        let opened_unread = self.open_unread.filter(|(peer, _)| Some(*peer) == self.peer);
+        let read_inbox = opened_unread
+            .map(|(_, boundary)| boundary)
+            .or_else(|| dialog.and_then(|row| row.read_inbox));
         let history_oldest_id = self.history.first().map(|row| row.id);
         let unread_history_is_complete = read_inbox.is_some_and(|boundary| {
             !self.more || history_oldest_id.is_some_and(|oldest_id| oldest_id <= boundary)
         });
-        let has_unread = dialog.is_some_and(|row| row.unread > 0);
+        let has_unread = opened_unread.is_some() || dialog.is_some_and(|row| row.unread > 0);
         let unread_index = if has_unread && unread_history_is_complete {
             read_inbox.and_then(|boundary| {
                 self.history
@@ -29586,17 +29609,17 @@ impl CacheChat {
         } else {
             None
         };
-        if has_unread && read_inbox.is_none() {
+        if has_unread && opened_unread.is_none() && read_inbox.is_none() {
             ui.colored_label(
                 colors.dialogs_text_fg,
                 "Limite de leitura indisponível; não é possível localizar mensagens não lidas no cache.",
             );
-        } else if has_unread && !unread_history_is_complete {
+        } else if has_unread && opened_unread.is_none() && !unread_history_is_complete {
             ui.colored_label(
                 colors.dialogs_text_fg,
                 "Carregue mensagens anteriores para localizar a primeira mensagem não lida.",
             );
-        } else if has_unread && unread_index.is_none() {
+        } else if has_unread && opened_unread.is_none() && unread_index.is_none() {
             ui.colored_label(
                 colors.dialogs_text_fg,
                 "O limite de leitura está carregado, mas não há mensagem recebida não lida no histórico.",
@@ -29792,6 +29815,15 @@ impl CacheChat {
         {
             let center = self.offsets[index] + self.layout[index].height * 0.5;
             scroll = scroll.vertical_scroll_offset((center - viewport_height * 0.5).max(0.0));
+        } else if std::mem::take(&mut self.scroll_to_unread)
+            && let Some(index) = unread_index
+        {
+            // Web A: open at the "Mensagens não lidas" divider. An explicit
+            // offset suspends stick_to_bottom for this frame, and the
+            // at-bottom state is recomputed from the new offset afterwards.
+            // ponytail: if the unread boundary is older than the first page
+            // there is no unread_index and the chat opens at the bottom.
+            scroll = scroll.vertical_scroll_offset(self.offsets[index].min((total - viewport_height).max(0.0)));
         } else if force_latest {
             scroll = scroll.vertical_scroll_offset((total - ui.available_height()).max(0.0));
         } else if let Some((index, fraction)) = resize_anchor {

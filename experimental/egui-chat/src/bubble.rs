@@ -248,6 +248,16 @@ fn date_pill_geometry(
     }
 }
 
+/// Dark pill over the bottom-right corner of `area` (Web A: 20 px high, 7 px
+/// side padding, 6 px from the corner) wide enough for the whole meta.
+fn media_time_pill_rect(area: Rect, meta: egui::Vec2, ticks_w: f32, views_w: f32, comments_w: f32) -> Rect {
+    let size = vec2(meta.x + ticks_w + views_w + comments_w + 14.0, (meta.y + 5.0).max(20.0));
+    Rect::from_min_size(area.right_bottom() - size - vec2(6.0, 6.0), size)
+}
+
+/// Width reserved for the Web A tick icon (16.5 px double check) plus its gap.
+const V2_TICKS_W: f32 = 19.0;
+
 fn media_time_overlay_bg(visual_v2: bool, colors: theme::Palette) -> Color32 {
     if visual_v2 {
         colors.msg_date_img_bg
@@ -460,6 +470,9 @@ pub struct Bubble {
     meta: Arc<Galley>,
     pub media: f32,
     standalone_media: bool,
+    /// Web A: caption-less single media inside a bubble with a reply/sender
+    /// header carries its time as a pill over the media instead of a meta row.
+    overlay_time: bool,
     pub day: Option<String>,
     unread_divider: bool,
     attached_top: bool,
@@ -1906,6 +1919,7 @@ impl Bubble {
                 views: None,
                 media: 0.0,
                 standalone_media: false,
+                overlay_time: false,
                 day,
                 unread_divider,
                 attached_top: false,
@@ -2264,7 +2278,7 @@ impl Bubble {
         });
         // Eye glyph (11 px) + gaps around the count.
         let views_w = views.as_ref().map_or(0.0, |views| views.size().x + 21.0);
-        let ticks_w = if row.outgoing { 16.0 } else { 0.0 };
+        let ticks_w = if row.outgoing { if is_v2 { V2_TICKS_W } else { 16.0 } } else { 0.0 };
         let comments_w = comments.as_ref().map_or(0.0, |comments| comments.size().x + 14.0);
         let meta_total_w = meta.size().x + ticks_w + comments_w + views_w;
 
@@ -2274,6 +2288,19 @@ impl Bubble {
             && sender.is_none()
             && preview.is_empty()
             && reactions.is_empty();
+
+        let overlay_time = is_v2
+            && has_media
+            && !standalone_media
+            && !is_sticker
+            && body.is_none()
+            && preview.is_empty()
+            && reactions.is_empty()
+            && document_card.is_none()
+            && special_media_card.is_none()
+            && poll_card.is_none()
+            && voice_message.is_none()
+            && comments.is_none();
 
         // Inline time if single-line body (or last line of multi-line body) has room on the right.
         let (inline_time, inline_width) = if !has_media
@@ -2441,8 +2468,12 @@ impl Bubble {
                 h += s.size().y + 3.0;
             }
             h += reply_height(reply_name.as_ref(), reply_text.as_ref(), reply_thumb);
+            if overlay_time && reply_name.is_some() {
+                // Paint leaves a 5 px gap under the reply quote.
+                h += 5.0;
+            }
             if media > 0.0 && preview.is_empty() {
-                h += media + if body.is_some() { 6.0 } else { 4.0 };
+                h += media + if overlay_time { 0.0 } else if body.is_some() { 6.0 } else { 4.0 };
             }
             if document_card.is_some() {
                 h += DocumentCard::HEIGHT + if body.is_some() { 6.0 } else { 4.0 };
@@ -2472,7 +2503,7 @@ impl Bubble {
             if reactions_height > 0.0 {
                 h += reactions_height;
             }
-            if !inline_time {
+            if !inline_time && !overlay_time {
                 h += meta.size().y + 2.0;
             }
             h.max(32.0)
@@ -2521,6 +2552,7 @@ impl Bubble {
             views,
             media,
             standalone_media,
+            overlay_time,
             day,
             unread_divider,
             attached_top,
@@ -2669,6 +2701,7 @@ impl Bubble {
         bubble.width = bubble_width;
         bubble.media = grid_height;
         bubble.standalone_media = false;
+        bubble.overlay_time = false;
         bubble.preview.clear();
         // Web K: a caption-less album is bare rounded media with the time pill on top.
         let frameless = album_frameless(
@@ -2790,6 +2823,101 @@ impl Bubble {
             + if self.day.is_some() { day_height } else { 0.0 }
             + if self.unread_divider { UNREAD_DIVIDER_HEIGHT } else { 0.0 }
             + self.gap_below
+    }
+
+    /// Web A / tdesktop: the dark rounded pill over the bottom-right corner of
+    /// `area` that wraps the whole meta (views, "editada", time, ticks).
+    /// Returns the comments chip and the failed-send retry rect.
+    fn paint_media_time_pill(
+        &self,
+        ui: &Ui,
+        area: Rect,
+        row: &MessageRow,
+        read_outbox: i32,
+        theme: Theme,
+    ) -> (Option<Rect>, Option<Rect>) {
+        let p = ui.painter();
+        let is_v2 = theme::is_visual_v2(ui.ctx());
+        let colors = theme.colors;
+        let mut comments_chip = None;
+        let mut retry_rect = None;
+            // Floating dark translucent timestamp pill at bottom-right.
+            let ticks_w = if row.outgoing { if is_v2 { V2_TICKS_W } else { 15.0 } } else { 0.0 };
+            let views_w = self
+                .views
+                .as_ref()
+                .map_or(0.0, |views| views.size().x + 21.0);
+            let comments_w = self.comments.as_ref().map_or(0.0, |comments| comments.size().x + 14.0);
+            let pill = media_time_pill_rect(area, self.meta.size(), ticks_w, views_w, comments_w);
+            let pill_h = pill.height();
+            // Content (comments chip, views, time, ticks) starts after the 7 px pad.
+            let lead = pill.left() + 7.0 + comments_w;
+            p.rect_filled(
+                pill,
+                (pill_h * 0.5).round() as u8,
+                media_time_overlay_bg(is_v2, colors),
+            );
+            let overlay_fg = if is_v2 {
+                colors.msg_date_img_fg
+            } else {
+                Color32::WHITE
+            };
+            if let Some(views) = &self.views {
+                icons::draw(
+                    p,
+                    pos2(lead + 5.5, pill.center().y),
+                    Icon::Views,
+                    11.0,
+                    overlay_fg,
+                );
+                p.galley(
+                    pos2(lead + 15.0, pill.center().y - views.size().y * 0.5),
+                    views.clone(),
+                    overlay_fg,
+                );
+            }
+            p.galley(
+                pos2(lead + views_w, pill.center().y - self.meta.size().y * 0.5),
+                self.meta.clone(),
+                overlay_fg,
+            );
+            if let Some(comments) = &self.comments {
+                let w = comments.size().x + 14.0;
+                let chip = Rect::from_min_size(pos2(pill.left() + 4.0, pill.top() + 2.5), vec2(w, pill_h - 5.0));
+                let hovered = ui.rect_contains_pointer(chip);
+                p.rect_filled(chip, 8, colors.msg_date_img_bg);
+                p.galley(
+                    pos2(chip.left() + 7.0, chip.top() + 2.5),
+                    comments.clone(),
+                    if hovered { colors.history_link_in_fg } else { colors.window_active_text_fg },
+                );
+                comments_chip = Some(chip);
+            }
+            if row.outgoing {
+                // Send state rides where the ticks sit: clock while pending,
+                // red "!" when refused, ticks once acknowledged (tdesktop).
+                let center = pos2(pill.right() - 7.0, pill.center().y);
+                let white = if is_v2 {
+                    colors.msg_date_img_fg
+                } else {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 240)
+                };
+                match row.send_state {
+                    chats::SendState::Pending => appearance::draw_send_clock(p, center, white),
+                    chats::SendState::Failed => {
+                        retry_rect = Some(appearance::draw_send_failed(p, center, colors.send_failed_fg));
+                    }
+                    chats::SendState::Sent => {
+                        let read = row.id <= read_outbox;
+                        if is_v2 {
+                            appearance::draw_checkmarks_v2(p, center + vec2(0.5, 0.0), read, white);
+                        } else {
+                            appearance::draw_checkmarks(p, center, read, white);
+                        }
+                    }
+                }
+            }
+        (comments_chip, retry_rect)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2991,79 +3119,7 @@ impl Bubble {
                     .corner_radius(corners)
                     .paint_at(ui, rect);
             }
-            // Floating dark translucent timestamp pill at bottom-right.
-            let ticks_w = if row.outgoing { 15.0 } else { 0.0 };
-            let views_w = self
-                .views
-                .as_ref()
-                .map_or(0.0, |views| views.size().x + 21.0);
-            let pill_w = self.meta.size().x + ticks_w + 14.0 + views_w
-                + self.comments.as_ref().map_or(0.0, |comments| comments.size().x + 14.0);
-            let pill_h = self.meta.size().y + 5.0;
-            let pill = Rect::from_min_size(
-                pos2(rect.right() - pill_w - 6.0, rect.bottom() - pill_h - 6.0),
-                vec2(pill_w, pill_h),
-            );
-            p.rect_filled(
-                pill,
-                (pill_h * 0.5).round() as u8,
-                media_time_overlay_bg(is_v2, colors),
-            );
-            let overlay_fg = if is_v2 {
-                colors.msg_date_img_fg
-            } else {
-                Color32::WHITE
-            };
-            if let Some(views) = &self.views {
-                icons::draw(
-                    p,
-                    pos2(pill.left() + 12.5, pill.center().y),
-                    Icon::Views,
-                    11.0,
-                    overlay_fg,
-                );
-                p.galley(
-                    pos2(pill.left() + 22.0, pill.center().y - views.size().y * 0.5),
-                    views.clone(),
-                    overlay_fg,
-                );
-            }
-            p.galley(
-                pos2(pill.left() + 7.0 + views_w, pill.center().y - self.meta.size().y * 0.5),
-                self.meta.clone(),
-                overlay_fg,
-            );
-            if let Some(comments) = &self.comments {
-                let w = comments.size().x + 14.0;
-                let chip = Rect::from_min_size(pos2(pill.left() + 4.0, pill.top() + 2.5), vec2(w, pill_h - 5.0));
-                let hovered = ui.rect_contains_pointer(chip);
-                p.rect_filled(chip, 8, colors.msg_date_img_bg);
-                p.galley(
-                    pos2(chip.left() + 7.0, chip.top() + 2.5),
-                    comments.clone(),
-                    if hovered { colors.history_link_in_fg } else { colors.window_active_text_fg },
-                );
-                comments_chip = Some(chip);
-            }
-            if row.outgoing {
-                // Send state rides where the ticks sit: clock while pending,
-                // red "!" when refused, ticks once acknowledged (tdesktop).
-                let center = pos2(pill.right() - 7.0, pill.center().y);
-                let white = if is_v2 {
-                    colors.msg_date_img_fg
-                } else {
-                    Color32::from_rgba_unmultiplied(255, 255, 255, 240)
-                };
-                match row.send_state {
-                    chats::SendState::Pending => appearance::draw_send_clock(p, center, white),
-                    chats::SendState::Failed => {
-                        retry_rect = Some(appearance::draw_send_failed(p, center, colors.send_failed_fg));
-                    }
-                    chats::SendState::Sent => {
-                        appearance::draw_checkmarks(p, center, row.id <= read_outbox, white);
-                    }
-                }
-            }
+            (comments_chip, retry_rect) = self.paint_media_time_pill(ui, rect, row, read_outbox, theme);
         } else {
             if is_v2 {
                 paint_v2_bubble_shadow(p, rect, corners, self.tail.then_some(!self.left_aligned));
@@ -3192,6 +3248,10 @@ impl Bubble {
                     };
                     paint_media_box(ui, area, row, animated.as_ref().or(image), radius, theme);
                     media_rect = Some(area);
+                    if self.overlay_time {
+                        (comments_chip, retry_rect) =
+                            self.paint_media_time_pill(ui, area, row, read_outbox, theme);
+                    }
                 }
                 y += self.media + if self.body.is_some() { 6.0 } else { 4.0 };
             }
@@ -3698,8 +3758,9 @@ impl Bubble {
                 }
             }
 
-            // Timestamp + checkmarks at bottom-right.
-            let ticks_w = if row.outgoing { 15.0 } else { 0.0 };
+            // Timestamp + checkmarks at bottom-right (overlay media paints its own pill).
+            if !self.overlay_time {
+            let ticks_w = if row.outgoing { if is_v2 { V2_TICKS_W } else { 15.0 } } else { 0.0 };
             let views_w = self
                 .views
                 .as_ref()
@@ -3765,14 +3826,17 @@ impl Bubble {
                         retry_rect = Some(appearance::draw_send_failed(p, center, colors.send_failed_fg));
                     }
                     chats::SendState::Sent => {
-                        appearance::draw_checkmarks(
-                            p,
-                            pos2(rect.right() - self.pad_x, time_y + self.meta.size().y * 0.52),
-                            row.id <= read_outbox,
-                            colors.sent_tick,
-                        );
+                        let right_center =
+                            pos2(rect.right() - self.pad_x, time_y + self.meta.size().y * 0.52);
+                        let read = row.id <= read_outbox;
+                        if is_v2 {
+                            appearance::draw_checkmarks_v2(p, right_center, read, colors.sent_tick);
+                        } else {
+                            appearance::draw_checkmarks(p, right_center, read, colors.sent_tick);
+                        }
                     }
                 }
+            }
             }
         }
 
@@ -4215,6 +4279,23 @@ fn paint_custom_emoji(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn media_time_pill_wraps_meta_and_ticks() {
+        use eframe::egui::{Rect, pos2, vec2};
+        let area = Rect::from_min_size(pos2(10.0, 20.0), vec2(300.0, 200.0));
+        let meta = vec2(30.0, 13.0);
+        let pill = super::media_time_pill_rect(area, meta, super::V2_TICKS_W, 0.0, 0.0);
+        assert_eq!(pill.height(), 20.0);
+        assert_eq!(pill.right(), area.right() - 6.0);
+        assert_eq!(pill.bottom(), area.bottom() - 6.0);
+        // Text starts 7 px in; ticks end 6.5 px from the right edge.
+        let text_right = pill.left() + 7.0 + meta.x;
+        let ticks_left = pill.right() - 6.5 - 16.5;
+        assert!(text_right <= ticks_left && ticks_left >= pill.left());
+        let wider = super::media_time_pill_rect(area, meta, super::V2_TICKS_W, 30.0, 40.0);
+        assert!(wider.width() >= pill.width() + 70.0);
+    }
+
     #[test]
     fn v2_media_width_caps_and_keeps_min() {
         assert_eq!(super::v2_media_width(16.0 / 9.0, 570.0), 420.0);

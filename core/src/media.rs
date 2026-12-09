@@ -110,6 +110,24 @@ fn other_kind(message: &Message) -> Option<&'static str> {
     })
 }
 
+/// The emoji a sticker stands for, empty for anything else.
+pub fn sticker_emoji(message: &Message) -> String {
+    let Some(Media::Sticker(sticker)) = media_of(message) else {
+        return String::new();
+    };
+    let Some(tl::enums::Document::Document(document)) = &sticker.document.raw.document else {
+        return String::new();
+    };
+    document
+        .attributes
+        .iter()
+        .find_map(|attribute| match attribute {
+            tl::enums::DocumentAttribute::Sticker(sticker) => Some(sticker.alt.clone()),
+            _ => None,
+        })
+        .unwrap_or_default()
+}
+
 pub fn describe(message: &Message) -> MediaInfo {
     if message.action().is_some() {
         return MediaInfo::plain("service");

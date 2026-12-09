@@ -58,6 +58,8 @@ pub struct DialogDetails {
     pub last_sender: String,
     pub last_kind: String,
     pub last_has_image: bool,
+    /// The emoji of a sticker last message; empty otherwise. Not cached.
+    pub last_sticker_emoji: String,
 }
 
 /// What Telegram reveals about when a user was last online.

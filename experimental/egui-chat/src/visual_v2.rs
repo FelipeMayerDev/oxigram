@@ -341,7 +341,7 @@ pub const WEB_V2_NIGHT_THEME: Theme = Theme {
         code_out_bg: Color32::from_rgba_unmultiplied_const(0x00, 0x00, 0x00, 0x33),
         spoiler_in_bg: Color32::from_rgb(0x37, 0x3E, 0x4E),
         spoiler_out_bg: Color32::from_rgb(0x6A, 0x5A, 0xC2),
-        msg_service_bg: Color32::from_rgba_unmultiplied_const(0x00, 0x00, 0x00, 0x70),
+        msg_service_bg: Color32::from_rgba_unmultiplied_const(0x2A, 0x2A, 0x2A, 0xCC),
         dialogs_unread_bg: Color32::from_rgb(0x87, 0x74, 0xE1),
         dialogs_unread_bg_muted: Color32::from_rgb(0x70, 0x75, 0x79),
         fab_bg: Color32::from_rgb(0x87, 0x74, 0xE1),

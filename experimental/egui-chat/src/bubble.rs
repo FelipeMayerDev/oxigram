@@ -4464,7 +4464,7 @@ mod tests {
         assert_eq!(pill_night.size, vec2(84.0, 29.0));
         assert_eq!(
             pill_night.bg,
-            Color32::from_rgba_unmultiplied_const(0, 0, 0, 0x70)
+            Color32::from_rgba_unmultiplied_const(0x2A, 0x2A, 0x2A, 0xCC)
         );
         assert_eq!(pill_night.fg, Color32::WHITE);
 
@@ -4664,9 +4664,9 @@ mod tests {
             r.fill == Color32::from_rgb(0xFF, 0xFF, 0xFF)
                 && (r.rect.width() - 2.0).abs() < 1e-4
         }));
-        // Date pill & service pill: radius 13px, bg rgba(0,0,0,0.44).
+        // Date pill & service pill: radius 13px, bg night #2A2A2A at 80% (visible on the black Web A wallpaper).
         assert!(v2_rects.iter().any(|r| {
-            r.fill == Color32::from_rgba_unmultiplied_const(0, 0, 0, 0x70)
+            r.fill == Color32::from_rgba_unmultiplied_const(0x2A, 0x2A, 0x2A, 0xCC)
                 && r.corner_radius == CornerRadius::same(13)
         }));
         // Media time overlay: #00000059.

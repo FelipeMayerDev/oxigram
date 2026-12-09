@@ -1384,9 +1384,11 @@ fn paint_voice_message(
     audio: AudioDisplay,
     cover: Option<&TextureHandle>,
     accent: Color32,
+    glyph: Color32,
 ) -> AudioRects {
     let painter = ui.painter();
-    const BUTTON_SIZE: f32 = 34.0;
+    // Web A: 44 px round play button.
+    let button_size: f32 = if theme::is_visual_v2(ui.ctx()) { 44.0 } else { 34.0 };
     const BUTTON_GAP: f32 = 6.0;
     const BAR_WIDTH: f32 = 2.0;
     const BAR_GAP: f32 = 1.0;
@@ -1435,11 +1437,11 @@ fn paint_voice_message(
     let music = voice.title.is_some();
     let play_center = if music {
         pos2(
-            origin.x + COVER + BUTTON_GAP + BUTTON_SIZE * 0.5,
+            origin.x + COVER + BUTTON_GAP + button_size * 0.5,
             origin.y + height * 0.5,
         )
     } else {
-        pos2(origin.x + BUTTON_SIZE * 0.5, origin.y + height * 0.5)
+        pos2(origin.x + button_size * 0.5, origin.y + height * 0.5)
     };
     let cover_rect = Rect::from_min_size(
         pos2(origin.x, origin.y + (height - COVER) * 0.5),
@@ -1470,14 +1472,14 @@ fn paint_voice_message(
         }
     }
     let play_rect = audio.available.then(|| {
-        let rect = Rect::from_center_size(play_center, vec2(BUTTON_SIZE, BUTTON_SIZE));
-        painter.circle_filled(play_center, BUTTON_SIZE * 0.5, active);
+        let rect = Rect::from_center_size(play_center, vec2(button_size, button_size));
+        painter.circle_filled(play_center, button_size * 0.5, active);
         if audio.playing {
             for x in [-4.0, 3.0] {
                 painter.rect_filled(
                     Rect::from_center_size(play_center + vec2(x, 0.0), vec2(3.0, 13.0)),
                     1,
-                    Color32::WHITE,
+                    glyph,
                 );
             }
         } else {
@@ -1487,7 +1489,7 @@ fn paint_voice_message(
                     pos2(play_center.x - 3.0, play_center.y + 7.0),
                     pos2(play_center.x + 8.0, play_center.y),
                 ],
-                Color32::WHITE,
+                glyph,
                 Stroke::NONE,
             ));
         }
@@ -1495,9 +1497,9 @@ fn paint_voice_message(
     });
 
     let waveform_x = if music {
-        origin.x + COVER + BUTTON_GAP + BUTTON_SIZE + BUTTON_GAP
+        origin.x + COVER + BUTTON_GAP + button_size + BUTTON_GAP
     } else {
-        origin.x + BUTTON_SIZE + BUTTON_GAP
+        origin.x + button_size + BUTTON_GAP
     };
     let waveform_width = (origin.x + width - waveform_x).max(0.0);
 
@@ -2034,7 +2036,7 @@ impl Bubble {
         let is_sticker = row.kind == "sticker";
         let has_media = is_sticker
             || (row.kind != "audio" && row.image_w > 0 && row.image_h > 0)
-            || (row.playable && matches!(row.kind.as_str(), "gif" | "video"));
+            || (row.playable && matches!(row.kind.as_str(), "gif" | "video" | "round"));
         // A link preview with a picture renders tdesktop's large layout: the
         // media fills the block and the message text floats over its top.
         let preview_large = row.web.is_some() && row.image_w > 0 && row.image_h > 0;
@@ -2156,7 +2158,8 @@ impl Bubble {
 
         let voice = matches!(row.kind.as_str(), "audio" | "voice");
         let voice_message = (voice && (row.duration > 0 || row.playable)).then(|| {
-            let round = row.kind == "voice";
+            // Web A has no waveform ring: a filled 44 px button and bars.
+            let round = row.kind == "voice" && !is_v2;
             let duration_text = round.then(|| {
                 ui.painter().layout_no_wrap(
                     format!(
@@ -2358,6 +2361,8 @@ impl Bubble {
         } else if standalone_media {
             if is_sticker {
                 220.0_f32.min(limit).floor()
+            } else if row.kind == "round" {
+                ROUND_VIDEO_SIDE.min(limit).floor()
             } else {
                 let ratio = if row.image_w > 0 && row.image_h > 0 {
                     row.image_w as f32 / row.image_h as f32
@@ -2411,6 +2416,10 @@ impl Bubble {
                 })
                 .min(220.0)
                 .max(80.0)
+            } else if row.kind == "round" {
+                (if standalone_media { width } else { width - pad_x * 2.0 })
+                    .min(ROUND_VIDEO_SIDE)
+                    .max(80.0)
             } else if preview_large {
                 // Large layout: the photo fills the bubble width at its own
                 // ratio, kept tall enough to hold the floating caption box.
@@ -3094,6 +3103,8 @@ impl Bubble {
                 // the fallback while frames load or animation is unavailable.
                 let animated = crate::sticker_anim::bubble_frame(ui.ctx(), rect, row);
                 paint_media_box(ui, rect, row, animated.as_ref().or(image), CornerRadius::ZERO, theme);
+            } else if row.kind == "round" {
+                paint_media_box(ui, rect, row, image, CornerRadius::ZERO, theme);
             } else {
                 if is_v2 {
                     paint_v2_bubble_shadow(p, rect, corners, None);
@@ -3109,7 +3120,7 @@ impl Bubble {
                     bounds = Some(bounds.map_or(cell_rect, |b| b.union(cell_rect)));
                 }
                 media_rect = bounds.or(media_rect);
-            } else if row.kind != "sticker" && let Some(tex) = image {
+            } else if !matches!(row.kind.as_str(), "sticker" | "round") && let Some(tex) = image {
                 let size = tex.size_vec2();
                 let scale = (rect.width() / size.x).max(rect.height() / size.y);
                 let visible = rect.size() / (size * scale);
@@ -3463,6 +3474,8 @@ impl Bubble {
                     audio,
                     image,
                     appearance::peer_name_color(&colors, row.sender_id.unwrap_or(row.peer_id)),
+                    // Outgoing buttons are light: the glyph takes the bubble color.
+                    if row.outgoing { colors.msg_out_bg } else { Color32::WHITE },
                 );
                 audio_play_rect = audio_rects.play;
                 audio_seek_rect = audio_rects.seek;
@@ -4059,6 +4072,34 @@ fn paint_unread_divider(p: &egui::Painter, history: Rect, center_y: f32, theme: 
     );
 }
 
+/// Video notes are circles of this diameter (Web A: 240 px).
+const ROUND_VIDEO_SIDE: f32 = 240.0;
+
+/// Paints `tex` center-cropped into the circle inscribed in `area`.
+fn paint_circle_image(p: &egui::Painter, area: Rect, tex: &TextureHandle) {
+    let size = tex.size_vec2();
+    let scale = (area.width() / size.x).max(area.height() / size.y);
+    let visible = area.size() / (size * scale);
+    let uv = Rect::from_center_size(pos2(0.5, 0.5), visible);
+    let mut mesh = egui::Mesh::with_texture(tex.id());
+    let radius = area.width().min(area.height()) * 0.5;
+    let center = area.center();
+    const STEPS: u32 = 72;
+    mesh.colored_vertex(center, Color32::WHITE);
+    mesh.vertices[0].uv = uv.center();
+    for step in 0..=STEPS {
+        let angle = step as f32 / STEPS as f32 * std::f32::consts::TAU;
+        let (sin, cos) = angle.sin_cos();
+        let pos = center + vec2(cos, sin) * radius;
+        let uv_pos = uv.center() + vec2(cos, sin) * uv.size() * 0.5;
+        mesh.vertices.push(egui::epaint::Vertex { pos, uv: uv_pos, color: Color32::WHITE });
+        if step > 0 {
+            mesh.indices.extend([0, step, step + 1]);
+        }
+    }
+    p.add(Shape::mesh(mesh));
+}
+
 fn paint_media_box(
     ui: &Ui,
     area: Rect,
@@ -4068,6 +4109,15 @@ fn paint_media_box(
     theme: Theme,
 ) {
     let p = ui.painter();
+    if row.kind == "round" {
+        let side = area.width().min(area.height());
+        let circle = Rect::from_center_size(area.center(), vec2(side, side));
+        p.circle_filled(circle.center(), side * 0.5, theme.colors.history_bg);
+        if let Some(tex) = image {
+            paint_circle_image(p, circle, tex);
+        }
+        return;
+    }
     if row.kind == "sticker" {
         let sticker_area = Rect::from_center_size(
             area.center(),

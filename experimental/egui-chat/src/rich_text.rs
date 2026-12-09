@@ -203,7 +203,8 @@ struct Span<'a> {
     target: Option<&'a str>,
 }
 
-const LINK_KINDS: [&str; 6] = ["url", "textUrl", "mention", "email", "phone", "command"];
+const LINK_KINDS: [&str; 7] =
+    ["url", "textUrl", "mention", "mentionName", "email", "phone", "command"];
 const BLOCK_KINDS: [&str; 2] = ["pre", "quote"];
 
 /// Entity ranges in message bytes, plus the runs derived from the text itself:
@@ -515,6 +516,13 @@ fn message_fmt(font_id: FontId, color: Color32) -> TextFormat {
     TextFormat { font_id, color, ..Default::default() }
 }
 
+/// URL prefix of a mentionName link, handled in-app (see `mention_user_id`).
+pub const MENTION_NAME_SCHEME: &str = "tg://user?id=";
+
+pub fn mention_user_id(url: &str) -> Option<i64> {
+    url.strip_prefix(MENTION_NAME_SCHEME)?.parse().ok()
+}
+
 fn entity_url(text: &str, span: &Span<'_>) -> Option<String> {
     let slice = text.get(span.start..span.end)?;
     match span.kind {
@@ -528,6 +536,8 @@ fn entity_url(text: &str, span: &Span<'_>) -> Option<String> {
             format!("https://{slice}")
         }),
         "mention" => Some(format!("https://t.me/{}", slice.trim_start_matches('@'))),
+        // The target is the user's dialog ID; the history opens that chat.
+        "mentionName" => span.target.map(|id| format!("{MENTION_NAME_SCHEME}{id}")),
         _ => None,
     }
 }
@@ -932,6 +942,17 @@ mod tests {
         let at = Local.with_ymd_and_hms(2026, 3, 9, 20, 15, 0).unwrap().timestamp();
         assert_eq!(p("offline", at), "visto por último ontem às 20:15");
         assert_eq!(p("recently", 0), "visto recentemente");
+    }
+
+    #[test]
+    fn mention_name_entity_is_a_clickable_in_app_link() {
+        let (a, b, c, d) = (FontId::proportional(13.0), strong(13.0), FontId::monospace(12.0), DEFAULT_THEME.colors);
+        let entity = Entity { kind: "mentionName".into(), offset: 4, length: 4, target: Some("42".into()) };
+        let (job, links, _, _, _) = build("Oi, João!", &[entity], false, true, 400.0, d, a, b, c);
+        assert_eq!(links.len(), 1);
+        assert_eq!(mention_user_id(&links[0].url), Some(42));
+        assert_eq!(&job.text[links[0].start..links[0].end], "João");
+        assert_eq!(mention_user_id("https://t.me/x"), None);
     }
 
     #[test]

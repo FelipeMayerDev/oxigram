@@ -1500,6 +1500,9 @@ enum Request {
     },
     #[cfg(target_os = "linux")]
     Clip(MediaKey),
+    /// Downloads a voice note or audio file into the cache for playback.
+    #[cfg(target_os = "linux")]
+    Audio(MediaKey),
     /// `Ok(Some(path))` saved, `Ok(None)` cancelled, `Err` failed.
     DownloadDocument(MediaKey, DocumentCancel),
     Archive {
@@ -2102,6 +2105,8 @@ enum Update {
     Report(u64, Result<actions::ReportStep, String>),
     #[cfg(target_os = "linux")]
     Clip(MediaKey, Result<crate::chat_playback::Clip, String>),
+    #[cfg(target_os = "linux")]
+    AudioFile(MediaKey, Result<(), String>),
     DownloadProgress(MediaKey, Option<u64>),
     DocumentSaved(MediaKey, Result<Option<PathBuf>, String>),
     Event(Vec<UiEvent>),
@@ -5006,6 +5011,8 @@ fn worker(
                         .map_err(Clone::clone)
                         .and_then(|profile| cached_clip(&profile.media, key)),
                 ),
+                #[cfg(target_os = "linux")]
+                Request::Audio(key) => Update::AudioFile(key, Ok(())),
                 Request::Avatar { peer, photo } => Update::Avatar(
                     (peer, photo),
                     profile
@@ -6580,6 +6587,18 @@ fn online_worker(
                     sink.publish(Update::Clip(key, result));
                 });
             }
+            #[cfg(target_os = "linux")]
+            Request::Audio(key) => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let result = online::message_file(&telegram, key.0, key.1, |_| {})
+                        .await
+                        .map(|_| ())
+                        .map_err(live_error);
+                    sink.publish(Update::AudioFile(key, result));
+                });
+            }
             Request::Lock
             | Request::Unlock(_)
             | Request::ManagePasscode(_)
@@ -7933,6 +7952,72 @@ fn synthetic_suggestions(kind: AutocompleteKind, query: &str) -> Vec<Suggestion>
         .collect()
 }
 
+/// Web A mention row: 32 px round avatar (initial on the peer colour), the
+/// name and its @username.
+fn mention_row(
+    ui: &mut Ui,
+    width: f32,
+    suggestion: &Suggestion,
+    fill: Color32,
+    colors: &crate::theme::Palette,
+    radius: f32,
+) -> egui::Response {
+    let (rect, response) = ui.allocate_exact_size(vec2(width, MENTION_ROW_HEIGHT), egui::Sense::click());
+    let painter = ui.painter();
+    painter.rect_filled(rect, radius, fill);
+    let name = suggestion.label.trim_start_matches('@');
+    let hash = name.bytes().fold(0i64, |acc, byte| acc.wrapping_mul(31).wrapping_add(i64::from(byte)));
+    let center = pos2(rect.left() + 8.0 + 16.0, rect.center().y);
+    painter.circle_filled(center, 16.0, appearance::peer_name_color(colors, hash));
+    painter.text(
+        center,
+        egui::Align2::CENTER_CENTER,
+        name.chars().next().map(|c| c.to_uppercase().to_string()).unwrap_or_default(),
+        appearance::themed_font(painter.ctx(), appearance::STYLE_BODY_STRONG),
+        Color32::WHITE,
+    );
+    let text_x = rect.left() + 8.0 + 32.0 + 10.0;
+    painter.with_clip_rect(rect).text(
+        pos2(text_x, rect.center().y - 8.0),
+        egui::Align2::LEFT_CENTER,
+        name,
+        appearance::themed_font(painter.ctx(), appearance::STYLE_BODY),
+        colors.window_fg,
+    );
+    painter.with_clip_rect(rect).text(
+        pos2(text_x, rect.center().y + 9.0),
+        egui::Align2::LEFT_CENTER,
+        &suggestion.detail,
+        appearance::themed_font(painter.ctx(), appearance::STYLE_CAPTION),
+        colors.window_sub_text_fg,
+    );
+    response
+}
+
+const MENTION_ROW_HEIGHT: f32 = 46.0;
+
+/// What goes into the draft for a mention: `@username`, or the first name
+/// when the member has no username.
+fn mention_insertion(name: &str, username: &str) -> String {
+    if username.is_empty() {
+        name.split_whitespace().next().unwrap_or_default().to_owned()
+    } else {
+        format!("@{username}")
+    }
+}
+
+/// A mention query matches any word of the name or the @username by prefix.
+fn mention_matches(label: &str, detail: &str, query: &str) -> bool {
+    let query = query.to_lowercase();
+    let username = detail.strip_prefix('@').unwrap_or_default().to_lowercase();
+    label
+        .trim_start_matches('@')
+        .to_lowercase()
+        .split_whitespace()
+        .any(|word| word.starts_with(&query))
+        || username.starts_with(&query)
+}
+
 fn add_candidate(
     suggestions: &mut Vec<Suggestion>,
     seen: &mut HashSet<String>,
@@ -7963,21 +8048,20 @@ fn autocomplete_sources(
     if let Some(members) = group_members.get(&peer) {
         for member in members {
             let name = member.name.trim();
-            let detail = if !member.rank.is_empty() {
-                member.rank.clone()
-            } else if member.creator {
-                "Criador do grupo".to_owned()
-            } else if member.administrator {
-                "Administrador".to_owned()
+            // Web A shows the @username under the name; a member without one
+            // cannot be tagged (no mentionName entity on the send path), so
+            // only their first name goes into the text.
+            let detail = if member.username.is_empty() {
+                "Sem @username".to_owned()
             } else {
-                "Membro do grupo".to_owned()
+                format!("@{}", member.username)
             };
             add_candidate(
                 &mut mentions,
                 &mut seen,
                 format!("@{name}"),
                 detail,
-                format!("@{name}"),
+                mention_insertion(name, &member.username),
             );
         }
     }
@@ -8086,13 +8170,17 @@ fn matching_suggestions(
         .into_iter()
         .flatten()
         .filter(|suggestion| {
-            let value = match token.kind {
-                AutocompleteKind::Mention => suggestion.label.strip_prefix('@').unwrap_or(&suggestion.label).to_owned(),
-                AutocompleteKind::Hashtag => suggestion.label.strip_prefix('#').unwrap_or(&suggestion.label).to_owned(),
-                AutocompleteKind::Emoji => suggestion.detail.trim_matches(':').to_owned(),
-                AutocompleteKind::Command => suggestion.label.strip_prefix('/').unwrap_or(&suggestion.label).to_owned(),
-            };
-            value.to_lowercase().starts_with(&query)
+            let strip = |marker: char| suggestion.label.strip_prefix(marker).unwrap_or(&suggestion.label);
+            match token.kind {
+                AutocompleteKind::Mention => {
+                    mention_matches(&suggestion.label, &suggestion.detail, &token.query)
+                }
+                AutocompleteKind::Hashtag => strip('#').to_lowercase().starts_with(&query),
+                AutocompleteKind::Emoji => {
+                    suggestion.detail.trim_matches(':').to_lowercase().starts_with(&query)
+                }
+                AutocompleteKind::Command => strip('/').to_lowercase().starts_with(&query),
+            }
         })
         .take(6)
         .cloned()
@@ -9119,6 +9207,8 @@ pub struct CacheChat {
     music_queue: crate::chat_playback::MusicQueue,
     #[cfg(target_os = "linux")]
     failed_audio: Option<MediaKey>,
+    /// Audio being downloaded for playback, and where to start it.
+    pending_audio: Option<(MediaKey, f64)>,
     phone_login_stage: Option<PhoneLoginStage>,
     phone_login_fixture: bool,
     phone_country_iso: String,
@@ -10040,6 +10130,7 @@ impl CacheChat {
             music_queue: crate::chat_playback::MusicQueue::default(),
             #[cfg(target_os = "linux")]
             failed_audio: None,
+            pending_audio: None,
             phone_login_stage: if login_qr_fixture {
                 None
             } else if login_password_fixture {
@@ -10710,6 +10801,7 @@ impl CacheChat {
                     online::GroupMember {
                         id: -72,
                         name: "Marina".into(),
+                        username: "marina".into(),
                         rank: String::new(),
                         administrator: false,
                         creator: false,
@@ -10717,6 +10809,7 @@ impl CacheChat {
                     online::GroupMember {
                         id: -73,
                         name: "Rafael Lima".into(),
+                        username: String::new(),
                         rank: String::new(),
                         administrator: true,
                         creator: true,
@@ -11792,6 +11885,21 @@ impl CacheChat {
                 Err("Não foi possível iniciar a busca de mídia.".into()),
             );
         }
+    }
+
+    /// The chat a message link to a user opens: a mentionName by user ID, an
+    /// `@username` by the loaded members of this group. `None` when that
+    /// user has no chat here (the link then opens in the browser).
+    fn mention_chat(&self, url: &str) -> Option<i64> {
+        let id = crate::rich_text::mention_user_id(url).or_else(|| {
+            let name = url.strip_prefix("https://t.me/")?;
+            self.group_members
+                .get(&self.peer?)?
+                .iter()
+                .find(|member| member.username.eq_ignore_ascii_case(name))
+                .map(|member| member.id)
+        })?;
+        self.dialogs.iter().any(|dialog| dialog.id == id).then_some(id)
     }
 
     fn navigate_to_message(&mut self, peer: i64, id: i32, ctx: &egui::Context) {
@@ -13775,6 +13883,25 @@ impl CacheChat {
                     }
                 }
                 #[cfg(target_os = "linux")]
+                Update::AudioFile(key, result) => {
+                    if let Some((pending, start)) = self.pending_audio.take()
+                        && pending == key
+                    {
+                        let ready = result.is_ok()
+                            && crate::chat_playback::audio_file_path(
+                                self.local_cache_root.as_deref(),
+                                key,
+                            )
+                            .is_some();
+                        if ready {
+                            self.start_audio(key, start, ctx);
+                        } else {
+                            self.failed_audio = Some(key);
+                            self.notify("Não foi possível baixar o áudio.");
+                        }
+                    }
+                }
+                #[cfg(target_os = "linux")]
                 Update::Clip(key, result) => {
                     self.pending_clip = None;
                     self.download_progress.remove(&key);
@@ -15096,7 +15223,11 @@ impl CacheChat {
             .map(|(_, player)| player);
         let fallback = f64::from(row.duration.max(0));
         crate::bubble::AudioDisplay {
-            available: self.cached_audio_path(row).is_some() && self.failed_audio != Some(key),
+            available: (self.cached_audio_path(row).is_some()
+                || (self.connected
+                    && row.playable
+                    && matches!(row.kind.as_str(), "voice" | "audio")))
+                && self.failed_audio != Some(key),
             playing: player.is_some_and(|player| !player.is_paused()),
             position: player.map_or(0.0, crate::chat_playback::Playback::position),
             duration: player
@@ -15154,7 +15285,15 @@ impl CacheChat {
                 |row| self.cached_audio_path(row),
             );
         let Some(path) = path else {
-            self.notify("Este áudio não está disponível no cache local.");
+            // Not cached yet: fetch it, then `Update::AudioFile` starts it.
+            if self.connected
+                && self.pending_audio.is_none()
+                && self.request.send(Request::Audio(key)).is_ok()
+            {
+                self.pending_audio = Some((key, start));
+            } else if self.pending_audio.is_none() {
+                self.notify("Este áudio não está disponível no cache local.");
+            }
             return;
         };
         match crate::chat_playback::Playback::open_audio(path, start) {
@@ -15236,11 +15375,11 @@ impl CacheChat {
             let playable = |row: &&MessageRow| {
                 row.playable
                     && row.file_size <= 20 * 1024 * 1024
-                    && matches!(row.kind.as_str(), "video" | "gif")
+                    && matches!(row.kind.as_str(), "video" | "gif" | "round")
             };
             visible_rows()
                 .filter(playable)
-                .find(|row| row.kind == "video")
+                .find(|row| matches!(row.kind.as_str(), "video" | "round"))
                 .or_else(|| visible_rows().filter(playable).find(|row| row.kind == "gif"))
                 .map(|row| (row.peer_id, row.id))
         })
@@ -16187,7 +16326,8 @@ impl CacheChat {
                                 accepted = Some(suggestions[self.autocomplete_index].clone());
                             } else if output.response.has_focus() || fixture_focus_pending {
                                 let width = 300.0_f32.min(ui.ctx().content_rect().width() - 16.0);
-                                let popup_height = 34.0 + suggestions.len() as f32 * 34.0;
+                                let row_height = if token.kind == AutocompleteKind::Mention { MENTION_ROW_HEIGHT } else { 34.0 };
+                                let popup_height = 34.0 + suggestions.len() as f32 * row_height;
                                 let screen = ui.ctx().content_rect();
                                 let left = output.response.rect.left().clamp(
                                     screen.left() + 8.0,
@@ -16227,8 +16367,10 @@ impl CacheChat {
                                                     } else {
                                                         Color32::TRANSPARENT
                                                     };
-                                                    let response = ui
-                                                        .add_sized(
+                                                    let response = if token.kind == AutocompleteKind::Mention {
+                                                        mention_row(ui, width - 12.0, suggestion, fill, &theme.colors, 6.0)
+                                                    } else {
+                                                        ui.add_sized(
                                                             [width - 12.0, 30.0],
                                                             egui::Button::new(
                                                                 egui::RichText::new(
@@ -16240,7 +16382,8 @@ impl CacheChat {
                                                             .stroke(egui::Stroke::NONE)
                                                             .corner_radius(6.0),
                                                         )
-                                                        .on_hover_text(&suggestion.detail);
+                                                        .on_hover_text(&suggestion.detail)
+                                                    };
                                                     if response.clicked() {
                                                         accepted = Some(suggestion.clone());
                                                     }
@@ -17394,7 +17537,8 @@ impl CacheChat {
                             accepted = Some(suggestions[self.autocomplete_index].clone());
                         } else if output.response.has_focus() || fixture_focus_pending {
                             let width = 300.0_f32.min(ui.ctx().content_rect().width() - 16.0);
-                            let popup_height = 34.0 + suggestions.len() as f32 * 34.0;
+                            let row_height = if token.kind == AutocompleteKind::Mention { MENTION_ROW_HEIGHT } else { 34.0 };
+                                let popup_height = 34.0 + suggestions.len() as f32 * row_height;
                             let screen = ui.ctx().content_rect();
                             let left = pill_rect.left().clamp(
                                 screen.left() + 8.0,
@@ -17439,8 +17583,10 @@ impl CacheChat {
                                                     } else {
                                                         colors.window_fg
                                                     };
-                                                let response = ui
-                                                    .add_sized(
+                                                let response = if token.kind == AutocompleteKind::Mention {
+                                                    mention_row(ui, width - 12.0, suggestion, fill, &colors, v2.menu_row_radius as f32)
+                                                } else {
+                                                    ui.add_sized(
                                                         [width - 12.0, 30.0],
                                                         egui::Button::new(
                                                             egui::RichText::new(
@@ -17452,7 +17598,8 @@ impl CacheChat {
                                                         .stroke(egui::Stroke::NONE)
                                                         .corner_radius(v2.menu_row_radius),
                                                     )
-                                                    .on_hover_text(&suggestion.detail);
+                                                    .on_hover_text(&suggestion.detail)
+                                                };
                                                 if response.clicked() {
                                                     accepted = Some(suggestion.clone());
                                                 }
@@ -30135,6 +30282,7 @@ impl CacheChat {
             #[cfg(target_os = "linux")]
             let mut audio_step = None;
             let mut cancel_document_download = false;
+            let mut open_mention = None;
             'targets: for (index, output, has_spoiler) in interaction_targets {
                 let row = &self.history[index];
                 let bounds = output.bounds;
@@ -30274,7 +30422,11 @@ impl CacheChat {
                         )
                         .clicked()
                     {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(url));
+                        match self.mention_chat(url) {
+                            Some(peer) => open_mention = Some(peer),
+                            None if crate::rich_text::mention_user_id(url).is_some() => {}
+                            None => ui.ctx().open_url(egui::OpenUrl::new_tab(url)),
+                        }
                     }
                 }
                 for (reaction_index, (reaction_rect, emoji)) in output.reactions.iter().enumerate()
@@ -30440,6 +30592,26 @@ impl CacheChat {
                     }
                 }
                 let response = ui.interact(bounds, ui.scope_id().with(key), egui::Sense::click());
+                // Video notes autoplay muted inside their circle; a click
+                // toggles the sound (Web A).
+                #[cfg(target_os = "linux")]
+                if row.kind == "round"
+                    && row.playable
+                    && response.clicked()
+                    && output.media_rect.is_some_and(|rect| {
+                        ui.input(|input| input.pointer.interact_pos())
+                            .is_some_and(|pointer| rect.contains(pointer))
+                    })
+                {
+                    self.video_muted = !self.video_muted;
+                    if let Some((playing, player)) = &mut self.playing
+                        && *playing == key
+                    {
+                        player.set_muted(self.video_muted);
+                    } else {
+                        self.manual_clip = Some(key);
+                    }
+                }
                 #[cfg(target_os = "linux")]
                 if row.kind == "video"
                     && row.playable
@@ -30670,6 +30842,9 @@ impl CacheChat {
             #[cfg(target_os = "linux")]
             if let Some(delta) = audio_step {
                 self.step_music(delta, ui.ctx());
+            }
+            if let Some(peer) = open_mention {
+                self.open(peer);
             }
             if cancel_document_download && let Some((_, cancel)) = self.document_download.take() {
                 cancel_document(&cancel);
@@ -33086,6 +33261,17 @@ mod tests {
         dialog.kind = "group".into();
         assert_eq!(effective_read_outbox(Some(&dialog), &history), 5);
         assert_eq!(effective_read_outbox(None, &history), 0);
+    }
+
+    #[test]
+    fn mention_autocomplete_matches_name_words_and_username() {
+        use super::{mention_insertion, mention_matches};
+        assert!(mention_matches("@Rafael Lima", "@rlima", "lim"));
+        assert!(mention_matches("@Rafael Lima", "@rlima", "RL"));
+        assert!(mention_matches("@Marina", "Sem @username", ""));
+        assert!(!mention_matches("@Marina", "Sem @username", "x"));
+        assert_eq!(mention_insertion("Rafael Lima", "rlima"), "@rlima");
+        assert_eq!(mention_insertion("Rafael Lima", ""), "Rafael");
     }
 
     #[cfg(target_os = "linux")]

@@ -23893,6 +23893,7 @@ impl CacheChat {
     fn global_search_surface(&mut self, ui: &mut Ui) {
         let theme = crate::theme::current(ui.ctx());
         let colors = theme.colors;
+        let v2 = crate::theme::is_visual_v2(ui.ctx());
         ui.spacing_mut().item_spacing.y = 0.0;
         let (header, _) = ui.allocate_exact_size(
             vec2(ui.available_width(), theme.metrics.top_bar_height),
@@ -23930,13 +23931,13 @@ impl CacheChat {
             .rect_filled(search, theme.metrics.search_radius, colors.filter_input_inactive_bg);
         crate::icons::draw(
             ui.painter(),
-            pos2(search.left() + 18.0, search.center().y),
+            pos2(search.left() + if v2 { 24.0 } else { 18.0 }, search.center().y),
             Icon::Search,
-            16.0,
+            if v2 { 24.0 } else { 16.0 },
             colors.dialogs_text_fg,
         );
         let edit_rect = Rect::from_min_max(
-            search.left_top() + vec2(36.0, 0.0),
+            search.left_top() + vec2(if v2 { 48.0 } else { 36.0 }, 0.0),
             search.right_bottom() - vec2(36.0, 0.0),
         );
         if edit_rect.width() > 1.0 {
@@ -25604,7 +25605,9 @@ impl CacheChat {
             }
         }
         let mut edit_folder = None;
-        if !self.archived {
+        // Web K shows the folder strip only when the user has real folders.
+        let v2 = crate::theme::is_visual_v2(ui.ctx());
+        if !self.archived && !(v2 && self.folders.is_empty()) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 if self.folders.is_empty() {
@@ -25735,6 +25738,11 @@ impl CacheChat {
         ui.spacing_mut().scroll.interact_handle_opacity = 1.0;
         egui::ScrollArea::vertical()
             .id_salt(("dialogs", self.archived))
+            .scroll_bar_visibility(if v2 {
+                egui::scroll_area::ScrollBarVisibility::AlwaysHidden
+            } else {
+                egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
+            })
             .show_rows(
                 ui,
                 metrics.dialog_row_height,

@@ -670,53 +670,62 @@ fn run_worker(
             };
         }
     };
-    let fps = head_framerate(&json).unwrap_or(FPS_CAP).min(FPS_CAP);
-    let mut animation = match rlottie::Animation::from_data(json, "sticker", "") {
-        Some(animation) => animation,
-        None => return fail(key, "rlottie could not parse the sticker"),
-    };
-    let total = animation.totalframe().max(1);
-    let mut surface = rlottie::Surface::new(rlottie::Size {
-        width: size.0 as usize,
-        height: size.1 as usize,
-    });
-    let started = Instant::now();
-    let mut last = None;
-    let mut cache = FrameCache::new(max_frames);
-    while !worker.stop.load(Ordering::Relaxed)
-        && manager().lock().unwrap().players.contains_key(&key)
+    // ponytail: rlottie binds Unix-only APIs; other platforms keep the static preview.
+    #[cfg(not(unix))]
     {
-        let elapsed = started.elapsed().as_secs_f64();
-        let number = ((elapsed * fps) as usize) % total;
-        if last != Some(number) {
-            // Loop passes replay from the LRU once a frame is cached; only
-            // misses pay a rlottie render.
-            let (image, render_ms) = if let Some(image) = cache.get(number) {
-                PERF.cache_hits.fetch_add(1, Ordering::Relaxed);
-                (image, 0.0)
-            } else {
-                let started_frame = Instant::now();
-                animation.render(number, &mut surface);
-                let image = to_color_image(&surface, size);
-                let render_ms = started_frame.elapsed().as_secs_f64() * 1000.0;
-                cache.put(number, image.clone());
-                (image, render_ms)
-            };
-            let mut ring = worker.frames.lock().unwrap();
-            if ring.len() >= FRAME_RING {
-                ring.pop_front();
+        let _ = (&json, size, &ctx, &worker, max_frames);
+        fail(key, "Lottie stickers are not supported on this platform");
+    }
+    #[cfg(unix)]
+    {
+        let fps = head_framerate(&json).unwrap_or(FPS_CAP).min(FPS_CAP);
+        let mut animation = match rlottie::Animation::from_data(json, "sticker", "") {
+            Some(animation) => animation,
+            None => return fail(key, "rlottie could not parse the sticker"),
+        };
+        let total = animation.totalframe().max(1);
+        let mut surface = rlottie::Surface::new(rlottie::Size {
+            width: size.0 as usize,
+            height: size.1 as usize,
+        });
+        let started = Instant::now();
+        let mut last = None;
+        let mut cache = FrameCache::new(max_frames);
+        while !worker.stop.load(Ordering::Relaxed)
+            && manager().lock().unwrap().players.contains_key(&key)
+        {
+            let elapsed = started.elapsed().as_secs_f64();
+            let number = ((elapsed * fps) as usize) % total;
+            if last != Some(number) {
+                // Loop passes replay from the LRU once a frame is cached; only
+                // misses pay a rlottie render.
+                let (image, render_ms) = if let Some(image) = cache.get(number) {
+                    PERF.cache_hits.fetch_add(1, Ordering::Relaxed);
+                    (image, 0.0)
+                } else {
+                    let started_frame = Instant::now();
+                    animation.render(number, &mut surface);
+                    let image = to_color_image(&surface, size);
+                    let render_ms = started_frame.elapsed().as_secs_f64() * 1000.0;
+                    cache.put(number, image.clone());
+                    (image, render_ms)
+                };
+                let mut ring = worker.frames.lock().unwrap();
+                if ring.len() >= FRAME_RING {
+                    ring.pop_front();
+                }
+                ring.push_back(Frame { number, image, render_ms });
+                drop(ring);
+                last = Some(number);
+                ctx.request_repaint();
             }
-            ring.push_back(Frame { number, image, render_ms });
-            drop(ring);
-            last = Some(number);
-            ctx.request_repaint();
+            // Sleep to the next declared frame boundary, waking early enough to
+            // check `stop`.
+            let next = started + Duration::from_secs_f64((elapsed * fps + 1.0) / fps);
+            let now = Instant::now();
+            let wait = if next > now { next - now } else { Duration::ZERO };
+            std::thread::sleep(wait.min(Duration::from_millis(20)).max(Duration::from_millis(2)));
         }
-        // Sleep to the next declared frame boundary, waking early enough to
-        // check `stop`.
-        let next = started + Duration::from_secs_f64((elapsed * fps + 1.0) / fps);
-        let now = Instant::now();
-        let wait = if next > now { next - now } else { Duration::ZERO };
-        std::thread::sleep(wait.min(Duration::from_millis(20)).max(Duration::from_millis(2)));
     }
 }
 
@@ -814,6 +823,7 @@ fn render_size(side: f32, ppp: f32) -> (u32, u32) {
 }
 
 /// rlottie hands out premultiplied BGRA; egui wants premultiplied RGBA.
+#[cfg(unix)]
 fn to_color_image(surface: &rlottie::Surface, size: (u32, u32)) -> ColorImage {
     let data = surface.data();
     let mut pixels = Vec::with_capacity(data.len() * 4);
@@ -992,6 +1002,7 @@ mod tests {
         assert!(emoji_frame(&ctx, -7, 24.0).is_none());
     }
 
+    #[cfg(unix)]
     #[test]
     fn renders_lottie_frames_as_premultiplied_pixels() {
         let json = gunzip(&tgs_bytes()).unwrap();

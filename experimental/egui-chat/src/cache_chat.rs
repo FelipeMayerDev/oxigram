@@ -32475,11 +32475,15 @@ impl eframe::App for CacheChat {
         let media_play_pause = can_use_global_shortcut
             && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::MediaPlayPause);
         if media_play_pause {
+            // Audio playback is Linux-only (GStreamer).
+            #[cfg(target_os = "linux")]
             if let Some((key, _)) = self.audio_playing.as_ref().map(|(k, _)| (*k, ())) {
                 self.toggle_audio(key, ui.ctx());
             } else {
                 self.notify("No audio is currently playing.");
             }
+            #[cfg(not(target_os = "linux"))]
+            self.notify("No audio is currently playing.");
         }
         let media_previous = can_use_global_shortcut
             && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::MediaPrevious);

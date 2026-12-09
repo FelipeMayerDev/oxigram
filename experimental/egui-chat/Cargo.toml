@@ -33,8 +33,11 @@ tray-icon = { version = "0.24", default-features = false, features = ["gtk"] }
 # Animated (Lottie `.tgs`) stickers: pinned binding to the approved rlottie
 # C++ library; renders off the UI thread. flate2 gunzips `.tgs` payloads and
 # is already in the dependency tree through grammers.
-rlottie = { version = "=0.5.4", default-features = false, features = ["vendor-samsung"] }
 flate2 = "1"
+
+# rlottie's binding uses Unix-only path APIs; Windows keeps static .tgs previews.
+[target.'cfg(unix)'.dependencies]
+rlottie = { version = "=0.5.4", default-features = false, features = ["vendor-samsung"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.18"
@@ -62,4 +65,4 @@ gstreamer = []
 webm-stickers = ["dep:ffmpeg-sys-next"]
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Registry"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Registry"] }

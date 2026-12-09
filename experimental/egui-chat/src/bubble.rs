@@ -4432,7 +4432,7 @@ mod tests {
 
         // Exact Web K Night/Day bubble & text/time colors.
         assert_eq!(night.colors.msg_in_bg, Color32::from_rgb(0x21, 0x21, 0x21));
-        assert_eq!(night.colors.msg_out_bg, Color32::from_rgb(0x87, 0x74, 0xE1));
+        assert_eq!(night.colors.msg_out_bg, Color32::from_rgb(0x76, 0x6A, 0xC8));
         assert_eq!(night.colors.history_text_out_fg, Color32::from_rgb(0xFF, 0xFF, 0xFF));
         assert_eq!(
             night.colors.msg_out_date_fg,
@@ -4697,7 +4697,7 @@ mod tests {
         }));
         // Outgoing purple bubble with 0px tail corner.
         assert!(v2_rects.iter().any(|r| {
-            r.fill == Color32::from_rgb(0x87, 0x74, 0xE1)
+            r.fill == Color32::from_rgb(0x76, 0x6A, 0xC8)
                 && r.corner_radius == CornerRadius { nw: 15, ne: 15, sw: 15, se: 0 }
         }));
         // Outgoing reply quote box: rgba(255,255,255,0.10), radius 4px, 2px #FFFFFF left bar.

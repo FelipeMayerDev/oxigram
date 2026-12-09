@@ -1526,7 +1526,7 @@ mod tests {
         );
         assert_eq!(
             current(&ctx).colors.msg_out_bg,
-            Color32::from_rgb(0x87, 0x74, 0xE1)
+            Color32::from_rgb(0x76, 0x6A, 0xC8)
         );
 
         set_night(&ctx, false);

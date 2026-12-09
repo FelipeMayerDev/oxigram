@@ -26591,20 +26591,29 @@ impl CacheChat {
         let tiles = area.size() / crate::theme::WALLPAPER_TILE;
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::ZERO + tiles);
         if self.wallpaper_index == 0 {
-            let tint = if night {
-                Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0xD8)
-            } else {
-                Color32::from_rgb(0x3D, 0x64, 0x3D)
-            };
-            painter.image(texture.id(), area, uv, tint);
-            if !night {
-                painter.image(
-                    texture.id(),
-                    area,
-                    uv,
-                    Color32::from_rgba_unmultiplied(0x3D, 0x64, 0x3D, 0xA0),
+            // Web A: the doodle is tinted by a vertical multi-stop gradient.
+            let stops = crate::visual_v2::wallpaper_gradient(night);
+            let mut mesh = egui::Mesh::with_texture(texture.id());
+            for w in stops.windows(2) {
+                let (y0, c0) = w[0];
+                let (y1, c1) = w[1];
+                let strip = Rect::from_min_max(
+                    pos2(area.left(), area.top() + y0 * area.height()),
+                    pos2(area.right(), area.top() + y1 * area.height()),
                 );
+                let v = |y: f32| uv.top() + y * uv.height();
+                let base = mesh.vertices.len() as u32;
+                for (pos, u, y, c) in [
+                    (strip.left_top(), uv.left(), y0, c0),
+                    (strip.right_top(), uv.right(), y0, c0),
+                    (strip.right_bottom(), uv.right(), y1, c1),
+                    (strip.left_bottom(), uv.left(), y1, c1),
+                ] {
+                    mesh.vertices.push(egui::epaint::Vertex { pos, uv: pos2(u, v(y)), color: c });
+                }
+                mesh.indices.extend([base, base + 1, base + 2, base, base + 2, base + 3]);
             }
+            painter.add(egui::Shape::mesh(mesh));
         } else {
             painter.image(texture.id(), area, uv, Color32::WHITE);
             painter.rect_filled(area, 0, theme.colors.wallpaper_scrim_fg);
@@ -33010,7 +33019,7 @@ mod tests {
         assert!(flat.iter().any(|s| matches!(
             s,
             egui::Shape::Rect(r)
-                if r.fill == Color32::from_rgb(0x0F, 0x0F, 0x0F)
+                if r.fill == Color32::from_rgb(0x00, 0x00, 0x00)
                     && r.rect.width() >= 1200.0
                     && r.rect.height() >= 750.0
         )));

@@ -271,16 +271,35 @@ const WEB_V2_TYPOGRAPHY: Typography = Typography {
 };
 
 /// Telegram Web K (`body.rounded-sections`, `html.night`) dark theme tokens.
+/// Web A wallpaper tint stops (`y` fraction of window height, color) sampled
+/// from the dark/light doodle pattern: warm at the top, pink/purple toward the bottom.
+pub fn wallpaper_gradient(night: bool) -> &'static [(f32, Color32)] {
+    const NIGHT: [(f32, Color32); 5] = [
+        (0.0, Color32::from_rgb(130, 101, 81)),
+        (0.2, Color32::from_rgb(114, 58, 94)),
+        (0.5, Color32::from_rgb(78, 67, 105)),
+        (0.75, Color32::from_rgb(85, 34, 90)),
+        (1.0, Color32::from_rgb(44, 45, 110)),
+    ];
+    const DAY: [(f32, Color32); 4] = [
+        (0.0, Color32::from_rgb(0xB9, 0xD9, 0xA6)),
+        (0.35, Color32::from_rgb(0xD5, 0xC6, 0xE8)),
+        (0.7, Color32::from_rgb(0xE8, 0xB8, 0xD6)),
+        (1.0, Color32::from_rgb(0xB5, 0xB0, 0xE6)),
+    ];
+    if night { &NIGHT } else { &DAY }
+}
+
 pub const WEB_V2_NIGHT_THEME: Theme = Theme {
     colors: Palette {
         window_bg: Color32::from_rgb(0x21, 0x21, 0x21),
-        history_bg: Color32::from_rgb(0x0F, 0x0F, 0x0F),
+        history_bg: Color32::from_rgb(0x00, 0x00, 0x00),
         history_scroll_bar_bg: Color32::from_rgba_unmultiplied_const(0xFF, 0xFF, 0xFF, 0x33),
-        history_scroll_bg: Color32::from_rgb(0x0F, 0x0F, 0x0F),
+        history_scroll_bg: Color32::from_rgb(0x00, 0x00, 0x00),
         filter_input_inactive_bg: Color32::from_rgb(0x18, 0x18, 0x18),
         dialogs_bg_over: Color32::from_rgb(0x2C, 0x2C, 0x2C),
         dialogs_bg_active: Color32::from_rgb(0x87, 0x74, 0xE1),
-        border: Color32::from_rgb(0x0F, 0x0F, 0x0F),
+        border: Color32::from_rgb(0x30, 0x30, 0x30),
         window_shadow_fg: Color32::BLACK,
         divider: Color32::from_rgb(0x18, 0x18, 0x18),
         window_fg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
@@ -297,7 +316,7 @@ pub const WEB_V2_NIGHT_THEME: Theme = Theme {
         updating_bar_bg: Color32::from_rgb(0x2C, 0x2C, 0x2C),
         dialogs_draft_fg: Color32::from_rgb(0xFF, 0x59, 0x5A),
         msg_in_bg: Color32::from_rgb(0x21, 0x21, 0x21),
-        msg_out_bg: Color32::from_rgb(0x87, 0x74, 0xE1),
+        msg_out_bg: Color32::from_rgb(0x76, 0x6A, 0xC8),
         msg_in_bg_selected: Color32::from_rgb(0x29, 0x27, 0x30),
         reply_in_bg: Color32::from_rgb(0x29, 0x27, 0x30),
         reply_out_bg: Color32::from_rgba_unmultiplied_const(0xFF, 0xFF, 0xFF, 0x1A),
@@ -763,6 +782,16 @@ pub fn v2_toggle_switch(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wallpaper_gradient_spans_full_height_in_order() {
+        for night in [true, false] {
+            let g = wallpaper_gradient(night);
+            assert_eq!(g.first().unwrap().0, 0.0);
+            assert_eq!(g.last().unwrap().0, 1.0);
+            assert!(g.windows(2).all(|w| w[0].0 < w[1].0));
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -825,7 +854,7 @@ mod tests {
     fn web_v2_themes_carry_exact_web_k_key_tokens() {
         assert_eq!(
             WEB_V2_NIGHT_THEME.colors.history_bg,
-            Color32::from_rgb(0x0F, 0x0F, 0x0F)
+            Color32::from_rgb(0x00, 0x00, 0x00)
         );
         assert_eq!(
             WEB_V2_NIGHT_THEME.colors.window_bg,
@@ -837,7 +866,7 @@ mod tests {
         );
         assert_eq!(
             WEB_V2_NIGHT_THEME.colors.msg_out_bg,
-            Color32::from_rgb(0x87, 0x74, 0xE1)
+            Color32::from_rgb(0x76, 0x6A, 0xC8)
         );
         assert_eq!(
             WEB_V2_NIGHT_THEME.sidebar_icons.saved_avatar_top,

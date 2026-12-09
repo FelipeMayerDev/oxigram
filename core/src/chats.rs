@@ -1682,7 +1682,6 @@ pub async fn peer_info(tg: &Telegram, peer_id: i64) -> Result<PeerInfo, UiError>
             match full.full_chat {
                 ChatFull::ChannelFull(channel) => {
                     extra.muted = is_muted(&channel.notify_settings);
-                    extra.online = channel.online_count.filter(|count| *count > 0);
                     extra.invite_link = invite_link(channel.exported_invite);
                     (channel.about, channel.participants_count)
                 }
@@ -1691,6 +1690,10 @@ pub async fn peer_info(tg: &Telegram, peer_id: i64) -> Result<PeerInfo, UiError>
             }
         }
     };
+
+    if peer_ref.id.kind() != PeerKind::User {
+        extra.online = onlines(&handles, &peer_ref).await;
+    }
 
     // Counters are a nicety: a failure leaves the sections out.
     let counters = tl::functions::messages::GetSearchCounters {
@@ -2507,6 +2510,21 @@ pub fn presence(status: &tl::enums::UserStatus) -> Presence {
         kind,
         at: at.into(),
     }
+}
+
+/// Members online, as Telegram counts them (`messages.getOnlines`, the figure
+/// Web A shows). `None` on error or zero, so no wrong number is displayed.
+async fn onlines(handles: &Handles, peer_ref: &PeerRef) -> Option<i32> {
+    let request = tl::functions::messages::GetOnlines { peer: peer_ref.into() };
+    let tl::enums::ChatOnlines::Onlines(found) = handles.client.invoke(&request).await.ok()?;
+    Some(found.onlines).filter(|count| *count > 0)
+}
+
+/// Fresh online count of a group or supergroup, for periodic refresh.
+pub async fn peer_onlines(tg: &Telegram, peer_id: i64) -> Result<Option<i32>, UiError> {
+    let handles = tg.handles().await?;
+    let peer_ref = resolve_peer(&handles, peer_id).await?;
+    Ok(onlines(&handles, &peer_ref).await)
 }
 
 /// The current status of a private chat's user, fetched fresh when the chat

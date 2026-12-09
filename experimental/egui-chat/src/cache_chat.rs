@@ -9608,7 +9608,7 @@ impl CacheChat {
                 );
             }
         } else if responsive_columns_fixture || visual_v2_fixture {
-            let (dialog, history, pinned) = pinned_fixture_data();
+            let (mut dialog, history, pinned) = pinned_fixture_data();
             let mut marina = dialog.clone();
             marina.id = -72;
             marina.kind = "user".into();
@@ -9621,8 +9621,23 @@ impl CacheChat {
             design_team.title = "Equipe de design".into();
             design_team.last_text = "A revisão visual está pronta.".into();
             design_team.unread = 2;
+            let mut dialogs = vec![dialog.clone(), marina.clone(), design_team.clone()];
+            if visual_v2_fixture && !responsive_columns_fixture {
+                dialog.last_outgoing = true;
+                marina.last_outgoing = true;
+                design_team.unread = 3;
+                let mut releases = dialog.clone();
+                releases.id = -74;
+                releases.kind = "channel".into();
+                releases.title = "Canal de Releases".into();
+                releases.last_text = "Build v2.0 publicada para testes.".into();
+                releases.last_outgoing = false;
+                releases.unread = 12;
+                releases.muted = true;
+                dialogs = vec![dialog.clone(), marina, design_team, releases];
+            }
             app.peer = Some(dialog.id);
-            app.dialogs = vec![dialog, marina, design_team];
+            app.dialogs = dialogs;
             app.history = history;
             app.pinned = pinned;
             app.history_established = true;
@@ -22191,7 +22206,1099 @@ impl CacheChat {
         }
     }
 
+    /// Visual v2 (Telegram Web K `rounded-sections`) sidebar:
+    /// `56px` header (`40×40` circular hamburger + `44px` search pill),
+    /// folder tabs, `8px`-inset `72px` rounded-`16px` chat rows (`54×54` avatar,
+    /// active `#8774E1`/`#3390EC` pill, unread `20px` pill badge), and a floating
+    /// `54×54` circular Compose FAB anchored at the bottom-right.
+    fn chats_v2(&mut self, ui: &mut Ui) {
+        let theme = crate::theme::current(ui.ctx());
+        let metrics = theme.metrics;
+        let colors = theme.colors;
+        let night = crate::theme::night(ui.ctx());
+        let v2_metrics = crate::visual_v2::WebV2Metrics::from_theme(&theme);
+        let sidebar_rect = ui.max_rect();
+
+        self.chats_v2_header(ui, &theme, &v2_metrics);
+        self.chats_v2_folder_tabs(ui, &theme);
+        self.chats_v2_archived_row(ui, &theme, &v2_metrics);
+
+        let show_fab = !self.archived;
+        let fab_rect = v2_compose_fab_rect(sidebar_rect, &v2_metrics);
+        let pointer_over_fab = show_fab
+            && ui
+                .ctx()
+                .pointer_hover_pos()
+                .is_some_and(|pos| fab_rect.contains(pos));
+
+        let mut open = None;
+        let mut chat_action_confirmation = None;
+        let open_fixture_context_menu =
+            self.chat_context_actions_fixture && self.chat_context_menu_preview_pending;
+        self.chat_context_menu_preview_pending = false;
+
+        let widgets = &mut ui.visuals_mut().widgets;
+        for widget in [
+            &mut widgets.noninteractive,
+            &mut widgets.hovered,
+            &mut widgets.active,
+        ] {
+            widget.fg_stroke.color = colors.history_scroll_bar_bg;
+        }
+        ui.spacing_mut().scroll.foreground_color = true;
+        ui.spacing_mut().scroll.dormant_handle_opacity = 0.4;
+        ui.spacing_mut().scroll.active_handle_opacity = 1.0;
+        ui.spacing_mut().scroll.interact_handle_opacity = 1.0;
+
+        // Leave `row_inset_x` (`8px`) breathing room at the bottom so scrolled
+        // `16px`-radius rows stay concentrically inside the `24px` sidebar card.
+        let scroll_height = (ui.available_height() - v2_metrics.row_inset_x).max(0.0);
+        let online_green = if night {
+            crate::visual_v2::WEB_V2_NIGHT_GREEN
+        } else {
+            crate::visual_v2::WEB_V2_DAY_GREEN
+        };
+        let active_fg = colors.window_fg_active;
+        let row_radius = egui::CornerRadius::same(v2_metrics.row_radius.round() as u8);
+        let badge_h = crate::visual_v2::WebV2Metrics::BADGE_HEIGHT;
+
+        egui::ScrollArea::vertical()
+            .id_salt(("dialogs-v2", self.archived))
+            .max_height(scroll_height)
+            .show_rows(
+                ui,
+                v2_metrics.row_height,
+                self.filtered.len(),
+                |ui, visible| {
+                    let list_query = self.search.trim().to_owned();
+                    for index in visible {
+                        let row = &self.dialogs[self.filtered[index]];
+                        let (outer_rect, _) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), v2_metrics.row_height),
+                            egui::Sense::hover(),
+                        );
+                        let rect = Rect::from_min_max(
+                            pos2(outer_rect.left() + v2_metrics.row_inset_x, outer_rect.top()),
+                            pos2(
+                                (outer_rect.right() - v2_metrics.row_inset_x)
+                                    .max(outer_rect.left() + v2_metrics.row_inset_x),
+                                outer_rect.bottom(),
+                            ),
+                        );
+                        let response = ui
+                            .interact(
+                                rect,
+                                ui.make_persistent_id(("v2-dialog-row", row.id, self.archived)),
+                                egui::Sense::click(),
+                            )
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        let p = ui.painter().with_clip_rect(rect);
+                        let active = self.peer == Some(row.id);
+                        let hovered = !active && response.hovered() && !pointer_over_fab;
+                        let show_online_presence = !row.archived
+                            && row.kind == "user"
+                            && !row.bot
+                            && row
+                                .presence
+                                .as_ref()
+                                .is_some_and(|presence| presence.kind == "online");
+
+                        if active {
+                            p.rect_filled(rect, row_radius, colors.dialogs_bg_active);
+                        } else if hovered {
+                            p.rect_filled(rect, row_radius, colors.dialogs_bg_over);
+                        }
+
+                        // 54×54 circular avatar.
+                        let avatar_size = v2_metrics.avatar_dialog;
+                        let avatar_radius = avatar_size * 0.5;
+                        let avatar = rect.left_top()
+                            + vec2(
+                                metrics.dialog_avatar_left + avatar_radius,
+                                metrics.dialog_avatar_top + avatar_radius,
+                            );
+                        let mut photo = None;
+                        if let Some(id) = row
+                            .photo_id
+                            .as_deref()
+                            .filter(|_| row.kind != "saved")
+                            .and_then(|id| id.parse::<i64>().ok())
+                        {
+                            let key = (row.id, id);
+                            if let Some(cached) = self.avatars.get(&key) {
+                                photo = cached.as_ref();
+                            } else if self.pending_avatars.len() < 8
+                                && !self.pending_avatars.contains(&key)
+                                && self
+                                    .request
+                                    .send(Request::Avatar {
+                                        peer: row.id,
+                                        photo: id,
+                                    })
+                                    .is_ok()
+                            {
+                                self.pending_avatars.insert(key);
+                            }
+                        }
+                        if row.kind == "saved" {
+                            appearance::draw_folder_avatar(&p, avatar, FolderAvatar::Saved);
+                        } else if let Some(photo) = photo {
+                            let area = Rect::from_center_size(
+                                avatar,
+                                vec2(avatar_size, avatar_size),
+                            );
+                            egui::Image::new((photo.id(), area.size()))
+                                .corner_radius(avatar_radius.round() as u8)
+                                .paint_at(ui, area);
+                        } else {
+                            appearance::draw_initials_avatar(
+                                &p,
+                                avatar,
+                                avatar_radius,
+                                row.id,
+                                &row.title,
+                            );
+                        }
+                        if show_online_presence {
+                            let status =
+                                avatar + vec2(avatar_size * 0.34, avatar_size * 0.34);
+                            let ring_color = if active {
+                                colors.dialogs_bg_active
+                            } else if hovered {
+                                colors.dialogs_bg_over
+                            } else {
+                                colors.window_bg
+                            };
+                            p.circle_filled(status, 6.0, ring_color);
+                            p.circle_filled(status, 4.4, online_green);
+                        }
+
+                        // Top line right: timestamp (`12px`) and outgoing checkmarks (`#8774E1` / white on active).
+                        let date = if show_online_presence {
+                            "online".to_owned()
+                        } else {
+                            dialog_date(row.last_date)
+                        };
+                        let date_font =
+                            appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_DATE);
+                        let date_color = if active {
+                            active_fg
+                        } else if show_online_presence {
+                            online_green
+                        } else {
+                            colors.dialogs_date_fg
+                        };
+                        let date_width = p
+                            .layout_no_wrap(date.clone(), date_font.clone(), date_color)
+                            .size()
+                            .x;
+                        p.text(
+                            rect.right_top()
+                                + vec2(-metrics.dialog_right_padding, metrics.dialog_date_top),
+                            Align2::RIGHT_TOP,
+                            date,
+                            date_font,
+                            date_color,
+                        );
+                        let mut top_right =
+                            rect.right() - metrics.dialog_right_padding - date_width - 4.0;
+                        if row.last_outgoing {
+                            let read = row.last_id <= row.read_outbox;
+                            let tick_color = if active {
+                                active_fg
+                            } else if night {
+                                colors.window_active_text_fg
+                            } else {
+                                colors.sent_tick
+                            };
+                            appearance::draw_checkmarks(
+                                &p,
+                                pos2(top_right - 3.0, rect.top() + metrics.dialog_date_top + 7.5),
+                                read,
+                                tick_color,
+                            );
+                            top_right -= 16.0;
+                        }
+
+                        // Top line left: title (`16px` Medium/SemiBold), optional verified badge & mute icon.
+                        let title_left = rect.left_top()
+                            + vec2(metrics.dialog_name_left, metrics.dialog_name_top);
+                        let extra_title_badges = if row.details.verified { 18.0 } else { 0.0 }
+                            + if row.muted { 18.0 } else { 0.0 };
+                        let title_width =
+                            (top_right - title_left.x - 6.0 - extra_title_badges).max(0.0);
+                        let title = dialog_title(row);
+                        let name_font =
+                            appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_NAME);
+                        let title_color = if active {
+                            active_fg
+                        } else {
+                            colors.dialogs_name_fg
+                        };
+                        let ranges = if list_query.is_empty() {
+                            Vec::new()
+                        } else {
+                            search_match_ranges(title, &list_query)
+                        };
+                        if ranges.is_empty() {
+                            list_line(
+                                ui,
+                                title_left,
+                                title_width,
+                                title,
+                                name_font.clone(),
+                                title_color,
+                            );
+                        } else {
+                            list_line_highlighted(
+                                ui,
+                                title_left,
+                                title_width,
+                                title,
+                                &ranges,
+                                name_font.clone(),
+                                title_color,
+                                if active {
+                                    Color32::from_white_alpha(64)
+                                } else {
+                                    colors.search_highlight_bg
+                                },
+                            );
+                        }
+                        if row.details.verified || row.muted {
+                            let measured = p
+                                .layout_no_wrap(title.to_owned(), name_font, title_color)
+                                .size()
+                                .x;
+                            let mut cursor_x = title_left.x + measured.min(title_width);
+                            if row.details.verified {
+                                cursor_x += 9.0;
+                                if cursor_x + 6.5 < top_right {
+                                    let (bg, check) = if active {
+                                        (active_fg, colors.dialogs_bg_active)
+                                    } else {
+                                        (
+                                            colors.dialogs_verified_icon_bg,
+                                            colors.dialogs_verified_icon_fg,
+                                        )
+                                    };
+                                    appearance::draw_verified_badge(
+                                        &p,
+                                        pos2(cursor_x, title_left.y + 10.0),
+                                        bg,
+                                        check,
+                                    );
+                                }
+                                cursor_x += 8.0;
+                            }
+                            if row.muted {
+                                cursor_x += 9.0;
+                                if cursor_x + 7.0 < top_right {
+                                    crate::icons::draw(
+                                        &p,
+                                        pos2(cursor_x, title_left.y + 10.0),
+                                        Icon::Mute,
+                                        14.0,
+                                        if active {
+                                            active_fg
+                                        } else {
+                                            colors.menu_icon_fg
+                                        },
+                                    );
+                                }
+                            }
+                        }
+
+                        // Bottom line right: unread pill (`#8774E1` / `#707579`), mention `@`, or pin icon.
+                        let badge_y = rect.top() + metrics.dialog_badge_top + 2.0;
+                        let mut bottom_right = rect.right() - metrics.dialog_right_padding;
+                        let mentions = row.details.unread_mentions > 0;
+                        if row.unread > 0 {
+                            let badge_text = if row.unread > 99 {
+                                "99+".to_owned()
+                            } else {
+                                row.unread.to_string()
+                            };
+                            let badge_font =
+                                appearance::themed_font(ui.ctx(), appearance::STYLE_BADGE);
+                            let badge_w = v2_pill_badge_width(
+                                &p,
+                                &badge_text,
+                                badge_font.clone(),
+                                badge_h,
+                            );
+                            let (badge_bg, badge_fg) = if active {
+                                (active_fg, colors.dialogs_bg_active)
+                            } else if row.muted {
+                                (colors.dialogs_unread_bg_muted, colors.dialogs_unread_fg)
+                            } else {
+                                (colors.dialogs_unread_bg, colors.dialogs_unread_fg)
+                            };
+                            crate::visual_v2::pill_badge(
+                                &p,
+                                pos2(bottom_right - badge_w * 0.5, badge_y),
+                                &badge_text,
+                                badge_font,
+                                badge_bg,
+                                badge_fg,
+                                badge_h,
+                            );
+                            bottom_right -= badge_w + 5.0;
+                        }
+                        if mentions {
+                            let mention_center = pos2(bottom_right - badge_h * 0.5, badge_y);
+                            let (mention_bg, mention_fg) = if active {
+                                (active_fg, colors.dialogs_bg_active)
+                            } else {
+                                (colors.dialogs_unread_bg, colors.dialogs_unread_fg)
+                            };
+                            p.circle_filled(mention_center, badge_h * 0.5, mention_bg);
+                            crate::icons::draw(&p, mention_center, Icon::MentionAt, 18.0, mention_fg);
+                            bottom_right -= badge_h + 5.0;
+                        }
+                        if row.pinned && row.unread == 0 && !mentions {
+                            crate::icons::draw(
+                                &p,
+                                pos2(bottom_right - 8.0, badge_y),
+                                Icon::Pin,
+                                15.0,
+                                if active {
+                                    active_fg
+                                } else {
+                                    colors.menu_icon_fg
+                                },
+                            );
+                            bottom_right -= 19.0;
+                        }
+
+                        // Bottom line left: preview (`15px` Regular).
+                        let typing_preview = self.dialog_typing_preview(row);
+                        let draft = (!active && typing_preview.is_none())
+                            .then(|| self.drafts.get(&row.id))
+                            .flatten()
+                            .map(|draft| {
+                                draft.text.lines().next().unwrap_or_default().to_owned()
+                            })
+                            .filter(|text| !text.trim().is_empty());
+                        let (sender, body) = dialog_preview_parts(row);
+                        let preview_font =
+                            appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_PREVIEW);
+                        let preview_color = if active {
+                            active_fg
+                        } else if typing_preview.is_some() {
+                            colors.window_active_text_fg
+                        } else {
+                            colors.dialogs_text_fg
+                        };
+                        let line: Vec<(String, FontId, Color32)> =
+                            if let Some(typing) = &typing_preview {
+                                [(typing.clone(), preview_font, preview_color)].into()
+                            } else if let Some(draft) = &draft {
+                                [
+                                    (
+                                        "Rascunho: ".to_owned(),
+                                        preview_font.clone(),
+                                        if active {
+                                            active_fg
+                                        } else {
+                                            colors.dialogs_draft_fg
+                                        },
+                                    ),
+                                    (draft.clone(), preview_font.clone(), preview_color),
+                                ]
+                                .into()
+                            } else {
+                                let mut line = Vec::new();
+                                if let Some(sender) =
+                                    sender.as_ref().filter(|_| !row.last_outgoing)
+                                {
+                                    line.push((
+                                        format!("{sender}: "),
+                                        preview_font.clone(),
+                                        if active {
+                                            active_fg
+                                        } else {
+                                            colors.window_fg
+                                        },
+                                    ));
+                                }
+                                line.push((body, preview_font, preview_color));
+                                line
+                            };
+                        let line: Vec<(&str, FontId, Color32)> = line
+                            .iter()
+                            .map(|(text, font, color)| (text.as_str(), font.clone(), *color))
+                            .collect();
+                        let preview_pos = rect.left_top()
+                            + vec2(metrics.dialog_name_left, metrics.dialog_preview_top);
+                        list_line_parts(
+                            ui,
+                            preview_pos,
+                            (bottom_right - preview_pos.x - 4.0).max(0.0),
+                            &line,
+                        );
+
+                        if self.mute_durations_fixture && self.peer == Some(row.id) {
+                            let popup_id = egui::Popup::default_response_id(&response);
+                            egui::Popup::open_id(ui.ctx(), popup_id);
+                        }
+                        if self.connected
+                            || self.mute_durations_fixture
+                            || self.read_state_menu_fixture
+                            || self.chat_context_actions_fixture
+                        {
+                            let connected = self.connected;
+                            let context_preview = self.chat_context_actions_fixture;
+                            let context_peer = row.id;
+                            let context_title = dialog_title(row).to_owned();
+                            let context_kind = row.kind.clone();
+                            let preview_context_menu =
+                                open_fixture_context_menu && row.id == 901;
+                            crate::widgets::menu(ui, &response, preview_context_menu, |items| {
+                                if connected || self.read_state_menu_fixture || context_preview {
+                                    let (icon, label) = if row.unread > 0 {
+                                        (Icon::Read, "Marcar como lida")
+                                    } else {
+                                        (Icon::Unread, "Marcar como não lida")
+                                    };
+                                    if items.item(icon, label) && connected {
+                                        let request = if row.unread > 0 {
+                                            Request::Read(row.id)
+                                        } else {
+                                            Request::Unread(row.id)
+                                        };
+                                        let _ = self.request.send(request);
+                                    }
+                                }
+                                if connected || context_preview {
+                                    let archive_label = if row.archived {
+                                        "Desarquivar"
+                                    } else {
+                                        "Arquivar"
+                                    };
+                                    let archive_icon = if row.archived {
+                                        Icon::Unarchive
+                                    } else {
+                                        Icon::Archive
+                                    };
+                                    if items.item(archive_icon, archive_label) && connected {
+                                        let _ = self.request.send(Request::Archive {
+                                            peer: row.id,
+                                            archived: !row.archived,
+                                        });
+                                    }
+                                    let pin_label = if row.pinned { "Desafixar" } else { "Fixar" };
+                                    let pin_icon = if row.pinned { Icon::Unpin } else { Icon::Pin };
+                                    if items.item(pin_icon, pin_label) && connected {
+                                        let _ = self.request.send(Request::PinDialog {
+                                            peer: row.id,
+                                            pinned: !row.pinned,
+                                        });
+                                    }
+                                }
+                                if row.muted {
+                                    if items.item(Icon::Unmute, "Ativar som") && connected {
+                                        let _ = self.request.send(Request::Mute {
+                                            peer: row.id,
+                                            mute_until: 0,
+                                        });
+                                    }
+                                } else {
+                                    let mut mute_until = None;
+                                    items.submenu("Silenciar por", |ui| {
+                                        for (label, until) in [
+                                            ("1 hora", mute_until_after(60 * 60)),
+                                            ("8 horas", mute_until_after(8 * 60 * 60)),
+                                            ("2 dias", mute_until_after(2 * 24 * 60 * 60)),
+                                            ("Para sempre", i32::MAX),
+                                        ] {
+                                            if ui
+                                                .add_enabled(connected, egui::Button::new(label))
+                                                .clicked()
+                                            {
+                                                mute_until = Some(until);
+                                                ui.close();
+                                            }
+                                        }
+                                        if !connected {
+                                            ui.separator();
+                                            ui.weak("Conecte-se para alterar notificações");
+                                        }
+                                    });
+                                    if let Some(mute_until) = mute_until {
+                                        let _ = self.request.send(Request::Mute {
+                                            peer: row.id,
+                                            mute_until,
+                                        });
+                                    }
+                                }
+                                if connected || context_preview {
+                                    items.separator();
+                                    if context_kind != "channel"
+                                        && items.item(Icon::Clear, "Limpar histórico")
+                                    {
+                                        chat_action_confirmation = Some(ChatActionConfirmation {
+                                            peer: context_peer,
+                                            title: context_title.clone(),
+                                            kind: context_kind.clone(),
+                                            action: ChatListAction::ClearHistory,
+                                        });
+                                    }
+                                    if context_kind != "saved" {
+                                        let (icon, label) = match context_kind.as_str() {
+                                            "group" | "supergroup" => {
+                                                (Icon::Leave, "Sair do grupo")
+                                            }
+                                            "channel" => (Icon::Leave, "Sair do canal"),
+                                            _ => (Icon::Delete, "Excluir conversa"),
+                                        };
+                                        if items.danger(icon, label) {
+                                            chat_action_confirmation =
+                                                Some(ChatActionConfirmation {
+                                                    peer: context_peer,
+                                                    title: context_title,
+                                                    kind: context_kind,
+                                                    action: ChatListAction::DeleteChat,
+                                                });
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                        if response.clicked() && !pointer_over_fab {
+                            open = Some(row.id);
+                        }
+                    }
+                },
+            );
+
+        if show_fab {
+            self.chats_v2_fab(ui, sidebar_rect, fab_rect, &theme, &v2_metrics);
+        }
+
+        if let Some(confirmation) = chat_action_confirmation {
+            self.confirm_chat_action = Some(confirmation);
+            self.confirm_chat_action_pending = true;
+        }
+        if let Some(peer) = open {
+            self.open(peer);
+        }
+    }
+
+    /// Visual v2 `56px` sidebar header: circular `40×40` hamburger/back button on the left
+    /// + `44px` tall (`border-radius: 22px`) search pill (`#181818` Night / `#F4F4F5` Day).
+    fn chats_v2_header(
+        &mut self,
+        ui: &mut Ui,
+        theme: &crate::theme::Theme,
+        v2_metrics: &crate::visual_v2::WebV2Metrics,
+    ) {
+        let colors = theme.colors;
+        let (header, _) = ui.allocate_exact_size(
+            vec2(ui.available_width(), v2_metrics.sidebar_header_height),
+            egui::Sense::hover(),
+        );
+        let btn_size = crate::visual_v2::WebV2Metrics::HEADER_BTN_SIZE;
+        let menu_rect = Rect::from_center_size(
+            pos2(header.left() + 8.0 + btn_size * 0.5, header.center().y),
+            vec2(btn_size, btn_size),
+        );
+        let menu = appearance::on_hover_text(
+            ui.interact(
+                menu_rect,
+                ui.scope_id().with("sidebar-menu"),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand),
+            if self.archived { "Voltar" } else { "Menu" },
+        );
+        let menu_hovered = menu.hovered() || menu.is_pointer_button_down_on();
+        if menu_hovered {
+            ui.painter()
+                .circle_filled(menu_rect.center(), btn_size * 0.5, colors.dialogs_bg_over);
+        }
+        crate::icons::draw(
+            ui.painter(),
+            menu_rect.center(),
+            if self.archived { Icon::Back } else { Icon::Menu },
+            20.0,
+            if menu_hovered {
+                colors.menu_icon_fg_over
+            } else {
+                colors.menu_icon_fg
+            },
+        );
+
+        if self.archived {
+            if menu.clicked() {
+                self.archived = false;
+                self.filter();
+            }
+            ui.painter().text(
+                pos2(menu_rect.right() + 12.0, header.center().y),
+                Align2::LEFT_CENTER,
+                "Arquivados",
+                appearance::themed_font(ui.ctx(), appearance::STYLE_HEADING),
+                colors.window_fg,
+            );
+            return;
+        }
+
+        if menu.clicked() {
+            self.drawer_open = !self.drawer_open;
+        }
+
+        let search_left = menu_rect.right() + 8.0;
+        let search_right = (header.right() - 12.0).max(search_left + v2_metrics.search_height);
+        let search_rect = Rect::from_min_max(
+            pos2(search_left, header.center().y - v2_metrics.search_height * 0.5),
+            pos2(search_right, header.center().y + v2_metrics.search_height * 0.5),
+        );
+        let search_id = ui.make_persistent_id("v2-sidebar-search-query");
+        let focused = ui.ctx().memory(|mem| mem.has_focus(search_id));
+        let fill = if focused {
+            colors.filter_input_active_bg
+        } else {
+            colors.filter_input_inactive_bg
+        };
+        ui.painter()
+            .rect_filled(search_rect, v2_metrics.search_radius, fill);
+        if focused {
+            ui.painter().rect_stroke(
+                search_rect,
+                v2_metrics.search_radius,
+                egui::Stroke::new(1.5, colors.active_line_fg),
+                egui::StrokeKind::Inside,
+            );
+        }
+        crate::icons::draw(
+            ui.painter(),
+            pos2(search_rect.left() + 20.0, search_rect.center().y),
+            Icon::Search,
+            17.0,
+            if focused {
+                colors.active_line_fg
+            } else {
+                colors.placeholder_fg
+            },
+        );
+
+        let clear_space = if self.search.is_empty() { 14.0 } else { 36.0 };
+        let edit_rect = Rect::from_min_max(
+            pos2(search_rect.left() + 38.0, search_rect.top()),
+            pos2(
+                (search_rect.right() - clear_space).max(search_rect.left() + 39.0),
+                search_rect.bottom(),
+            ),
+        );
+        let pill_click_rect = Rect::from_min_max(
+            search_rect.left_top(),
+            pos2(edit_rect.right(), search_rect.bottom()),
+        );
+        if ui
+            .interact(
+                pill_click_rect,
+                ui.scope_id().with("v2-sidebar-search-pill"),
+                egui::Sense::click(),
+            )
+            .clicked()
+        {
+            ui.ctx().memory_mut(|mem| mem.request_focus(search_id));
+        }
+
+        let edit = ui.place(
+            edit_rect,
+            egui::TextEdit::singleline(&mut self.search)
+                .id(search_id)
+                .hint_text(egui::RichText::new("Buscar").color(colors.placeholder_fg))
+                .font(appearance::themed_font(
+                    ui.ctx(),
+                    appearance::STYLE_DIALOG_PREVIEW,
+                ))
+                .text_color(colors.window_fg)
+                .background_color(Color32::TRANSPARENT)
+                .frame(egui::Frame::NONE)
+                .align(Align2::LEFT_CENTER)
+                .desired_width(edit_rect.width())
+                .min_size(vec2(0.0, search_rect.height())),
+        );
+        if self.list_search_focus {
+            edit.request_focus();
+            self.list_search_focus = false;
+        }
+        if edit.gained_focus() && self.live && self.connected {
+            self.request_contacts();
+        }
+        if edit.changed() {
+            self.filter();
+        }
+        if edit.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
+            if !self.search.is_empty() {
+                self.search.clear();
+                self.filter();
+            }
+            edit.surrender_focus();
+        }
+
+        if !self.search.is_empty() {
+            let clear_rect = Rect::from_center_size(
+                pos2(search_rect.right() - 18.0, search_rect.center().y),
+                vec2(28.0, 28.0),
+            );
+            let clear = appearance::on_hover_text(
+                ui.interact(
+                    clear_rect,
+                    ui.scope_id().with("v2-sidebar-search-clear"),
+                    egui::Sense::click(),
+                )
+                .on_hover_cursor(egui::CursorIcon::PointingHand),
+                "Limpar busca",
+            );
+            if clear.hovered() {
+                ui.painter()
+                    .circle_filled(clear_rect.center(), 13.0, colors.dialogs_bg_over);
+            }
+            crate::icons::draw(
+                ui.painter(),
+                clear_rect.center(),
+                Icon::Close,
+                15.0,
+                if clear.hovered() {
+                    colors.menu_icon_fg_over
+                } else {
+                    colors.menu_icon_fg
+                },
+            );
+            if clear.clicked() {
+                self.search.clear();
+                self.filter();
+            }
+        }
+    }
+
+    /// Visual v2 folder/filter tab bar inside the floating sidebar.
+    fn chats_v2_folder_tabs(&mut self, ui: &mut Ui, theme: &crate::theme::Theme) {
+        if self.archived {
+            return;
+        }
+        let colors = theme.colors;
+        let mut edit_folder = None;
+        egui::ScrollArea::horizontal()
+            .id_salt("v2-folder-tabs")
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.add_space(8.0);
+                    if self.folders.is_empty() {
+                        for filter in ChatListFilter::OPTIONS {
+                            let selected = self.chat_filter == filter;
+                            if v2_folder_tab(ui, filter.label(), selected, 0, theme).clicked() {
+                                self.active_folder = None;
+                                self.chat_filter = filter;
+                                self.filter();
+                            }
+                        }
+                    } else {
+                        if v2_folder_tab(ui, "Todos", self.active_folder.is_none(), 0, theme)
+                            .clicked()
+                        {
+                            self.active_folder = None;
+                            self.chat_filter = ChatListFilter::All;
+                            self.filter();
+                        }
+                        let folders: Vec<_> = self
+                            .folders
+                            .iter()
+                            .map(|folder| {
+                                (
+                                    folder.id,
+                                    folder.title.clone(),
+                                    folder_unread_count(&self.dialogs, folder),
+                                )
+                            })
+                            .collect();
+                        for (id, title, unread) in folders {
+                            let response = v2_folder_tab(
+                                ui,
+                                &title,
+                                self.active_folder == Some(id),
+                                unread,
+                                theme,
+                            );
+                            response.context_menu(|ui| {
+                                if ui.button("Editar pasta").clicked() {
+                                    edit_folder = Some(Some(id));
+                                    ui.close();
+                                }
+                            });
+                            if response.clicked() {
+                                self.active_folder = Some(id);
+                                self.chat_filter = ChatListFilter::All;
+                                self.filter();
+                            }
+                        }
+                    }
+                    let (add_rect, add_resp) =
+                        ui.allocate_exact_size(vec2(28.0, 36.0), egui::Sense::click());
+                    let add_resp = appearance::on_hover_text(
+                        add_resp.on_hover_cursor(egui::CursorIcon::PointingHand),
+                        "Criar pasta",
+                    );
+                    if add_resp.hovered() {
+                        ui.painter().circle_filled(
+                            add_rect.center(),
+                            13.0,
+                            colors.dialogs_bg_over,
+                        );
+                    }
+                    ui.painter().text(
+                        add_rect.center(),
+                        Align2::CENTER_CENTER,
+                        "+",
+                        appearance::themed_font(ui.ctx(), appearance::STYLE_HEADING),
+                        if add_resp.hovered() {
+                            colors.menu_icon_fg_over
+                        } else {
+                            colors.menu_icon_fg
+                        },
+                    );
+                    if add_resp.clicked() {
+                        edit_folder = Some(None);
+                    }
+                    ui.add_space(8.0);
+                });
+            });
+        let (sep, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), egui::Sense::hover());
+        ui.painter()
+            .hline(sep.x_range(), sep.center().y, egui::Stroke::new(1.0, colors.divider));
+        ui.add_space(4.0);
+        if let Some(id) = edit_folder {
+            self.open_folder_editor(id);
+        }
+    }
+
+    /// Visual v2 Archived folder row (`8px` inset, `72px` height, `16px` radius, `54×54` avatar).
+    fn chats_v2_archived_row(
+        &mut self,
+        ui: &mut Ui,
+        theme: &crate::theme::Theme,
+        v2_metrics: &crate::visual_v2::WebV2Metrics,
+    ) {
+        if self.archived || !self.search.is_empty() || !self.dialogs.iter().any(|row| row.archived)
+        {
+            return;
+        }
+        let metrics = theme.metrics;
+        let colors = theme.colors;
+        let (outer_rect, _) = ui.allocate_exact_size(
+            vec2(ui.available_width(), v2_metrics.row_height),
+            egui::Sense::hover(),
+        );
+        let rect = Rect::from_min_max(
+            pos2(outer_rect.left() + v2_metrics.row_inset_x, outer_rect.top()),
+            pos2(
+                (outer_rect.right() - v2_metrics.row_inset_x)
+                    .max(outer_rect.left() + v2_metrics.row_inset_x),
+                outer_rect.bottom(),
+            ),
+        );
+        let response = ui
+            .interact(
+                rect,
+                ui.make_persistent_id("v2-archived-row"),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand);
+        let p = ui.painter().with_clip_rect(rect);
+        if response.hovered() {
+            p.rect_filled(
+                rect,
+                egui::CornerRadius::same(v2_metrics.row_radius.round() as u8),
+                colors.dialogs_bg_over,
+            );
+        }
+        let avatar_radius = v2_metrics.avatar_dialog * 0.5;
+        let avatar = rect.left_top()
+            + vec2(
+                metrics.dialog_avatar_left + avatar_radius,
+                metrics.dialog_avatar_top + avatar_radius,
+            );
+        appearance::draw_folder_avatar(&p, avatar, FolderAvatar::Archived);
+        p.text(
+            rect.left_top() + vec2(metrics.dialog_name_left, metrics.dialog_name_top),
+            Align2::LEFT_TOP,
+            "Arquivados",
+            appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_NAME),
+            colors.dialogs_name_fg,
+        );
+        let unread = self
+            .dialogs
+            .iter()
+            .filter(|row| row.archived && row.unread > 0)
+            .count();
+        let mut preview_right = rect.right() - metrics.dialog_right_padding;
+        if unread > 0 {
+            let count = unread.min(i32::MAX as usize) as i32;
+            let badge_text = if count > 99 {
+                "99+".to_owned()
+            } else {
+                count.to_string()
+            };
+            let badge_h = crate::visual_v2::WebV2Metrics::BADGE_HEIGHT;
+            let badge_font = appearance::themed_font(ui.ctx(), appearance::STYLE_BADGE);
+            let badge_w = v2_pill_badge_width(&p, &badge_text, badge_font.clone(), badge_h);
+            crate::visual_v2::pill_badge(
+                &p,
+                pos2(preview_right - badge_w * 0.5, rect.top() + metrics.dialog_badge_top + 2.0),
+                &badge_text,
+                badge_font,
+                colors.dialogs_unread_bg_muted,
+                colors.dialogs_unread_fg,
+                badge_h,
+            );
+            preview_right -= badge_w + 8.0;
+        }
+        if let Some(last) = self
+            .dialogs
+            .iter()
+            .filter(|row| row.archived)
+            .max_by_key(|row| row.last_date)
+        {
+            let preview_pos =
+                rect.left_top() + vec2(metrics.dialog_name_left, metrics.dialog_preview_top);
+            list_line(
+                ui,
+                preview_pos,
+                (preview_right - preview_pos.x).max(0.0),
+                dialog_title(last),
+                appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_PREVIEW),
+                colors.dialogs_text_fg,
+            );
+        }
+        if response.clicked() {
+            self.archived = true;
+            self.filter();
+        }
+    }
+
+    /// Visual v2 circular `54×54` Compose FAB (`#8774E1` Night / `#3390EC` Day, white pencil)
+    /// anchored at the bottom-right corner of the floating sidebar card.
+    fn chats_v2_fab(
+        &mut self,
+        ui: &mut Ui,
+        sidebar_rect: Rect,
+        fab_rect: Rect,
+        theme: &crate::theme::Theme,
+        v2_metrics: &crate::visual_v2::WebV2Metrics,
+    ) {
+        if !fab_rect.is_positive() {
+            return;
+        }
+        let colors = theme.colors;
+        let night = crate::theme::night(ui.ctx());
+        let fab = appearance::on_hover_text(
+            ui.interact(
+                fab_rect,
+                ui.make_persistent_id("v2-compose-fab"),
+                egui::Sense::click(),
+            )
+            .on_hover_cursor(egui::CursorIcon::PointingHand),
+            "Nova mensagem",
+        );
+        let hovered = fab.hovered() || fab.is_pointer_button_down_on();
+        let radius = (v2_metrics.fab_size * 0.5).round() as u8;
+        let painter = ui.painter_at(sidebar_rect);
+        crate::visual_v2::soft_shadow_rect(
+            &painter,
+            fab_rect,
+            radius,
+            if night { 92 } else { 54 },
+            6.0,
+            2.0,
+        );
+        painter.circle_filled(
+            fab_rect.center(),
+            v2_metrics.fab_size * 0.5,
+            if hovered {
+                colors.fab_hover
+            } else {
+                colors.fab_bg
+            },
+        );
+        crate::icons::draw(&painter, fab_rect.center(), Icon::Edit, 22.0, colors.fab_fg);
+
+        let style = theme.photo_menu;
+        let menu_frame = egui::Frame::popup(&ui.ctx().global_style())
+            .fill(style.background)
+            .inner_margin(egui::Margin::same(style.padding))
+            .corner_radius(style.corner_radius)
+            .stroke(egui::Stroke::new(1.0, style.border));
+        let mut action = None;
+        egui::Popup::menu(&fab)
+            .align(egui::RectAlign::TOP_END)
+            .gap(8.0)
+            .width(v2_metrics.menu_width)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .frame(menu_frame)
+            .show(|ui| {
+                ui.set_min_width(v2_metrics.menu_width - f32::from(style.padding) * 2.0);
+                ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+                for (id, icon, label) in [
+                    (0u8, Icon::Channel, "Novo canal"),
+                    (1u8, Icon::Group, "Novo grupo"),
+                    (2u8, Icon::Contacts, "Nova mensagem"),
+                ] {
+                    let (row, response) = ui.allocate_exact_size(
+                        vec2(ui.available_width(), v2_metrics.menu_row_height),
+                        egui::Sense::click(),
+                    );
+                    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                    let row_active = response.hovered() || response.has_focus();
+                    if row_active {
+                        ui.painter().rect_filled(
+                            row,
+                            v2_metrics.menu_row_radius.round() as u8,
+                            style.hover,
+                        );
+                    }
+                    crate::icons::draw(
+                        ui.painter(),
+                        pos2(row.left() + 18.0, row.center().y),
+                        icon,
+                        17.0,
+                        if row_active {
+                            colors.menu_icon_fg_over
+                        } else {
+                            colors.menu_icon_fg
+                        },
+                    );
+                    ui.painter().text(
+                        pos2(row.left() + 38.0, row.center().y),
+                        Align2::LEFT_CENTER,
+                        label,
+                        appearance::themed_font(ui.ctx(), appearance::STYLE_MENU),
+                        colors.window_fg,
+                    );
+                    if response.clicked() {
+                        action = Some(id);
+                        ui.close();
+                    }
+                }
+            });
+        match action {
+            Some(0) => self.open_channel_creator(),
+            Some(1) => self.open_group_creator(),
+            Some(2) => self.open_contacts(),
+            _ => {}
+        }
+    }
+
     fn chats(&mut self, ui: &mut Ui) {
+        if crate::theme::is_visual_v2(ui.ctx()) {
+            self.chats_v2(ui);
+            return;
+        }
         let theme = crate::theme::current(ui.ctx());
         let metrics = theme.metrics;
         let colors = theme.colors;
@@ -23046,8 +24153,54 @@ impl CacheChat {
         });
     }
 
+    /// Renders the Visual v2 full-window canvas (`#0F0F0F` Night / `#DCE6D5` Day)
+    /// with a subtle tiled doodle pattern behind the floating columns.
+    fn draw_v2_shell_wallpaper(&self, ui: &Ui) {
+        let theme = crate::theme::current(ui.ctx());
+        let night = crate::theme::night(ui.ctx());
+        let area = ui.max_rect();
+        let painter = ui.painter();
+        painter.rect_filled(area, 0, theme.colors.history_bg);
+
+        let Some(texture) = self.wallpaper.as_ref() else {
+            return;
+        };
+        if texture.size_vec2() == vec2(1.0, 1.0) {
+            painter.image(
+                texture.id(),
+                area,
+                Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
+                Color32::WHITE,
+            );
+            return;
+        }
+        let tiles = area.size() / crate::theme::WALLPAPER_TILE;
+        let uv = Rect::from_min_max(Pos2::ZERO, Pos2::ZERO + tiles);
+        if self.wallpaper_index == 0 {
+            let tint = if night {
+                Color32::from_rgba_unmultiplied(0xFF, 0xFF, 0xFF, 0xD8)
+            } else {
+                Color32::from_rgb(0x3D, 0x64, 0x3D)
+            };
+            painter.image(texture.id(), area, uv, tint);
+            if !night {
+                painter.image(
+                    texture.id(),
+                    area,
+                    uv,
+                    Color32::from_rgba_unmultiplied(0x3D, 0x64, 0x3D, 0xA0),
+                );
+            }
+        } else {
+            painter.image(texture.id(), area, uv, Color32::WHITE);
+            painter.rect_filled(area, 0, theme.colors.wallpaper_scrim_fg);
+        }
+    }
+
     fn show_conversation(&mut self, ui: &mut Ui, show_back: bool, can_open_info: bool) {
-        appearance::wallpaper(ui, self.wallpaper.as_ref(), self.wallpaper_pattern);
+        if !crate::theme::is_visual_v2(ui.ctx()) {
+            appearance::wallpaper(ui, self.wallpaper.as_ref(), self.wallpaper_pattern);
+        }
         ui.spacing_mut().item_spacing.y = 0.0;
         if let Some(activity) = self.connection_activity {
             self.connection_status_bar(ui, activity);
@@ -27179,6 +28332,11 @@ impl eframe::App for CacheChat {
                 self.notify("Amplie a janela para mostrar Informações.");
             }
         }
+        let visual_v2 = crate::theme::is_visual_v2(ui.ctx());
+        let v2_metrics = crate::visual_v2::WebV2Metrics::from_theme(&theme);
+        if visual_v2 {
+            self.draw_v2_shell_wallpaper(ui);
+        }
         if self.contacts_open {
             // tdesktop's section layout: contacts live in the right dialog
             // column at the Info panel width, beside the chat list, with the
@@ -27222,20 +28380,30 @@ impl eframe::App for CacheChat {
                 };
                 let mut list_rect = None;
                 if !self.global_search_open {
-                    let list = egui::Panel::left("chat-list")
-                        .default_size(
-                            theme.metrics.sidebar_default_width.min(width - default_w),
-                        )
-                        .size_range(
-                            crate::layout::MIN_DIALOG_WIDTH..=(width - default_w).max(crate::layout::MIN_DIALOG_WIDTH),
-                        )
-                        .resizable(true)
-                        .frame(egui::Frame::new().fill(theme.colors.window_bg))
-                        .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            self.chats(ui);
-                        });
-                    list_rect = Some(list.response.rect);
+                    if visual_v2 {
+                        list_rect = Some(self.show_v2_sidebar_panel(
+                            ui,
+                            &theme,
+                            &v2_metrics,
+                            width - default_w,
+                            false,
+                        ));
+                    } else {
+                        let list = egui::Panel::left("chat-list")
+                            .default_size(
+                                theme.metrics.sidebar_default_width.min(width - default_w),
+                            )
+                            .size_range(
+                                crate::layout::MIN_DIALOG_WIDTH..=(width - default_w).max(crate::layout::MIN_DIALOG_WIDTH),
+                            )
+                            .resizable(true)
+                            .frame(egui::Frame::new().fill(theme.colors.window_bg))
+                            .show(ui, |ui| {
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                self.chats(ui);
+                            });
+                        list_rect = Some(list.response.rect);
+                    }
                 }
                 let section_rect = egui::Panel::right("contacts-window")
                     .default_size(default_w)
@@ -27249,20 +28417,29 @@ impl eframe::App for CacheChat {
                     .response
                     .rect;
                 if columns.history && self.peer.is_some() {
+                    let history_frame = if visual_v2 {
+                        egui::Frame::NONE
+                    } else {
+                        egui::Frame::new().fill(theme.colors.history_bg)
+                    };
                     let history = egui::CentralPanel::default()
-                        .frame(egui::Frame::new().fill(theme.colors.history_bg))
+                        .frame(history_frame)
                         .show(ui, |ui| self.show_conversation(ui, false, false));
-                    draw_header_shadow(
-                        ui.painter(),
-                        history.response.rect,
-                        header_bottom,
-                        shadow,
-                    );
+                    if !visual_v2 {
+                        draw_header_shadow(
+                            ui.painter(),
+                            history.response.rect,
+                            header_bottom,
+                            shadow,
+                        );
+                    }
                 }
-                if let Some(rect) = list_rect {
-                    edge_shadow(ui.painter(), rect, true, shadow);
+                if !visual_v2 {
+                    if let Some(rect) = list_rect {
+                        edge_shadow(ui.painter(), rect, true, shadow);
+                    }
+                    edge_shadow(ui.painter(), section_rect, false, shadow);
                 }
-                edge_shadow(ui.painter(), section_rect, false, shadow);
             }
         } else {
             let columns = if self.info_notifications_fixture
@@ -27293,24 +28470,61 @@ impl eframe::App for CacheChat {
                 };
             match columns.mode {
                 crate::layout::ColumnMode::Small => {
+                    let info_fixture = self.info_notifications_fixture
+                        || self.info_presence_fixture
+                        || self.shared_media_fixture;
+                    let showing_history =
+                        columns.history && !self.global_search_open && !info_fixture;
+                    let showing_v2_dialogs = visual_v2
+                        && columns.dialogs
+                        && !columns.history
+                        && !self.global_search_open
+                        && !info_fixture;
+                    let small_margin = ((width - crate::layout::MIN_DIALOG_WIDTH) * 0.5)
+                        .clamp(0.0, v2_metrics.page_padding)
+                        .round() as i8;
+                    let small_frame = if visual_v2 && showing_history {
+                        egui::Frame::NONE
+                    } else if showing_v2_dialogs {
+                        egui::Frame::NONE.inner_margin(egui::Margin::same(small_margin))
+                    } else {
+                        egui::Frame::new().fill(theme.colors.window_bg)
+                    };
                     let history = egui::CentralPanel::default()
-                        .frame(egui::Frame::new().fill(theme.colors.window_bg))
+                        .frame(small_frame)
                         .show(ui, |ui| {
                             ui.spacing_mut().item_spacing.y = 0.0;
-                            if self.info_notifications_fixture
-                                || self.info_presence_fixture
-                                || self.shared_media_fixture
-                            {
+                            if info_fixture {
                                 self.info_panel(ui);
                             } else if self.global_search_open {
                                 self.global_search_surface(ui);
                             } else if columns.history {
                                 self.show_conversation(ui, true, false);
                             } else if columns.dialogs {
-                                self.chats(ui);
+                                if showing_v2_dialogs {
+                                    let card_rect = ui.max_rect();
+                                    let radius = v2_metrics.column_radius.round() as u8;
+                                    crate::visual_v2::soft_shadow_rect(
+                                        ui.painter(),
+                                        card_rect,
+                                        radius,
+                                        theme.colors.shell_shadow_fg.a(),
+                                        6.0,
+                                        1.0,
+                                    );
+                                    crate::visual_v2::floating_card_frame(&theme.colors, radius)
+                                        .show(ui, |ui| {
+                                            ui.set_min_size(card_rect.size());
+                                            ui.set_max_size(card_rect.size());
+                                            ui.spacing_mut().item_spacing.y = 0.0;
+                                            self.chats(ui);
+                                        });
+                                } else {
+                                    self.chats(ui);
+                                }
                             }
                         });
-                    if columns.history && !self.global_search_open {
+                    if !visual_v2 && columns.history && !self.global_search_open {
                         draw_header_shadow(
                             ui.painter(),
                             history.response.rect,
@@ -27325,49 +28539,117 @@ impl eframe::App for CacheChat {
                     let mut list_rect = None;
                     let mut info_rect = None;
                     if columns.dialogs {
-                        let list = egui::Panel::left("chat-list")
-                            .default_size(theme.metrics.sidebar_default_width.min(sidebar_cap))
-                            .size_range(crate::layout::MIN_DIALOG_WIDTH..=sidebar_cap)
-                            .resizable(true)
-                            .frame(egui::Frame::new().fill(theme.colors.window_bg))
-                            .show(ui, |ui| {
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                if self.global_search_open {
-                                    self.global_search_surface(ui);
+                        if visual_v2 {
+                            let reserved = crate::layout::MIN_HISTORY_WIDTH * 0.85
+                                + if show_info {
+                                    info_width + 2.0 * v2_metrics.page_padding
                                 } else {
-                                    self.chats(ui);
-                                }
-                            });
+                                    0.0
+                                };
+                            let available_for_sidebar =
+                                (width - reserved).max(crate::layout::MIN_DIALOG_WIDTH);
+                            list_rect = Some(self.show_v2_sidebar_panel(
+                                ui,
+                                &theme,
+                                &v2_metrics,
+                                available_for_sidebar,
+                                self.global_search_open,
+                            ));
+                        } else {
+                            let list = egui::Panel::left("chat-list")
+                                .default_size(theme.metrics.sidebar_default_width.min(sidebar_cap))
+                                .size_range(crate::layout::MIN_DIALOG_WIDTH..=sidebar_cap)
+                                .resizable(true)
+                                .frame(egui::Frame::new().fill(theme.colors.window_bg))
+                                .show(ui, |ui| {
+                                    ui.spacing_mut().item_spacing.y = 0.0;
+                                    if self.global_search_open {
+                                        self.global_search_surface(ui);
+                                    } else {
+                                        self.chats(ui);
+                                    }
+                                });
                             list_rect = Some(list.response.rect);
+                        }
                     }
                     if show_info {
-                        let info = egui::Panel::right("chat-info")
-                            .default_size(info_width)
-                            .size_range(crate::layout::MIN_INFO_WIDTH..=392.0)
-                            .resizable(true)
-                            .frame(egui::Frame::new().fill(theme.colors.window_bg))
-                            .show(ui, |ui| self.info_panel(ui));
-                        info_rect = Some(info.response.rect);
+                        if visual_v2 {
+                            let outer_pad = 2.0 * v2_metrics.page_padding;
+                            let margin = v2_metrics.page_padding.round() as i8;
+                            let radius = v2_metrics.column_radius.round() as u8;
+                            let min_info = crate::layout::MIN_INFO_WIDTH + outer_pad;
+                            let max_info = (392.0 + outer_pad).max(min_info);
+                            let default_info = (info_width + outer_pad).clamp(min_info, max_info);
+                            let prev_hovered = ui.visuals().widgets.hovered.fg_stroke;
+                            let prev_active = ui.visuals().widgets.active.fg_stroke;
+                            ui.visuals_mut().widgets.hovered.fg_stroke = egui::Stroke::NONE;
+                            ui.visuals_mut().widgets.active.fg_stroke = egui::Stroke::NONE;
+                            let info = egui::Panel::right("chat-info-v2")
+                                .default_size(default_info)
+                                .size_range(min_info..=max_info)
+                                .resizable(true)
+                                .show_separator_line(false)
+                                .frame(egui::Frame::NONE.inner_margin(egui::Margin::same(margin)))
+                                .show(ui, |ui| {
+                                    ui.visuals_mut().widgets.hovered.fg_stroke = prev_hovered;
+                                    ui.visuals_mut().widgets.active.fg_stroke = prev_active;
+                                    let card_rect = ui.max_rect();
+                                    crate::visual_v2::soft_shadow_rect(
+                                        ui.painter(),
+                                        card_rect,
+                                        radius,
+                                        theme.colors.shell_shadow_fg.a(),
+                                        6.0,
+                                        1.0,
+                                    );
+                                    crate::visual_v2::floating_card_frame(&theme.colors, radius)
+                                        .show(ui, |ui| {
+                                            ui.set_min_size(card_rect.size());
+                                            ui.set_max_size(card_rect.size());
+                                            self.info_panel(ui);
+                                        });
+                                });
+                            ui.visuals_mut().widgets.hovered.fg_stroke = prev_hovered;
+                            ui.visuals_mut().widgets.active.fg_stroke = prev_active;
+                            info_rect = Some(info.response.rect);
+                        } else {
+                            let info = egui::Panel::right("chat-info")
+                                .default_size(info_width)
+                                .size_range(crate::layout::MIN_INFO_WIDTH..=392.0)
+                                .resizable(true)
+                                .frame(egui::Frame::new().fill(theme.colors.window_bg))
+                                .show(ui, |ui| self.info_panel(ui));
+                            info_rect = Some(info.response.rect);
+                        }
                     }
                     if columns.history {
+                        let history_frame = if visual_v2 {
+                            egui::Frame::NONE
+                        } else {
+                            egui::Frame::new().fill(theme.colors.history_bg)
+                        };
                         let history = egui::CentralPanel::default()
-                            .frame(egui::Frame::new().fill(theme.colors.history_bg))
+                            .frame(history_frame)
                             .show(ui, |ui| self.show_conversation(ui, false, can_open_info));
-                        draw_header_shadow(
-                            ui.painter(),
-                            history.response.rect,
-                            header_bottom,
-                            theme.colors.shell_shadow_fg,
-                        );
+                        if !visual_v2 {
+                            draw_header_shadow(
+                                ui.painter(),
+                                history.response.rect,
+                                header_bottom,
+                                theme.colors.shell_shadow_fg,
+                            );
+                        }
                     }
                     // tdesktop's `windowShadowFg` shadows between the columns,
                     // drawn as soft gradients of the translucent token.
-                    let shadow = theme.colors.shell_shadow_fg;
-                    if let Some(rect) = list_rect {
-                        edge_shadow(ui.painter(), rect, true, shadow);
-                    }
-                    if let Some(rect) = info_rect {
-                        edge_shadow(ui.painter(), rect, false, shadow);
+                    if !visual_v2 {
+                        let shadow = theme.colors.shell_shadow_fg;
+                        if let Some(rect) = list_rect {
+                            edge_shadow(ui.painter(), rect, true, shadow);
+                        }
+                        if let Some(rect) = info_rect {
+                            edge_shadow(ui.painter(), rect, false, shadow);
+                        }
                     }
                 }
             }
@@ -27445,6 +28727,197 @@ impl eframe::App for CacheChat {
         );
         eframe::set_value(storage, SEARCH_RECENTS_KEY, &self.global_recents);
     }
+}
+
+/// Computes `(default, min, max)` outer panel widths for the Visual v2 floating
+/// left column (`chat-list-v2`), accounting for `2 * page_padding` horizontal
+/// margin around the `320px`-default (`260..=420px`) floating card.
+fn v2_sidebar_panel_bounds(
+    metrics: &crate::visual_v2::WebV2Metrics,
+    available_width: f32,
+) -> (f32, f32, f32) {
+    let outer_pad = 2.0 * metrics.page_padding;
+    let max_panel = (crate::visual_v2::WebV2Metrics::SIDEBAR_MAX_WIDTH + outer_pad)
+        .min(available_width.max(crate::layout::MIN_DIALOG_WIDTH));
+    let min_panel = (crate::visual_v2::WebV2Metrics::SIDEBAR_MIN_WIDTH + outer_pad).min(max_panel);
+    let default_panel = (metrics.sidebar_width + outer_pad).clamp(min_panel, max_panel);
+    (default_panel, min_panel, max_panel)
+}
+
+impl CacheChat {
+    /// Renders the Visual v2 floating left sidebar (`#column-left`): `16px` outer margin,
+    /// `24px` corner radius, soft drop shadow, `320px` default inner card width, and
+    /// suppressed `egui::Panel` resize-hover stroke so no full-height divider line ever
+    /// cuts across the full-window doodle wallpaper.
+    fn show_v2_sidebar_panel(
+        &mut self,
+        ui: &mut Ui,
+        theme: &crate::theme::Theme,
+        v2_metrics: &crate::visual_v2::WebV2Metrics,
+        available_width: f32,
+        show_global_search: bool,
+    ) -> Rect {
+        let (default_panel, min_panel, max_panel) =
+            v2_sidebar_panel_bounds(v2_metrics, available_width);
+        let margin = v2_metrics.page_padding.round() as i8;
+        let radius = v2_metrics.column_radius.round() as u8;
+        let prev_hovered = ui.visuals().widgets.hovered.fg_stroke;
+        let prev_active = ui.visuals().widgets.active.fg_stroke;
+        ui.visuals_mut().widgets.hovered.fg_stroke = egui::Stroke::NONE;
+        ui.visuals_mut().widgets.active.fg_stroke = egui::Stroke::NONE;
+        let list = egui::Panel::left("chat-list-v2")
+            .default_size(default_panel)
+            .size_range(min_panel..=max_panel)
+            .resizable(true)
+            .show_separator_line(false)
+            .frame(egui::Frame::NONE.inner_margin(egui::Margin::same(margin)))
+            .show(ui, |ui| {
+                ui.visuals_mut().widgets.hovered.fg_stroke = prev_hovered;
+                ui.visuals_mut().widgets.active.fg_stroke = prev_active;
+                let card_rect = ui.max_rect();
+                crate::visual_v2::soft_shadow_rect(
+                    ui.painter(),
+                    card_rect,
+                    radius,
+                    theme.colors.shell_shadow_fg.a(),
+                    6.0,
+                    1.0,
+                );
+                crate::visual_v2::floating_card_frame(&theme.colors, radius).show(ui, |ui| {
+                    ui.set_min_size(card_rect.size());
+                    ui.set_max_size(card_rect.size());
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    if show_global_search {
+                        self.global_search_surface(ui);
+                    } else {
+                        self.chats(ui);
+                    }
+                });
+            });
+        ui.visuals_mut().widgets.hovered.fg_stroke = prev_hovered;
+        ui.visuals_mut().widgets.active.fg_stroke = prev_active;
+        list.response.rect
+    }
+}
+
+/// Anchors the `54×54` Visual v2 Compose FAB at the bottom-right corner of the
+/// floating sidebar card with `page_padding` (`16px`) clearance.
+fn v2_compose_fab_rect(
+    sidebar_rect: Rect,
+    metrics: &crate::visual_v2::WebV2Metrics,
+) -> Rect {
+    let size = metrics.fab_size;
+    let margin = metrics.page_padding;
+    Rect::from_min_size(
+        pos2(
+            (sidebar_rect.right() - margin - size).max(sidebar_rect.left()),
+            (sidebar_rect.bottom() - margin - size).max(sidebar_rect.top()),
+        ),
+        vec2(size, size),
+    )
+}
+
+/// Computes the rendered width of [`crate::visual_v2::pill_badge`] for right-aligned layout.
+fn v2_pill_badge_width(painter: &egui::Painter, text: &str, font: FontId, height: f32) -> f32 {
+    if text.is_empty() || height <= 0.0 {
+        return 0.0;
+    }
+    let text_w = painter
+        .layout_no_wrap(text.to_owned(), font, Color32::WHITE)
+        .size()
+        .x;
+    let pad_x = (height * 0.60).max(10.0);
+    (text_w + pad_x).max(height)
+}
+
+/// Visual v2 folder tab: `14px` label, rounded `3px` accent underline when selected,
+/// and optional `18px` pill unread counter.
+fn v2_folder_tab(
+    ui: &mut Ui,
+    label: &str,
+    selected: bool,
+    unread: i32,
+    theme: &crate::theme::Theme,
+) -> egui::Response {
+    let colors = theme.colors;
+    let font = appearance::themed_font(
+        ui.ctx(),
+        if selected {
+            appearance::STYLE_BODY_STRONG
+        } else {
+            appearance::STYLE_BODY
+        },
+    );
+    let text_width = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font.clone(), colors.window_fg)
+        .size()
+        .x;
+    let badge_text = match unread {
+        ..=0 => None,
+        1..=99 => Some(unread.to_string()),
+        _ => Some("99+".to_owned()),
+    };
+    let badge_h = 18.0;
+    let badge_font = appearance::themed_font(ui.ctx(), appearance::STYLE_BADGE);
+    let badge_w = badge_text
+        .as_deref()
+        .map(|text| v2_pill_badge_width(ui.painter(), text, badge_font.clone(), badge_h))
+        .unwrap_or(0.0);
+    let badge_gap = if badge_w > 0.0 { 6.0 } else { 0.0 };
+    let pad_x = 10.0;
+    let width = pad_x * 2.0 + text_width + badge_gap + badge_w;
+    let (rect, response) = ui.allocate_exact_size(vec2(width, 36.0), egui::Sense::click());
+    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Tab, selected, label));
+    if response.hovered() {
+        ui.painter().rect_filled(
+            rect.shrink2(vec2(2.0, 4.0)),
+            egui::CornerRadius::same(10),
+            colors.dialogs_bg_over,
+        );
+    }
+    let text_color = if selected {
+        colors.window_active_text_fg
+    } else {
+        colors.dialogs_text_fg
+    };
+    let text_left = rect.left() + pad_x;
+    ui.painter().text(
+        pos2(text_left, rect.center().y),
+        Align2::LEFT_CENTER,
+        label,
+        font,
+        text_color,
+    );
+    if let Some(text) = badge_text.as_deref() {
+        let bg = if selected {
+            colors.dialogs_unread_bg
+        } else {
+            colors.dialogs_unread_bg_muted
+        };
+        crate::visual_v2::pill_badge(
+            ui.painter(),
+            pos2(
+                text_left + text_width + badge_gap + badge_w * 0.5,
+                rect.center().y,
+            ),
+            text,
+            badge_font,
+            bg,
+            colors.dialogs_unread_fg,
+            badge_h,
+        );
+    }
+    if selected {
+        let bar = Rect::from_min_max(
+            pos2(text_left, rect.bottom() - 3.0),
+            pos2(text_left + text_width + badge_gap + badge_w, rect.bottom()),
+        );
+        ui.painter()
+            .rect_filled(bar, egui::CornerRadius::same(2), colors.active_line_fg);
+    }
+    response
 }
 
 /// Height of `connection_status_bar`, which sits above the chat header.
@@ -27874,5 +29347,233 @@ mod tests {
         assert!(!app.visual_v2);
         assert!(!crate::theme::is_visual_v2(&ctx));
         assert_eq!(crate::theme::current(&ctx), crate::theme::DEFAULT_THEME);
+    }
+
+    #[test]
+    fn v2_sidebar_panel_bounds_and_fab_rect_match_web_k_geometry() {
+        let m = crate::visual_v2::WebV2Metrics::DEFAULT;
+        let (default_w, min_w, max_w) = v2_sidebar_panel_bounds(&m, 900.0);
+        // 320px card + 2 * 16px outer padding = 352px default outer panel width.
+        assert_eq!(default_w, 352.0);
+        assert_eq!(min_w, 292.0);
+        assert_eq!(max_w, 452.0);
+
+        // Narrow medium viewport clamps cleanly without inverting min..=max.
+        let (narrow_default, narrow_min, narrow_max) = v2_sidebar_panel_bounds(&m, 310.0);
+        assert!(narrow_min <= narrow_default && narrow_default <= narrow_max);
+        assert_eq!(narrow_max, 310.0);
+
+        // 54×54 FAB anchored 16px from the bottom-right corner of the 320px card.
+        let card = Rect::from_min_size(pos2(16.0, 16.0), vec2(320.0, 720.0));
+        let fab = v2_compose_fab_rect(card, &m);
+        assert_eq!(fab.size(), vec2(54.0, 54.0));
+        assert_eq!(fab.right(), card.right() - 16.0);
+        assert_eq!(fab.bottom(), card.bottom() - 16.0);
+    }
+
+    #[test]
+    fn visual_v2_shell_and_sidebar_render_night_day_small_and_preserve_classic_v1() {
+        fn collect_shapes<'a>(shapes: &'a [egui::Shape], out: &mut Vec<&'a egui::Shape>) {
+            for shape in shapes {
+                if let egui::Shape::Vec(nested) = shape {
+                    collect_shapes(nested, out);
+                } else {
+                    out.push(shape);
+                }
+            }
+        }
+
+        let ctx = egui::Context::default();
+        let mut fonts = fastframe_fonts::FontSetup::default().definitions();
+        crate::appearance::configure(&ctx, &mut fonts);
+        ctx.set_fonts(fonts);
+
+        let prefs = crate::layout::Preferences {
+            visual_v2: true,
+            ..Default::default()
+        };
+        let mut app = CacheChat::new(
+            &ctx,
+            false,
+            false,
+            prefs,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, true, // visual_v2_fixture
+        );
+        app.settings_open = false;
+
+        let run_frame = |app: &mut CacheChat, input: egui::RawInput| -> Vec<egui::Shape> {
+            let mut out = ctx.run_ui(input, |ui| {
+                eframe::App::ui(app, ui, &mut eframe::Frame::_new_kittest());
+            });
+            out.textures_delta.clear();
+            out.shapes.into_iter().map(|cs| cs.shape).collect()
+        };
+
+        // 1. Visual v2 Night at 1280×800 with pointer hovering right on the resize boundary (x = 352)
+        // to prove no full-height vertical divider stroke or classic edge_shadow is painted.
+        let mut raw = egui::RawInput {
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0))),
+            events: vec![egui::Event::PointerMoved(pos2(352.0, 400.0))],
+            ..Default::default()
+        };
+        let _ = run_frame(&mut app, raw.clone());
+        let raw_shapes = run_frame(&mut app, raw.clone());
+        let mut flat = Vec::new();
+        collect_shapes(&raw_shapes, &mut flat);
+
+        // Full-window #0F0F0F canvas rect.
+        assert!(flat.iter().any(|s| matches!(
+            s,
+            egui::Shape::Rect(r)
+                if r.fill == Color32::from_rgb(0x0F, 0x0F, 0x0F)
+                    && r.rect.width() >= 1200.0
+                    && r.rect.height() >= 750.0
+        )));
+        // Floating 320px sidebar card (#212121, margin 16px, border-radius 24px).
+        assert!(flat.iter().any(|s| matches!(
+            s,
+            egui::Shape::Rect(r)
+                if r.fill == Color32::from_rgb(0x21, 0x21, 0x21)
+                    && r.corner_radius == egui::CornerRadius::same(24)
+                    && (r.rect.left() - 16.0).abs() < 1.0
+                    && (r.rect.top() - 16.0).abs() < 1.0
+                    && (r.rect.width() - 320.0).abs() < 1.0
+        )));
+        // 44px search pill (#181818, border-radius 22px).
+        assert!(flat.iter().any(|s| matches!(
+            s,
+            egui::Shape::Rect(r)
+                if r.fill == Color32::from_rgb(0x18, 0x18, 0x18)
+                    && r.corner_radius == egui::CornerRadius::same(22)
+                    && (r.rect.height() - 44.0).abs() < 1.0
+        )));
+        // Active chat row pill (72px height, 16px radius, 8px inset -> width 304px, fill #8774E1).
+        assert!(flat.iter().any(|s| matches!(
+            s,
+            egui::Shape::Rect(r)
+                if r.fill == Color32::from_rgb(0x87, 0x74, 0xE1)
+                    && r.corner_radius == egui::CornerRadius::same(16)
+                    && (r.rect.height() - 72.0).abs() < 1.0
+                    && (r.rect.width() - 304.0).abs() < 1.0
+        )));
+        // Unread pill badges (20px height, #8774E1 unmuted and #707579 muted).
+        assert!(flat.iter().any(|s| matches!(
+            s,
+            egui::Shape::Rect(r)
+                if r.fill == Color32::from_rgb(0x87, 0x74, 0xE1)
+                    && r.corner_radius == egui::CornerRadius::same(10)
+                    && (r.rect.height() - 20.0).abs() < 1.0
+        )));
+        assert!(flat.iter().any(|s| matches!(
+            s,
+            egui::Shape::Rect(r)
+                if r.fill == Color32::from_rgb(0x70, 0x75, 0x79)
+                    && r.corner_radius == egui::CornerRadius::same(10)
+                    && (r.rect.height() - 20.0).abs() < 1.0
+        )));
+        // Outgoing checkmarks: #8774E1 on inactive outgoing row and #FFFFFF on active outgoing row.
+        assert!(flat.iter().any(|s| matches!(
+            s,
+            egui::Shape::Path(path)
+                if matches!(path.stroke.color, egui::epaint::ColorMode::Solid(c) if c == Color32::from_rgb(0x87, 0x74, 0xE1))
+                    && (path.stroke.width - 1.35).abs() < 0.05
+        )));
+        assert!(flat.iter().any(|s| matches!(
+            s,
+            egui::Shape::Path(path)
+                if matches!(path.stroke.color, egui::epaint::ColorMode::Solid(c) if c == Color32::WHITE)
+                    && (path.stroke.width - 1.35).abs() < 0.05
+        )));
+        // 54×54 circular Compose FAB (#8774E1, radius 27px).
+        assert!(flat.iter().any(|s| matches!(
+            s,
+            egui::Shape::Circle(c)
+                if c.fill == Color32::from_rgb(0x87, 0x74, 0xE1)
+                    && (c.radius - 27.0).abs() < 0.5
+        )));
+        // No full-height vertical divider / resize-hover line around x = 352.
+        assert!(!flat.iter().any(|s| matches!(
+            s,
+            egui::Shape::LineSegment { points: [a, b], stroke }
+                if stroke.width > 0.0
+                    && (a.x - b.x).abs() < 1.0
+                    && (a.x - 352.0).abs() < 10.0
+                    && (b.y - a.y).abs() > 400.0
+        )));
+
+        // 2. Visual v2 Day (#DCE6D5 canvas, #FFFFFF card, #F4F4F5 search pill, #3390EC active row & FAB).
+        app.set_night_mode(&ctx, false);
+        let day_raw = run_frame(&mut app, raw.clone());
+        let mut day_flat = Vec::new();
+        collect_shapes(&day_raw, &mut day_flat);
+        assert!(day_flat.iter().any(|s| matches!(
+            s,
+            egui::Shape::Rect(r)
+                if r.fill == Color32::from_rgb(0xDC, 0xE6, 0xD5) && r.rect.width() >= 1200.0
+        )));
+        assert!(day_flat.iter().any(|s| matches!(
+            s,
+            egui::Shape::Rect(r)
+                if r.fill == Color32::WHITE
+                    && r.corner_radius == egui::CornerRadius::same(24)
+                    && (r.rect.width() - 320.0).abs() < 1.0
+        )));
+        assert!(day_flat.iter().any(|s| matches!(
+            s,
+            egui::Shape::Rect(r)
+                if r.fill == Color32::from_rgb(0xF4, 0xF4, 0xF5)
+                    && r.corner_radius == egui::CornerRadius::same(22)
+        )));
+        assert!(day_flat.iter().any(|s| matches!(
+            s,
+            egui::Shape::Rect(r)
+                if r.fill == Color32::from_rgb(0x33, 0x90, 0xEC)
+                    && r.corner_radius == egui::CornerRadius::same(16)
+                    && (r.rect.height() - 72.0).abs() < 1.0
+        )));
+        assert!(day_flat.iter().any(|s| matches!(
+            s,
+            egui::Shape::Circle(c)
+                if c.fill == Color32::from_rgb(0x33, 0x90, 0xEC)
+                    && (c.radius - 27.0).abs() < 0.5
+        )));
+
+        // 3. Responsive ColumnMode::Small (< 640px) in both conversation and dialog-list states.
+        app.set_night_mode(&ctx, true);
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(480.0, 760.0)));
+        raw.events.clear();
+        let _ = run_frame(&mut app, raw.clone());
+        app.peer = None;
+        let small_raw = run_frame(&mut app, raw.clone());
+        let mut small_flat = Vec::new();
+        collect_shapes(&small_raw, &mut small_flat);
+        assert!(small_flat.iter().any(|s| matches!(
+            s,
+            egui::Shape::Rect(r)
+                if r.fill == Color32::from_rgb(0x21, 0x21, 0x21)
+                    && r.corner_radius == egui::CornerRadius::same(24)
+        )));
+
+        // 4. Classic v1 (visual_v2 == false) keeps square #17212B sidebar and #0E1621 history.
+        app.peer = Some(-71);
+        app.set_visual_v2(&ctx, false);
+        raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(1280.0, 800.0)));
+        let _ = run_frame(&mut app, raw.clone());
+        let v1_raw = run_frame(&mut app, raw);
+        let mut v1_flat = Vec::new();
+        collect_shapes(&v1_raw, &mut v1_flat);
+        assert!(v1_flat.iter().any(|s| matches!(
+            s,
+            egui::Shape::Rect(r)
+                if r.fill == crate::theme::DEFAULT_THEME.colors.window_bg
+                    && r.corner_radius == egui::CornerRadius::ZERO
+                    && r.rect.left() == 0.0
+        )));
     }
 }

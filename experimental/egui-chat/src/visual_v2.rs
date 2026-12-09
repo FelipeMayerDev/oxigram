@@ -101,7 +101,7 @@ pub struct WebV2Metrics {
 
 impl WebV2Metrics {
     pub const SIDEBAR_MIN_WIDTH: f32 = 260.0;
-    pub const SIDEBAR_MAX_WIDTH: f32 = 420.0;
+    pub const SIDEBAR_MAX_WIDTH: f32 = 600.0;
     pub const HEADER_BTN_SIZE: f32 = 40.0;
     pub const PINNED_GAP: f32 = 8.0;
     pub const GO_DOWN_GAP: f32 = 8.0;

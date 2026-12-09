@@ -29355,7 +29355,10 @@ impl CacheChat {
             if full_rebuild {
                 self.layout = measured;
             } else {
-                self.layout.splice(..rebuild_end, measured);
+                // `measured` covers new rows `..rebuild_end`; the first
+                // `prepend` of them are new, so they replace one fewer old row each.
+                let replaced = rebuild_end.saturating_sub(self.prepend).min(self.layout.len());
+                self.layout.splice(..replaced, measured);
             }
             self.offsets.clear();
             self.offsets.push(0.0);
@@ -29367,7 +29370,11 @@ impl CacheChat {
         if self.more && crate::theme::is_visual_v2(ui.ctx()) {
             // Web K has no button: load older messages when scrolled near the
             // top and show a small centered pill only while loading.
-            if !self.pending && !self.history.is_empty() && self.previous_top < 200.0 {
+            if !self.pending
+                && self.history_established
+                && !self.layout.is_empty()
+                && self.previous_top < 200.0
+            {
                 self.page(self.history.first().map(|row| row.id));
             }
             if self.pending {
@@ -32253,7 +32260,9 @@ fn v2_sidebar_panel_bounds(
     available_width: f32,
 ) -> (f32, f32, f32) {
     let outer_pad = 2.0 * metrics.page_padding;
+    // Wide enough to drag out, but always leave the chat its minimum width.
     let max_panel = (crate::visual_v2::WebV2Metrics::SIDEBAR_MAX_WIDTH + outer_pad)
+        .min((available_width - crate::layout::MIN_HISTORY_WIDTH).max(crate::layout::MIN_DIALOG_WIDTH))
         .min(available_width.max(crate::layout::MIN_DIALOG_WIDTH));
     let min_panel = (crate::visual_v2::WebV2Metrics::SIDEBAR_MIN_WIDTH + outer_pad).min(max_panel);
     let default_panel = (metrics.sidebar_width + outer_pad).clamp(min_panel, max_panel);
@@ -32926,12 +32935,12 @@ mod tests {
         // 320px card + 2 * 16px outer padding = 352px default outer panel width.
         assert_eq!(default_w, 352.0);
         assert_eq!(min_w, 292.0);
-        assert_eq!(max_w, 452.0);
+        assert_eq!(max_w, 900.0 - crate::layout::MIN_HISTORY_WIDTH);
 
         // Narrow medium viewport clamps cleanly without inverting min..=max.
         let (narrow_default, narrow_min, narrow_max) = v2_sidebar_panel_bounds(&m, 310.0);
         assert!(narrow_min <= narrow_default && narrow_default <= narrow_max);
-        assert_eq!(narrow_max, 310.0);
+        assert_eq!(narrow_max, crate::layout::MIN_DIALOG_WIDTH);
 
         // 54×54 FAB anchored 16px from the bottom-right corner of the 320px card.
         let card = Rect::from_min_size(pos2(16.0, 16.0), vec2(320.0, 720.0));

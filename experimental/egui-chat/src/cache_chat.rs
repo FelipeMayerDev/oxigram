@@ -21732,7 +21732,7 @@ impl CacheChat {
                                                     ui.add_space(4.0);
                                                     ui.label(
                                                         egui::RichText::new(
-                                                            "Telegram Web 1:1 layout with floating rounded panels.",
+                                                            "Telegram Web A layout with floating rounded panels.",
                                                         )
                                                         .color(theme.colors.dialogs_text_fg),
                                                     );
@@ -24538,7 +24538,6 @@ impl CacheChat {
     /// `54×54` circular Compose FAB anchored at the bottom-right.
     fn chats_v2(&mut self, ui: &mut Ui) {
         let theme = crate::theme::current(ui.ctx());
-        let metrics = theme.metrics;
         let colors = theme.colors;
         let night = crate::theme::night(ui.ctx());
         let v2_metrics = crate::visual_v2::WebV2Metrics::from_theme(&theme);
@@ -24586,6 +24585,9 @@ impl CacheChat {
         };
         let active_fg = colors.window_fg_active;
         let row_radius = egui::CornerRadius::same(v2_metrics.row_radius.round() as u8);
+        // Web A row: `9px` padding, `54px` avatar, `8px` gap, text at x=71.
+        const ROW_PAD: f32 = 9.0;
+        const TEXT_LEFT: f32 = ROW_PAD + 54.0 + 8.0;
         let badge_h = crate::visual_v2::WebV2Metrics::BADGE_HEIGHT;
 
         egui::ScrollArea::vertical()
@@ -24640,10 +24642,7 @@ impl CacheChat {
                         let avatar_size = v2_metrics.avatar_dialog;
                         let avatar_radius = avatar_size * 0.5;
                         let avatar = rect.left_top()
-                            + vec2(
-                                metrics.dialog_avatar_left + avatar_radius,
-                                metrics.dialog_avatar_top + avatar_radius,
-                            );
+                            + vec2(ROW_PAD + avatar_radius, ROW_PAD + avatar_radius);
                         let mut photo = None;
                         if let Some(id) = row
                             .photo_id
@@ -24720,15 +24719,14 @@ impl CacheChat {
                             .size()
                             .x;
                         p.text(
-                            rect.right_top()
-                                + vec2(-metrics.dialog_right_padding, metrics.dialog_date_top),
+                            rect.right_top() + vec2(-ROW_PAD, 16.0),
                             Align2::RIGHT_TOP,
                             date,
                             date_font,
                             date_color,
                         );
                         let mut top_right =
-                            rect.right() - metrics.dialog_right_padding - date_width - 4.0;
+                            rect.right() - ROW_PAD - date_width - 4.0;
                         if row.last_outgoing {
                             let read = row.last_id <= row.read_outbox;
                             let tick_color = if active {
@@ -24740,32 +24738,15 @@ impl CacheChat {
                             };
                             appearance::draw_checkmarks(
                                 &p,
-                                pos2(top_right - 3.0, rect.top() + metrics.dialog_date_top + 7.5),
+                                pos2(top_right - 3.0, rect.top() + 16.0 + 7.5),
                                 read,
                                 tick_color,
                             );
                             top_right -= 16.0;
                         }
 
-                        // Web K: pin sits on the top line, left of the time/checks.
-                        if row.pinned {
-                            crate::icons::draw(
-                                &p,
-                                pos2(top_right - 7.0, rect.top() + metrics.dialog_date_top + 7.5),
-                                Icon::Pin,
-                                14.0,
-                                if active {
-                                    active_fg
-                                } else {
-                                    colors.menu_icon_fg
-                                },
-                            );
-                            top_right -= 18.0;
-                        }
-
                         // Top line left: title (`16px` Medium/SemiBold), optional verified badge & mute icon.
-                        let title_left = rect.left_top()
-                            + vec2(metrics.dialog_name_left, metrics.dialog_name_top);
+                        let title_left = rect.left_top() + vec2(TEXT_LEFT, 14.0);
                         let extra_title_badges = if row.details.verified { 18.0 } else { 0.0 }
                             + if row.muted { 18.0 } else { 0.0 };
                         let title_width =
@@ -24853,8 +24834,8 @@ impl CacheChat {
                         }
 
                         // Bottom line right: unread pill (`#8774E1` / `#707579`), mention `@`, or pin icon.
-                        let badge_y = rect.top() + metrics.dialog_badge_top + 2.0;
-                        let mut bottom_right = rect.right() - metrics.dialog_right_padding;
+                        let badge_y = rect.top() + 50.0;
+                        let mut bottom_right = rect.right() - ROW_PAD;
                         let mentions = row.details.unread_mentions > 0;
                         if row.unread > 0 {
                             let badge_text = if row.unread > 99 {
@@ -24898,6 +24879,21 @@ impl CacheChat {
                             p.circle_filled(mention_center, badge_h * 0.5, mention_bg);
                             crate::icons::draw(&p, mention_center, Icon::MentionAt, 18.0, mention_fg);
                             bottom_right -= badge_h + 5.0;
+                        }
+                        // Web A: the pin takes the badge slot (bottom-right) when nothing is unread.
+                        if row.pinned && row.unread == 0 && !mentions {
+                            crate::icons::draw(
+                                &p,
+                                pos2(bottom_right - 10.0, badge_y),
+                                Icon::Pin,
+                                18.0,
+                                if active {
+                                    active_fg
+                                } else {
+                                    colors.menu_icon_fg
+                                },
+                            );
+                            bottom_right -= 24.0;
                         }
                         // Bottom line left: preview (`15px` Regular).
                         let typing_preview = self.dialog_typing_preview(row);
@@ -24979,8 +24975,7 @@ impl CacheChat {
                             .iter()
                             .map(|(text, font, color)| (text.as_str(), font.clone(), *color))
                             .collect();
-                        let preview_pos = rect.left_top()
-                            + vec2(metrics.dialog_name_left, metrics.dialog_preview_top);
+                        let preview_pos = rect.left_top() + vec2(TEXT_LEFT, 38.0);
                         list_line_parts(
                             ui,
                             preview_pos,
@@ -25168,7 +25163,7 @@ impl CacheChat {
         );
         let btn_size = crate::visual_v2::WebV2Metrics::HEADER_BTN_SIZE;
         let menu_rect = Rect::from_center_size(
-            pos2(header.left() + 8.0 + btn_size * 0.5, header.center().y),
+            pos2(header.left() + 12.0 + btn_size * 0.5, header.top() + 10.0 + v2_metrics.search_height * 0.5),
             vec2(btn_size, btn_size),
         );
         let menu = appearance::on_hover_text(
@@ -25203,7 +25198,7 @@ impl CacheChat {
                 self.filter();
             }
             ui.painter().text(
-                pos2(menu_rect.right() + 12.0, header.center().y),
+                pos2(menu_rect.right() + 12.0, menu_rect.center().y),
                 Align2::LEFT_CENTER,
                 "Arquivados",
                 appearance::themed_font(ui.ctx(), appearance::STYLE_HEADING),
@@ -25216,18 +25211,27 @@ impl CacheChat {
             self.drawer_open = !self.drawer_open;
         }
 
-        let search_left = menu_rect.right() + 8.0;
-        let search_right = (header.right() - 12.0).max(search_left + v2_metrics.search_height);
+        // Web A: search pill x=63..433 inside the card, 10px from the header top.
+        let search_left = menu_rect.right() + 11.0;
+        let search_right = (header.right() - 13.0).max(search_left + v2_metrics.search_height);
         let search_rect = Rect::from_min_max(
-            pos2(search_left, header.center().y - v2_metrics.search_height * 0.5),
-            pos2(search_right, header.center().y + v2_metrics.search_height * 0.5),
+            pos2(search_left, header.top() + 10.0),
+            pos2(search_right, header.top() + 10.0 + v2_metrics.search_height),
         );
         let search_id = ui.make_persistent_id("v2-sidebar-search-query");
         let focused = ui.ctx().memory(|mem| mem.has_focus(search_id));
+        let web_a = crate::theme::night(ui.ctx());
         let fill = if focused {
             colors.filter_input_active_bg
+        } else if web_a {
+            crate::visual_v2::WEB_A_SEARCH_FILL
         } else {
             colors.filter_input_inactive_bg
+        };
+        let placeholder = if web_a {
+            crate::visual_v2::WEB_A_SEARCH_PLACEHOLDER
+        } else {
+            colors.placeholder_fg
         };
         ui.painter()
             .rect_filled(search_rect, v2_metrics.search_radius, fill);
@@ -25241,21 +25245,21 @@ impl CacheChat {
         }
         crate::icons::draw(
             ui.painter(),
-            pos2(search_rect.left() + 22.0, search_rect.center().y),
+            pos2(search_rect.left() + 26.0, search_rect.center().y),
             Icon::Search,
-            22.0,
+            24.0,
             if focused {
                 colors.active_line_fg
             } else {
-                colors.placeholder_fg
+                placeholder
             },
         );
 
         let clear_space = if self.search.is_empty() { 14.0 } else { 36.0 };
         let edit_rect = Rect::from_min_max(
-            pos2(search_rect.left() + 42.0, search_rect.top()),
+            pos2(search_rect.left() + 48.0, search_rect.top()),
             pos2(
-                (search_rect.right() - clear_space).max(search_rect.left() + 43.0),
+                (search_rect.right() - clear_space).max(search_rect.left() + 49.0),
                 search_rect.bottom(),
             ),
         );
@@ -25278,7 +25282,7 @@ impl CacheChat {
             edit_rect,
             egui::TextEdit::singleline(&mut self.search)
                 .id(search_id)
-                .hint_text(egui::RichText::new("Buscar").color(colors.placeholder_fg))
+                .hint_text(egui::RichText::new("Buscar").color(placeholder))
                 .font(appearance::themed_font(
                     ui.ctx(),
                     appearance::STYLE_DIALOG_PREVIEW,
@@ -25458,8 +25462,9 @@ impl CacheChat {
         {
             return;
         }
-        let metrics = theme.metrics;
         let colors = theme.colors;
+        const ROW_PAD: f32 = 9.0;
+        const TEXT_LEFT: f32 = ROW_PAD + 54.0 + 8.0;
         let (outer_rect, _) = ui.allocate_exact_size(
             vec2(ui.available_width(), v2_metrics.row_height),
             egui::Sense::hover(),
@@ -25489,13 +25494,10 @@ impl CacheChat {
         }
         let avatar_radius = v2_metrics.avatar_dialog * 0.5;
         let avatar = rect.left_top()
-            + vec2(
-                metrics.dialog_avatar_left + avatar_radius,
-                metrics.dialog_avatar_top + avatar_radius,
-            );
+            + vec2(ROW_PAD + avatar_radius, ROW_PAD + avatar_radius);
         appearance::draw_folder_avatar(&p, avatar, FolderAvatar::Archived);
         p.text(
-            rect.left_top() + vec2(metrics.dialog_name_left, metrics.dialog_name_top),
+            rect.left_top() + vec2(TEXT_LEFT, 14.0),
             Align2::LEFT_TOP,
             "Arquivados",
             appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_NAME),
@@ -25506,7 +25508,7 @@ impl CacheChat {
             .iter()
             .filter(|row| row.archived && row.unread > 0)
             .count();
-        let mut preview_right = rect.right() - metrics.dialog_right_padding;
+        let mut preview_right = rect.right() - ROW_PAD;
         if unread > 0 {
             let count = unread.min(i32::MAX as usize) as i32;
             let badge_text = if count > 99 {
@@ -25519,7 +25521,7 @@ impl CacheChat {
             let badge_w = v2_pill_badge_width(&p, &badge_text, badge_font.clone(), badge_h);
             crate::visual_v2::pill_badge(
                 &p,
-                pos2(preview_right - badge_w * 0.5, rect.top() + metrics.dialog_badge_top + 2.0),
+                pos2(preview_right - badge_w * 0.5, rect.top() + 50.0),
                 &badge_text,
                 badge_font,
                 colors.dialogs_unread_bg_muted,
@@ -25535,7 +25537,7 @@ impl CacheChat {
             .max_by_key(|row| row.last_date)
         {
             let preview_pos =
-                rect.left_top() + vec2(metrics.dialog_name_left, metrics.dialog_preview_top);
+                rect.left_top() + vec2(TEXT_LEFT, 38.0);
             list_line(
                 ui,
                 preview_pos,
@@ -25578,23 +25580,42 @@ impl CacheChat {
         let hovered = fab.hovered() || fab.is_pointer_button_down_on();
         let radius = (v2_metrics.fab_size * 0.5).round() as u8;
         let painter = ui.painter_at(sidebar_rect);
+        // Web A: `0 4px 20px -4px rgba(0,0,0,.48)` shadow, 80% fill, inset top highlight.
         crate::visual_v2::soft_shadow_rect(
             &painter,
             fab_rect,
             radius,
-            if night { 92 } else { 54 },
-            6.0,
-            2.0,
+            if night { 122 } else { 54 },
+            12.0,
+            4.0,
         );
+        let fab_fill = if hovered {
+            colors.fab_hover
+        } else {
+            colors.fab_bg
+        };
         painter.circle_filled(
             fab_rect.center(),
             v2_metrics.fab_size * 0.5,
-            if hovered {
-                colors.fab_hover
+            if night {
+                fab_fill.gamma_multiply(0.8)
             } else {
-                colors.fab_bg
+                fab_fill
             },
         );
+        if night {
+            painter.add(egui::Shape::line(
+                (50..=130)
+                    .step_by(4)
+                    .map(|deg: i32| {
+                        let a = (deg as f32).to_radians();
+                        fab_rect.center()
+                            + vec2(a.cos(), -a.sin()) * (v2_metrics.fab_size * 0.5 - 0.5)
+                    })
+                    .collect(),
+                egui::Stroke::new(1.0, Color32::from_white_alpha(64)),
+            ));
+        }
         crate::icons::draw(&painter, fab_rect.center(), Icon::Edit, 22.0, colors.fab_fg);
 
         let style = theme.photo_menu;
@@ -32294,7 +32315,7 @@ impl CacheChat {
         let (default_panel, min_panel, max_panel) =
             v2_sidebar_panel_bounds(v2_metrics, available_width);
         let margin = v2_metrics.page_padding.round() as i8;
-        let radius = v2_metrics.column_radius.round() as u8;
+        let radius = crate::visual_v2::WEB_A_SIDEBAR_RADIUS;
         let prev_hovered = ui.visuals().widgets.hovered.fg_stroke;
         let prev_active = ui.visuals().widgets.active.fg_stroke;
         ui.visuals_mut().widgets.hovered.fg_stroke = egui::Stroke::NONE;
@@ -32313,11 +32334,15 @@ impl CacheChat {
                     ui.painter(),
                     card_rect,
                     radius,
-                    theme.colors.shell_shadow_fg.a(),
-                    6.0,
-                    1.0,
+                    if crate::theme::night(ui.ctx()) { 122 } else { theme.colors.shell_shadow_fg.a() },
+                    12.0,
+                    4.0,
                 );
-                crate::visual_v2::floating_card_frame(&theme.colors, radius).show(ui, |ui| {
+                let mut card = crate::visual_v2::floating_card_frame(&theme.colors, radius);
+                if crate::theme::night(ui.ctx()) {
+                    card = card.fill(crate::visual_v2::WEB_A_NIGHT_SIDEBAR_FILL);
+                }
+                card.show(ui, |ui| {
                     ui.set_min_size(card_rect.size());
                     ui.set_max_size(card_rect.size());
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -32941,8 +32966,8 @@ mod tests {
     fn v2_sidebar_panel_bounds_and_fab_rect_match_web_k_geometry() {
         let m = crate::visual_v2::WebV2Metrics::DEFAULT;
         let (default_w, min_w, max_w) = v2_sidebar_panel_bounds(&m, 900.0);
-        // 320px card + 2 * 16px outer padding = 352px default outer panel width.
-        assert_eq!(default_w, 352.0);
+        // 446px card + 2 * 16px outer padding = 478px default outer panel width.
+        assert_eq!(default_w, 478.0);
         assert_eq!(min_w, 292.0);
         assert_eq!(max_w, 900.0 - crate::layout::MIN_HISTORY_WIDTH);
 
@@ -32951,10 +32976,12 @@ mod tests {
         assert!(narrow_min <= narrow_default && narrow_default <= narrow_max);
         assert_eq!(narrow_max, crate::layout::MIN_DIALOG_WIDTH);
 
-        // 54×54 FAB anchored 16px from the bottom-right corner of the 320px card.
-        let card = Rect::from_min_size(pos2(16.0, 16.0), vec2(320.0, 720.0));
+        // 48×48 Web A FAB anchored 16px from the bottom-right corner of the 446×733 card
+        // (x=398, y=685 in page coordinates).
+        let card = Rect::from_min_size(pos2(16.0, 16.0), vec2(446.0, 733.0));
         let fab = v2_compose_fab_rect(card, &m);
-        assert_eq!(fab.size(), vec2(54.0, 54.0));
+        assert_eq!(fab.size(), vec2(48.0, 48.0));
+        assert_eq!(fab.min, pos2(398.0, 685.0));
         assert_eq!(fab.right(), card.right() - 16.0);
         assert_eq!(fab.bottom(), card.bottom() - 16.0);
     }
@@ -33023,32 +33050,32 @@ mod tests {
                     && r.rect.width() >= 1200.0
                     && r.rect.height() >= 750.0
         )));
-        // Floating 320px sidebar card (#212121, margin 16px, border-radius 24px).
+        // Floating 446px Web A sidebar card (glass fill, margin 16px, border-radius 41px).
         assert!(flat.iter().any(|s| matches!(
             s,
             egui::Shape::Rect(r)
-                if r.fill == Color32::from_rgb(0x21, 0x21, 0x21)
-                    && r.corner_radius == egui::CornerRadius::same(24)
+                if r.fill == crate::visual_v2::WEB_A_NIGHT_SIDEBAR_FILL
+                    && r.corner_radius == egui::CornerRadius::same(41)
                     && (r.rect.left() - 16.0).abs() < 1.0
                     && (r.rect.top() - 16.0).abs() < 1.0
-                    && (r.rect.width() - 320.0).abs() < 1.0
+                    && (r.rect.width() - 446.0).abs() < 1.0
         )));
-        // 44px search pill (#181818, border-radius 22px).
+        // 43px Web A search pill (rgba(170,170,170,.12), border-radius 22px).
         assert!(flat.iter().any(|s| matches!(
             s,
             egui::Shape::Rect(r)
-                if r.fill == Color32::from_rgb(0x18, 0x18, 0x18)
+                if r.fill == crate::visual_v2::WEB_A_SEARCH_FILL
                     && r.corner_radius == egui::CornerRadius::same(22)
-                    && (r.rect.height() - 44.0).abs() < 1.0
+                    && (r.rect.height() - 43.0).abs() < 1.0
         )));
-        // Active chat row pill (72px height, 16px radius, 8px inset -> width 304px, fill #8774E1).
+        // Active chat row pill (72px height, 27px radius, 8px inset -> width 430px, fill #8774E1).
         assert!(flat.iter().any(|s| matches!(
             s,
             egui::Shape::Rect(r)
                 if r.fill == Color32::from_rgb(0x87, 0x74, 0xE1)
-                    && r.corner_radius == egui::CornerRadius::same(16)
+                    && r.corner_radius == egui::CornerRadius::same(27)
                     && (r.rect.height() - 72.0).abs() < 1.0
-                    && (r.rect.width() - 304.0).abs() < 1.0
+                    && (r.rect.width() - 430.0).abs() < 1.0
         )));
         // Unread pill badges (20px height, #8774E1 unmuted and #707579 muted).
         assert!(flat.iter().any(|s| matches!(
@@ -33078,12 +33105,12 @@ mod tests {
                 if matches!(path.stroke.color, egui::epaint::ColorMode::Solid(c) if c == Color32::WHITE)
                     && (path.stroke.width - 1.35).abs() < 0.05
         )));
-        // 54×54 circular Compose FAB (#8774E1, radius 27px).
+        // 48×48 circular Compose FAB (#8774E1 at 80% alpha, radius 24px).
         assert!(flat.iter().any(|s| matches!(
             s,
             egui::Shape::Circle(c)
-                if c.fill == Color32::from_rgb(0x87, 0x74, 0xE1)
-                    && (c.radius - 27.0).abs() < 0.5
+                if c.fill == Color32::from_rgb(0x87, 0x74, 0xE1).gamma_multiply(0.8)
+                    && (c.radius - 24.0).abs() < 0.5
         )));
         // No full-height vertical divider / resize-hover line around x = 352.
         assert!(!flat.iter().any(|s| matches!(
@@ -33109,8 +33136,8 @@ mod tests {
             s,
             egui::Shape::Rect(r)
                 if r.fill == Color32::WHITE
-                    && r.corner_radius == egui::CornerRadius::same(24)
-                    && (r.rect.width() - 320.0).abs() < 1.0
+                    && r.corner_radius == egui::CornerRadius::same(41)
+                    && (r.rect.width() - 446.0).abs() < 1.0
         )));
         assert!(day_flat.iter().any(|s| matches!(
             s,
@@ -33122,14 +33149,14 @@ mod tests {
             s,
             egui::Shape::Rect(r)
                 if r.fill == Color32::from_rgb(0x33, 0x90, 0xEC)
-                    && r.corner_radius == egui::CornerRadius::same(16)
+                    && r.corner_radius == egui::CornerRadius::same(27)
                     && (r.rect.height() - 72.0).abs() < 1.0
         )));
         assert!(day_flat.iter().any(|s| matches!(
             s,
             egui::Shape::Circle(c)
                 if c.fill == Color32::from_rgb(0x33, 0x90, 0xEC)
-                    && (c.radius - 27.0).abs() < 0.5
+                    && (c.radius - 24.0).abs() < 0.5
         )));
 
         // 3. Responsive ColumnMode::Small (< 640px) in both conversation and dialog-list states.

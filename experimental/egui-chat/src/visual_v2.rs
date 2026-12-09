@@ -28,6 +28,17 @@ pub const WEB_V2_NIGHT_LIGHT_FILLED_PRIMARY: Color32 = Color32::from_rgb(0x29, 0
 pub const WEB_V2_ARCHIVE_AVATAR_TOP: Color32 = Color32::from_rgb(0x5C, 0xAF, 0xFA);
 /// Web K Archive avatar bottom gradient stop (`#408ACF`).
 pub const WEB_V2_ARCHIVE_AVATAR_BOTTOM: Color32 = Color32::from_rgb(0x40, 0x8A, 0xCF);
+/// Web A Archived Chats avatar (flat grey sampled between its `#B8C1CA`→`#848990` gradient).
+pub const WEB_A_ARCHIVE_AVATAR: Color32 = Color32::from_rgb(0x9A, 0xA1, 0xAA);
+/// Web A left column glass fill sampled over the wallpaper (opaque: no backdrop blur in egui).
+pub const WEB_A_NIGHT_SIDEBAR_FILL: Color32 = Color32::from_rgb(0x1A, 0x18, 0x1A);
+/// Web A left column corner radius (`41.168px` squircle, rounded).
+pub const WEB_A_SIDEBAR_RADIUS: u8 = 41;
+/// Web A row selected/hover pill radius (`27.44px`).
+pub const WEB_A_ROW_RADIUS: u8 = 27;
+/// Web A search pill fill (`rgba(170,170,170,.12)`) and placeholder (`rgba(170,170,170,.5)`).
+pub const WEB_A_SEARCH_FILL: Color32 = Color32::from_rgba_premultiplied(20, 20, 20, 31);
+pub const WEB_A_SEARCH_PLACEHOLDER: Color32 = Color32::from_rgba_premultiplied(85, 85, 85, 128);
 
 /// Exact 7-bucket peer avatar top stops measured from Telegram Web K
 /// (Red, Orange, Violet, Green, Cyan, Blue, Pink).
@@ -119,12 +130,12 @@ impl WebV2Metrics {
     pub const DEFAULT: Self = Self {
         page_padding: 16.0,
         column_radius: 24.0,
-        sidebar_width: 320.0,
-        sidebar_header_height: 56.0,
-        search_height: 44.0,
+        sidebar_width: 446.0,
+        sidebar_header_height: 72.0,
+        search_height: 43.0,
         search_radius: 22.0,
         row_height: 72.0,
-        row_radius: 16.0,
+        row_radius: 27.0,
         row_inset_x: 8.0,
         avatar_dialog: 54.0,
         avatar_topbar: 40.0,
@@ -137,7 +148,7 @@ impl WebV2Metrics {
         composer_radius: 24.0,
         composer_btn_size: 40.0,
         go_down_size: 48.0,
-        fab_size: 54.0,
+        fab_size: 48.0,
         bubble_radius_large: 15.0,
         bubble_radius_small: 5.0,
         date_pill_height: 29.0,
@@ -258,7 +269,7 @@ const WEB_V2_TYPOGRAPHY: Typography = Typography {
     heading: 16.0,
     title: 16.0,
     dialog_name: 16.0,
-    dialog_preview: 15.0,
+    dialog_preview: 16.0,
     dialog_date: 12.0,
     message: 16.0,
     sender_name: 14.0,
@@ -305,7 +316,7 @@ pub const WEB_V2_NIGHT_THEME: Theme = Theme {
         window_fg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
         history_text_out_fg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
         dialogs_text_fg: Color32::from_rgb(0xAA, 0xAA, 0xAA),
-        dialogs_date_fg: Color32::from_rgb(0xAA, 0xAA, 0xAA),
+        dialogs_date_fg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
         msg_in_date_fg: Color32::from_rgb(0xAA, 0xAA, 0xAA),
         msg_out_date_fg: Color32::from_rgba_unmultiplied_const(0xFF, 0xFF, 0xFF, 0x99),
         window_active_text_fg: Color32::from_rgb(0x87, 0x74, 0xE1),
@@ -446,7 +457,7 @@ pub const WEB_V2_NIGHT_THEME: Theme = Theme {
         padding: 4,
     },
     sidebar_icons: SidebarIconsStyle {
-        archive_avatar: WEB_V2_ARCHIVE_AVATAR_BOTTOM,
+        archive_avatar: WEB_A_ARCHIVE_AVATAR,
         saved_avatar_top: Color32::from_rgb(0xB2, 0xA6, 0xEB),
         saved_avatar_bottom: Color32::from_rgb(0x87, 0x74, 0xE1),
         glyph: Color32::WHITE,
@@ -619,7 +630,7 @@ pub const WEB_V2_DAY_THEME: Theme = Theme {
         padding: 4,
     },
     sidebar_icons: SidebarIconsStyle {
-        archive_avatar: WEB_V2_ARCHIVE_AVATAR_BOTTOM,
+        archive_avatar: WEB_A_ARCHIVE_AVATAR,
         saved_avatar_top: Color32::from_rgb(0xB2, 0xA6, 0xEB),
         saved_avatar_bottom: Color32::from_rgb(0x87, 0x74, 0xE1),
         glyph: Color32::WHITE,
@@ -799,12 +810,12 @@ mod tests {
         let m = WebV2Metrics::from_theme(&WEB_V2_NIGHT_THEME);
         assert_eq!(m.page_padding, 16.0);
         assert_eq!(m.column_radius, 24.0);
-        assert_eq!(m.sidebar_width, 320.0);
-        assert_eq!(m.sidebar_header_height, 56.0);
-        assert_eq!(m.search_height, 44.0);
+        assert_eq!(m.sidebar_width, 446.0);
+        assert_eq!(m.sidebar_header_height, 72.0);
+        assert_eq!(m.search_height, 43.0);
         assert_eq!(m.search_radius, 22.0);
         assert_eq!(m.row_height, 72.0);
-        assert_eq!(m.row_radius, 16.0);
+        assert_eq!(m.row_radius, 27.0);
         assert_eq!(m.row_inset_x, 8.0);
         assert_eq!(m.avatar_dialog, 54.0);
         assert_eq!(m.avatar_topbar, 40.0);
@@ -817,7 +828,7 @@ mod tests {
         assert_eq!(m.composer_radius, 24.0);
         assert_eq!(m.composer_btn_size, 40.0);
         assert_eq!(m.go_down_size, 48.0);
-        assert_eq!(m.fab_size, 54.0);
+        assert_eq!(m.fab_size, 48.0);
         assert_eq!(m.bubble_radius_large, 15.0);
         assert_eq!(m.bubble_radius_small, 5.0);
         assert_eq!(m.date_pill_height, 29.0);

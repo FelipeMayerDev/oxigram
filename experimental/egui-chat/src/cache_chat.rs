@@ -14933,11 +14933,10 @@ impl CacheChat {
                 let painter = ui.painter().with_clip_rect(ctx.content_rect());
                 let corner = (diameter * 0.5).round() as u8;
                 crate::visual_v2::soft_shadow_rect(&painter, rect, corner, V2_PILL_SHADOW_ALPHA, 12.0, 4.0);
-                painter.circle_filled(
-                    rect.center(),
-                    diameter * 0.5,
-                    if hovered { colors.window_bg_over } else { colors.window_bg },
-                );
+                crate::visual_v2::paint_glass(&painter, rect, diameter * 0.5);
+                if hovered {
+                    painter.circle_filled(rect.center(), diameter * 0.5, colors.window_bg_over.gamma_multiply(0.5));
+                }
                 crate::icons::draw(&painter, rect.center(), Icon::MentionAt, 24.0, colors.menu_icon_fg);
                 crate::visual_v2::pill_badge(
                     &painter,
@@ -16918,7 +16917,7 @@ impl CacheChat {
         let radius = v2.composer_radius.round() as u8;
         // Web A floating pill shadow: `0 4px 20px -4px rgba(0, 0, 0, 0.48)`.
         crate::visual_v2::soft_shadow_rect(ui.painter(), pill_rect, radius, V2_PILL_SHADOW_ALPHA, 12.0, 4.0);
-        ui.painter().rect_filled(pill_rect, radius, colors.window_bg);
+        crate::visual_v2::paint_glass(ui.painter(), pill_rect, v2.composer_radius);
 
         let mut cursor_y = pill_rect.top();
         if let Some((id, edit)) = self.composing {
@@ -27237,6 +27236,8 @@ impl CacheChat {
         let area = ui.max_rect();
         let painter = ui.painter();
         painter.rect_filled(area, 0, theme.colors.history_bg);
+        // Glass surfaces (`visual_v2::paint_glass`) blur this exact wallpaper.
+        ui.ctx().data_mut(|d| d.remove::<Rect>(crate::visual_v2::wallpaper_area_id()));
 
         let Some(texture) = self.wallpaper.as_ref() else {
             return;
@@ -27254,6 +27255,7 @@ impl CacheChat {
         let uv = Rect::from_min_max(Pos2::ZERO, Pos2::ZERO + tiles);
         if self.wallpaper_index == 0 {
             // Web A: the doodle is tinted by a vertical multi-stop gradient.
+            ui.ctx().data_mut(|d| d.insert_temp(crate::visual_v2::wallpaper_area_id(), area));
             let stops = crate::visual_v2::wallpaper_gradient(night);
             let mask = appearance::wallpaper_mask_texture(ui.ctx());
             // Day (Web A light): the gradient is the wallpaper itself and the
@@ -27435,15 +27437,10 @@ impl CacheChat {
                 let painter = ui.painter().with_clip_rect(ctx.content_rect());
                 let corner_radius = radius.round().clamp(0.0, 255.0) as u8;
                 crate::visual_v2::soft_shadow_rect(&painter, rect, corner_radius, V2_PILL_SHADOW_ALPHA, 12.0, 4.0);
-                painter.circle_filled(
-                    rect.center(),
-                    radius,
-                    if hovered {
-                        colors.window_bg_over
-                    } else {
-                        colors.window_bg
-                    },
-                );
+                crate::visual_v2::paint_glass(&painter, rect, radius);
+                if hovered {
+                    painter.circle_filled(rect.center(), radius, colors.window_bg_over.gamma_multiply(0.5));
+                }
                 crate::icons::draw(
                     &painter,
                     rect.center() + vec2(0.0, 1.0),
@@ -27632,15 +27629,10 @@ impl CacheChat {
         );
         let radius = v2.pinned_radius.round() as u8;
         crate::visual_v2::soft_shadow_rect(ui.painter(), rect, radius, 32, 8.0, 1.0);
-        ui.painter().rect_filled(
-            rect,
-            radius,
-            if response.hovered() {
-                colors.window_bg_over
-            } else {
-                colors.window_bg
-            },
-        );
+        crate::visual_v2::paint_glass(ui.painter(), rect, v2.pinned_radius);
+        if response.hovered() {
+            ui.painter().rect_filled(rect, radius, colors.window_bg_over.gamma_multiply(0.5));
+        }
         let bar_x = rect.left() + 14.0;
         let bar_top = rect.top() + 10.0;
         let bar_total_h = rect.height() - 20.0;
@@ -27737,7 +27729,7 @@ impl CacheChat {
             .data_mut(|data| data.insert_temp(v2_topbar_rect_id(self.peer), header));
         let radius = v2.topbar_radius.round() as u8;
         crate::visual_v2::soft_shadow_rect(ui.painter(), header, radius, V2_PILL_SHADOW_ALPHA, 12.0, 4.0);
-        ui.painter().rect_filled(header, radius, colors.window_bg);
+        crate::visual_v2::paint_glass(ui.painter(), header, v2.topbar_radius);
 
         let selected_dialog = self
             .dialogs
@@ -33085,10 +33077,9 @@ impl CacheChat {
                     12.0,
                     4.0,
                 );
-                let mut card = crate::visual_v2::floating_card_frame(&theme.colors, radius);
-                if crate::theme::night(ui.ctx()) {
-                    card = card.fill(crate::visual_v2::WEB_A_NIGHT_SIDEBAR_FILL);
-                }
+                crate::visual_v2::paint_glass(ui.painter(), card_rect, f32::from(radius));
+                // Fill comes from the glass painted just above.
+                let card = crate::visual_v2::floating_card_frame(&theme.colors, radius).fill(Color32::TRANSPARENT);
                 card.show(ui, |ui| {
                     ui.set_min_size(card_rect.size());
                     ui.set_max_size(card_rect.size());
@@ -33835,7 +33826,7 @@ mod tests {
         assert!(flat.iter().any(|s| matches!(
             s,
             egui::Shape::Rect(r)
-                if r.fill == crate::visual_v2::WEB_A_NIGHT_SIDEBAR_FILL
+                if r.fill == crate::visual_v2::glass_fill(true)
                     && r.corner_radius == egui::CornerRadius::same(41)
                     && (r.rect.left() - 16.0).abs() < 1.0
                     && (r.rect.top() - 16.0).abs() < 1.0
@@ -33916,7 +33907,7 @@ mod tests {
         assert!(day_flat.iter().any(|s| matches!(
             s,
             egui::Shape::Rect(r)
-                if r.fill == Color32::WHITE
+                if r.fill == crate::visual_v2::glass_fill(false)
                     && r.corner_radius == egui::CornerRadius::same(41)
                     && (r.rect.width() - 446.0).abs() < 1.0
         )));

@@ -75,7 +75,8 @@ pub fn popup_frame(ctx: &egui::Context) -> Frame {
         .corner_radius(style.corner_radius)
         .stroke(Stroke::new(1.0, style.border));
     if theme::is_visual_v2(ctx) {
-        frame.shadow(egui::Shadow {
+        // Fill is the glass painted inside `show` (needs the final content rect).
+        frame.fill(egui::Color32::TRANSPARENT).shadow(egui::Shadow {
             offset: [0, 4],
             blur: 16,
             spread: 0,
@@ -126,6 +127,7 @@ pub fn show(response: &Response, options: Options<'_>, force_open: bool) -> Opti
         .show(|ui| {
             ui.set_min_width(style.width - 2.0 * f32::from(style.padding));
             ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+            let glass = v2.then(|| ui.painter().add(egui::Shape::Noop));
             let mut action = None;
             if !v2 {
                 if let Some(reaction) =
@@ -176,6 +178,12 @@ pub fn show(response: &Response, options: Options<'_>, force_open: bool) -> Opti
             }
             if action.is_none() {
                 action = delete_items(ui, response.id, &options, style);
+            }
+            if let Some(glass) = glass {
+                // Frame rect = content + padding; inset 1px for the stroke.
+                let rect = ui.min_rect().expand(f32::from(style.padding) - 1.0);
+                let shapes = crate::visual_v2::glass_shapes(ui.ctx(), rect, f32::from(style.corner_radius) - 1.0);
+                ui.painter().set(glass, egui::Shape::Vec(shapes));
             }
             action
         });

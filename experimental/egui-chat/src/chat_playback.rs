@@ -392,7 +392,7 @@ pub fn show_top_player_v2(
     );
     let radius = v2.pinned_radius.round() as u8;
     crate::visual_v2::soft_shadow_rect(ui.painter(), rect, radius, 32, 8.0, 1.0);
-    ui.painter().rect_filled(rect, radius, colors.window_bg);
+    crate::visual_v2::paint_glass(ui.painter(), rect, v2.pinned_radius);
 
     let mut action = None;
     let is_playing = !player.is_paused();

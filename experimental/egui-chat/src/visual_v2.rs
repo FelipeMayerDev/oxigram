@@ -301,6 +301,139 @@ pub fn wallpaper_gradient(night: bool) -> &'static [(f32, Color32)] {
     if night { &NIGHT } else { &DAY }
 }
 
+/// Rect of the full-window v2 shell wallpaper, stored each frame by
+/// `draw_v2_shell_wallpaper` (absent for custom/solid wallpapers).
+pub fn wallpaper_area_id() -> egui::Id {
+    egui::Id::new("oxigram-v2-wallpaper-area")
+}
+
+/// Web A glass fill (`rgba(33,33,33,.73)` night / `rgba(255,255,255,.733)` day).
+pub fn glass_fill(night: bool) -> Color32 {
+    if night {
+        Color32::from_rgba_unmultiplied(24, 24, 24, 184)
+    } else {
+        Color32::from_rgba_unmultiplied(255, 255, 255, 187)
+    }
+}
+
+/// Wallpaper UV of a screen position: tiles of `WALLPAPER_TILE` from the area's
+/// top-left, exactly like the sharp wallpaper in `draw_v2_shell_wallpaper`.
+pub fn wallpaper_uv(pos: Pos2, area: Rect) -> Pos2 {
+    ((pos - area.min) / crate::theme::WALLPAPER_TILE).to_pos2()
+}
+
+/// Left/right edge points of a rounded rect, one pair per row, top to bottom.
+/// Rows sit at every corner-arc step and at each extra `ys` inside the rect, so
+/// a gradient sampled per row stays piecewise exact.
+pub fn rounded_rows(rect: Rect, radius: f32, ys: &[f32]) -> Vec<(Pos2, Pos2)> {
+    const STEPS: usize = 8;
+    let r = radius.clamp(0.0, rect.width().min(rect.height()) * 0.5);
+    let inset = |y: f32| {
+        let d = (r - (y - rect.top())).max(r - (rect.bottom() - y)).max(0.0);
+        r - (r * r - d * d).max(0.0).sqrt()
+    };
+    let mut rows: Vec<f32> = ys
+        .iter()
+        .copied()
+        .filter(|y| *y > rect.top() && *y < rect.bottom())
+        .collect();
+    for i in 0..=STEPS {
+        let dy = r * (1.0 - (i as f32 / STEPS as f32 * std::f32::consts::FRAC_PI_2).cos());
+        rows.extend([rect.top() + dy, rect.bottom() - dy]);
+    }
+    rows.sort_by(f32::total_cmp);
+    rows.dedup_by(|a, b| (*a - *b).abs() < 1e-3);
+    rows.into_iter()
+        .map(|y| (pos2(rect.left() + inset(y), y), pos2(rect.right() - inset(y), y)))
+        .collect()
+}
+
+fn gradient_at(stops: &[(f32, Color32)], f: f32) -> Color32 {
+    let f = f.clamp(0.0, 1.0);
+    for w in stops.windows(2) {
+        if f <= w[1].0 {
+            let t = ((f - w[0].0) / (w[1].0 - w[0].0).max(1e-6)).clamp(0.0, 1.0);
+            return w[0].1.lerp_to_gamma(w[1].1, t);
+        }
+    }
+    stops.last().map_or(Color32::TRANSPARENT, |s| s.1)
+}
+
+/// Shapes for a Web A "frosted glass" surface. egui has no backdrop filter, so
+/// this repaints the shell wallpaper (gradient + PRE-BLURRED doodle mask, same
+/// tile/origin as the sharp one) inside the rounded rect, then the glass fill.
+/// ponytail: only the wallpaper is blurred; messages scrolling under the
+/// header/composer stay sharp behind the glass. Upgrade: render-to-texture blur.
+pub fn glass_shapes(ctx: &egui::Context, rect: Rect, radius: f32) -> Vec<egui::Shape> {
+    let night = crate::theme::night(ctx);
+    let r = radius.clamp(0.0, 255.0).round() as u8;
+    let mut out = Vec::new();
+    if let Some(area) = ctx.data(|d| d.get_temp::<Rect>(wallpaper_area_id()))
+        && rect.is_positive()
+        && area.is_positive()
+    {
+        let stops = wallpaper_gradient(night);
+        let ys: Vec<f32> = stops.iter().map(|(y, _)| area.top() + y * area.height()).collect();
+        let rows = rounded_rows(rect.shrink(0.5), (radius - 0.5).max(0.0), &ys);
+        let mesh_of = |tex: egui::TextureId, textured: bool, tint: &dyn Fn(Color32) -> Color32| {
+            let mut mesh = egui::Mesh::with_texture(tex);
+            for (i, (l, rt)) in rows.iter().enumerate() {
+                let c = tint(gradient_at(stops, (l.y - area.top()) / area.height()));
+                for p in [*l, *rt] {
+                    let uv = if textured { wallpaper_uv(p, area) } else { egui::epaint::WHITE_UV };
+                    mesh.vertices.push(egui::epaint::Vertex { pos: p, uv, color: c });
+                }
+                if i > 0 {
+                    let b = (i as u32 - 1) * 2;
+                    mesh.indices.extend([b, b + 1, b + 3, b, b + 3, b + 2]);
+                }
+            }
+            egui::Shape::mesh(mesh)
+        };
+        let blurred = crate::appearance::wallpaper_glass_texture(ctx).id();
+        if night {
+            out.push(egui::Shape::rect_filled(rect, r, crate::theme::current(ctx).colors.history_bg));
+            out.push(mesh_of(blurred, true, &|c| c.gamma_multiply(0.6)));
+        } else {
+            out.push(mesh_of(egui::TextureId::default(), false, &|c| c));
+            out.push(mesh_of(blurred, true, &|_| Color32::from_rgba_unmultiplied(0x14, 0x3C, 0x1E, 0x33)));
+        }
+    }
+    out.push(egui::Shape::rect_filled(rect, r, glass_fill(night)));
+    out
+}
+
+pub fn paint_glass(painter: &Painter, rect: Rect, radius: f32) {
+    painter.extend(glass_shapes(painter.ctx(), rect, radius));
+}
+
+/// Wrapping (tileable) separable box blur of a w*h alpha plane, run 3x to
+/// approximate a gaussian. Wrapping keeps the repeat texture seamless.
+pub fn blur_alpha_wrapping(alpha: &[u8], w: usize, h: usize, radius: usize) -> Vec<u8> {
+    let mut cur: Vec<f32> = alpha.iter().map(|a| f32::from(*a)).collect();
+    let mut tmp = cur.clone();
+    let n = (2 * radius + 1) as f32;
+    for _ in 0..3 {
+        for horizontal in [true, false] {
+            let (len, lines) = if horizontal { (w, h) } else { (h, w) };
+            let at = |line: usize, i: usize| if horizontal { line * w + i } else { i * w + line };
+            let back = |i: usize| (i + len - radius % len) % len;
+            for line in 0..lines {
+                let mut sum = 0.0;
+                for k in 0..=2 * radius {
+                    sum += cur[at(line, back(k))];
+                }
+                for i in 0..len {
+                    tmp[at(line, i)] = sum / n;
+                    sum += cur[at(line, (i + radius + 1) % len)] - cur[at(line, back(i))];
+                }
+            }
+            std::mem::swap(&mut cur, &mut tmp);
+        }
+    }
+    cur.iter().map(|v| v.round().clamp(0.0, 255.0) as u8).collect()
+}
+
 pub const WEB_V2_NIGHT_THEME: Theme = Theme {
     colors: Palette {
         window_bg: Color32::from_rgb(0x21, 0x21, 0x21),
@@ -793,6 +926,39 @@ pub fn v2_toggle_switch(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn blur_spreads_a_pixel_and_keeps_alpha_mass() {
+        let (w, h) = (24, 24);
+        let mut a = vec![0u8; w * h];
+        a[12 * w + 12] = 255;
+        let b = blur_alpha_wrapping(&a, w, h, 2);
+        assert!(b[12 * w + 12] < 255 && b[12 * w + 13] > 0 && b[13 * w + 11] > 0);
+        // Mass check on a blocky pattern (a single pixel rounds away its tails).
+        let blocks: Vec<u8> = (0..w * h)
+            .map(|i| if (i % w / 6 + i / w / 6) % 2 == 0 { 200 } else { 0 })
+            .collect();
+        let sum = |v: &[u8]| v.iter().map(|x| u32::from(*x)).sum::<u32>() as f32;
+        let ratio = sum(&blur_alpha_wrapping(&blocks, w, h, 3)) / sum(&blocks);
+        assert!((ratio - 1.0).abs() < 0.01, "{ratio}");
+    }
+
+    #[test]
+    fn rounded_rows_stay_inside_and_uv_matches_wallpaper_tiles() {
+        let rect = Rect::from_min_max(pos2(40.0, 30.0), pos2(240.0, 330.0));
+        let area = Rect::from_min_max(pos2(10.0, 5.0), pos2(1010.0, 705.0));
+        let rows = rounded_rows(rect, 24.0, &[100.0, 200.0, 5.0, 900.0]);
+        assert!(rows.windows(2).all(|w| w[0].0.y < w[1].0.y));
+        assert!(rows.iter().any(|r| r.0.y == 100.0) && rows.iter().any(|r| r.0.y == 200.0));
+        assert!(rows.iter().all(|(l, r)| rect.contains(*l) && rect.contains(*r) && l.x < r.x));
+        assert!(rows[0].0.x > rect.left() + 20.0 && rows[rows.len() / 2].0.x == rect.left());
+        let t = crate::theme::WALLPAPER_TILE;
+        assert_eq!(wallpaper_uv(area.min, area), pos2(0.0, 0.0));
+        let uv = wallpaper_uv(pos2(10.0 + t, 5.0 + 2.0 * t), area);
+        assert!((uv.x - 1.0).abs() < 1e-5 && (uv.y - 2.0).abs() < 1e-5);
+        // Same mapping as the sharp wallpaper: uv.right = width / TILE.
+        assert!((wallpaper_uv(area.max, area).x - area.width() / t).abs() < 1e-4);
+    }
+
     #[test]
     fn wallpaper_gradient_spans_full_height_in_order() {
         for night in [true, false] {

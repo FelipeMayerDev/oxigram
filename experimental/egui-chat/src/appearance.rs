@@ -340,6 +340,17 @@ pub fn wallpaper_mask_texture(ctx: &Context) -> TextureHandle {
     if let Some(texture) = ctx.data(|d| d.get_temp::<TextureHandle>(id)) {
         return texture;
     }
+    let image = wallpaper_mask_image();
+    let texture = ctx.load_texture(
+        "Oxigram wallpaper mask",
+        ColorImage::from_rgba_unmultiplied([360, 360], image.as_raw()),
+        TextureOptions::LINEAR_REPEAT,
+    );
+    ctx.data_mut(|d| d.insert_temp(id, texture.clone()));
+    texture
+}
+
+fn wallpaper_mask_image() -> image::RgbaImage {
     let mut image = image::load_from_memory(include_bytes!("../assets/pattern.png"))
         .expect("bundled Oxigram wallpaper")
         .into_rgba8();
@@ -347,9 +358,23 @@ pub fn wallpaper_mask_texture(ctx: &Context) -> TextureHandle {
     for p in image.pixels_mut() {
         p.0 = [255, 255, 255, (p.0[3] as u32 * 255 / max_alpha) as u8];
     }
+    image
+}
+
+/// `wallpaper_mask_texture` pre-blurred once (the glass surfaces' stand-in for
+/// `backdrop-filter: blur`). Cached in ctx.
+pub fn wallpaper_glass_texture(ctx: &Context) -> TextureHandle {
+    let id = eframe::egui::Id::new("oxigram-wallpaper-glass");
+    if let Some(texture) = ctx.data(|d| d.get_temp::<TextureHandle>(id)) {
+        return texture;
+    }
+    let alpha: Vec<u8> = wallpaper_mask_image().pixels().map(|p| p.0[3]).collect();
+    // 360px tile drawn at WALLPAPER_TILE (180) points: radius 12 texels = 6pt.
+    let blurred = crate::visual_v2::blur_alpha_wrapping(&alpha, 360, 360, 12);
+    let rgba: Vec<u8> = blurred.iter().flat_map(|a| [255, 255, 255, *a]).collect();
     let texture = ctx.load_texture(
-        "Oxigram wallpaper mask",
-        ColorImage::from_rgba_unmultiplied([360, 360], image.as_raw()),
+        "Oxigram wallpaper glass",
+        ColorImage::from_rgba_unmultiplied([360, 360], &rgba),
         TextureOptions::LINEAR_REPEAT,
     );
     ctx.data_mut(|d| d.insert_temp(id, texture.clone()));

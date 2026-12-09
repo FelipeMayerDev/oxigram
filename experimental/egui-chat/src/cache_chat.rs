@@ -7071,8 +7071,38 @@ impl Pictures {
     }
 }
 
+/// DB-cached dialog rows carry no `details` (sender, media kind, sticker
+/// emoji, verified); keep the fresh ones while the last message is unchanged.
+fn keep_fresh_details(old: &[DialogRow], new: &mut [DialogRow]) {
+    let fresh: HashMap<i64, &DialogRow> = old
+        .iter()
+        .filter(|row| row.details != Default::default())
+        .map(|row| (row.id, row))
+        .collect();
+    for row in new.iter_mut().filter(|row| row.details == Default::default()) {
+        if let Some(old) = fresh.get(&row.id).filter(|old| old.last_id == row.last_id) {
+            row.details = old.details.clone();
+        }
+    }
+}
+
 /// Side of the media thumbnail before a chat-list preview.
 const PREVIEW_THUMB: f32 = 20.0;
+
+/// Paints a chat-list preview thumbnail cropped to a centered square, like
+/// tdesktop's cover-fit thumbnails.
+fn paint_preview_thumb(ui: &Ui, texture: &TextureHandle, rect: Rect) {
+    let size = texture.size_vec2();
+    let side = size.x.min(size.y).max(1.0);
+    let uv = Rect::from_center_size(
+        pos2(0.5, 0.5),
+        vec2(side / size.x.max(1.0), side / size.y.max(1.0)),
+    );
+    egui::Image::new((texture.id(), rect.size()))
+        .uv(uv)
+        .corner_radius(4)
+        .paint_at(ui, rect);
+}
 
 fn list_line(ui: &Ui, start: Pos2, width: f32, value: &str, font: FontId, color: Color32) {
     list_line_parts(ui, start, width, &[(value, font, color)]);
@@ -13108,8 +13138,9 @@ impl CacheChat {
                     self.dialogs = dialogs;
                     self.filter();
                 }
-                Update::Dialogs(Ok(dialogs)) => {
+                Update::Dialogs(Ok(mut dialogs)) => {
                     self.connection_activity = None;
+                    keep_fresh_details(&self.dialogs, &mut dialogs);
                     self.dialogs = dialogs;
                     self.filter();
                 }
@@ -24436,6 +24467,7 @@ impl CacheChat {
                 .pointer_hover_pos()
                 .is_some_and(|pos| fab_rect.contains(pos));
 
+        let mut wanted_previews: Vec<MediaKey> = Vec::new();
         let mut open = None;
         let mut chat_action_confirmation = None;
         let open_fixture_context_menu =
@@ -24797,6 +24829,13 @@ impl CacheChat {
                         } else {
                             colors.dialogs_text_fg
                         };
+                        let thumb_key = (typing_preview.is_none()
+                            && draft.is_none()
+                            && row.details.last_has_image
+                            && matches!(row.details.last_kind.as_str(), "photo" | "video" | "gif"))
+                        .then_some((row.id, row.last_id));
+                        let preview_thumb = thumb_key.and_then(|key| self.previews.cached(key));
+                        wanted_previews.extend(thumb_key);
                         let line: Vec<(String, FontId, Color32)> =
                             if let Some(typing) = &typing_preview {
                                 [(typing.clone(), preview_font, preview_color)].into()
@@ -24816,17 +24855,30 @@ impl CacheChat {
                                 .into()
                             } else {
                                 let mut line = Vec::new();
-                                if let Some(sender) =
-                                    sender.as_ref().filter(|_| !row.last_outgoing)
-                                {
+                                if let Some(sender) = &sender {
                                     line.push((
                                         format!("{sender}: "),
                                         preview_font.clone(),
                                         if active {
                                             active_fg
+                                        } else if row.last_outgoing {
+                                            preview_color
                                         } else {
                                             colors.window_fg
                                         },
+                                    ));
+                                }
+                                if preview_thumb.is_some() {
+                                    // Room for the thumbnail drawn over this gap.
+                                    let space = p
+                                        .layout_no_wrap(" ".into(), preview_font.clone(), preview_color)
+                                        .size()
+                                        .x
+                                        .max(1.0);
+                                    line.push((
+                                        " ".repeat(((PREVIEW_THUMB + 4.0) / space).ceil() as usize),
+                                        preview_font.clone(),
+                                        Color32::TRANSPARENT,
                                     ));
                                 }
                                 line.push((body, preview_font, preview_color));
@@ -24844,6 +24896,21 @@ impl CacheChat {
                             (bottom_right - preview_pos.x - 4.0).max(0.0),
                             &line,
                         );
+                        if let Some(texture) = preview_thumb {
+                            let prefix = if sender.is_some() { line[0].0 } else { "" };
+                            let prefix_size = p
+                                .layout_no_wrap(prefix.to_owned(), line[0].1.clone(), line[0].2)
+                                .size();
+                            paint_preview_thumb(
+                                ui,
+                                texture,
+                                Rect::from_min_size(
+                                    preview_pos
+                                        + vec2(prefix_size.x, (prefix_size.y - PREVIEW_THUMB) * 0.5),
+                                    egui::Vec2::splat(PREVIEW_THUMB),
+                                ),
+                            );
+                        }
 
                         if self.mute_durations_fixture && self.peer == Some(row.id) {
                             let popup_id = egui::Popup::default_response_id(&response);
@@ -24978,6 +25045,9 @@ impl CacheChat {
                     }
                 },
             );
+        for key in wanted_previews {
+            self.previews.want(&self.request, key);
+        }
 
         if show_fab {
             self.chats_v2_fab(ui, sidebar_rect, fab_rect, &theme, &v2_metrics);
@@ -26074,17 +26144,7 @@ impl CacheChat {
                                 + vec2(prefix_size.x, (prefix_size.y - PREVIEW_THUMB) * 0.5),
                             egui::Vec2::splat(PREVIEW_THUMB),
                         );
-                        // Crop to a centered square, like tdesktop's cover-fit thumbnails.
-                        let size = texture.size_vec2();
-                        let side = size.x.min(size.y).max(1.0);
-                        let uv = Rect::from_center_size(
-                            pos2(0.5, 0.5),
-                            vec2(side / size.x.max(1.0), side / size.y.max(1.0)),
-                        );
-                        egui::Image::new((texture.id(), thumb.size()))
-                            .uv(uv)
-                            .corner_radius(4)
-                            .paint_at(ui, thumb);
+                        paint_preview_thumb(ui, texture, thumb);
                     }
                     if row.last_outgoing {
                         let read = row.last_id <= row.read_outbox;
@@ -32450,6 +32510,22 @@ fn viewer_info_rows(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reloaded_dialogs_keep_fresh_details_until_last_message_changes() {
+        let mut fresh = folder_fixture_dialog(1, "group", "G", 0, false, false, false, 0);
+        fresh.details.last_sender = "Eric".into();
+        let mut same = folder_fixture_dialog(1, "group", "G", 0, false, false, false, 0);
+        same.last_id = fresh.last_id;
+        let mut newer = same.clone();
+        newer.last_id += 1;
+        let mut reloaded = [same, newer];
+        keep_fresh_details(&[fresh], &mut reloaded[..1]);
+        assert_eq!(reloaded[0].details.last_sender, "Eric");
+        let fresh = reloaded[0].clone();
+        keep_fresh_details(&[fresh], &mut reloaded[1..]);
+        assert!(reloaded[1].details.last_sender.is_empty());
+    }
+
     #[test]
     fn dialog_preview_has_sender_prefix_and_sticker_emoji() {
         let mut row = folder_fixture_dialog(1, "supergroup", "G", 0, false, false, false, 0);

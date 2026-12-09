@@ -29776,9 +29776,12 @@ impl CacheChat {
         let viewport_height = ui.available_height();
         let lift = (viewport_height - total).max(0.0);
         ui.add_space(lift);
+        // Rows grow after the first pin (images/measurement land later):
+        // stay glued to the bottom while the user is there.
         let mut scroll = egui::ScrollArea::vertical()
             .id_salt(self.peer)
-            .auto_shrink([false; 2]);
+            .auto_shrink([false; 2])
+            .stick_to_bottom(true);
         let force_latest = std::mem::take(&mut self.force_latest);
         let scroll_target = self
             .scroll_to_message

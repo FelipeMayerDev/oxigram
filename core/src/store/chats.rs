@@ -523,6 +523,17 @@ pub fn set_read_outbox(conn: &Connection, peer_id: i64, max_id: i32) -> rusqlite
     Ok(())
 }
 
+/// A live message becomes the chat's last one, so the cached list is not
+/// stale after a restart (only chats of the first page are refetched).
+pub fn set_last_message(conn: &Connection, row: &MessageRow) -> rusqlite::Result<()> {
+    conn.execute(
+        "UPDATE dialogs SET last_text = enc(?2), last_date = ?3, last_outgoing = ?4, last_id = ?5
+         WHERE peer_id = ?1 AND last_id <= ?5",
+        params![row.peer_id, row.text, row.date, row.outgoing, row.id],
+    )?;
+    Ok(())
+}
+
 pub fn load_dialogs(conn: &Connection) -> rusqlite::Result<Vec<DialogRow>> {
     let mut stmt = conn.prepare(
         "SELECT peer_id, kind, dec(title), dec(last_text), last_date, last_outgoing, unread, read_inbox, pinned, archived, photo_id,

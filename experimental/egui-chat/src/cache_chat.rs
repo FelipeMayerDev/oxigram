@@ -7081,9 +7081,27 @@ fn keep_fresh_details(old: &[DialogRow], new: &mut [DialogRow]) {
         .collect();
     for row in new.iter_mut().filter(|row| row.details == Default::default()) {
         if let Some(old) = fresh.get(&row.id).filter(|old| old.last_id == row.last_id) {
+            // Mentions are never carried over: a stale count would resurrect a read "@".
+            let unread_mentions = row.details.unread_mentions;
             row.details = old.details.clone();
+            row.details.unread_mentions = unread_mentions;
         }
     }
+}
+
+/// Moves a chat with a new last message to the top of the unpinned ones
+/// (pinned chats keep their place).
+fn bump_dialog(dialogs: &mut Vec<DialogRow>, index: usize) {
+    if dialogs[index].pinned {
+        return;
+    }
+    let archived = dialogs[index].archived;
+    let row = dialogs.remove(index);
+    let top = dialogs
+        .iter()
+        .position(|other| !other.pinned && other.archived == archived)
+        .unwrap_or(dialogs.len());
+    dialogs.insert(top.min(index), row);
 }
 
 /// Side of the media thumbnail before a chat-list preview.
@@ -14256,18 +14274,24 @@ impl CacheChat {
                 if self.peer == Some(peer_id) && self.at_bottom {
                     self.force_latest = true;
                 }
-                if let Some(dialog) = self
-                    .dialogs
-                    .iter_mut()
-                    .find(|row| row.id == peer_id)
-                {
+                if let Some(index) = self.dialogs.iter().position(|row| row.id == peer_id) {
+                    let dialog = &mut self.dialogs[index];
                     dialog.last_text =
                         chats::mask_spoilers(&message.text, &message.entities).into_owned();
                     dialog.last_date = message.date;
                     dialog.last_id = message.id;
+                    dialog.last_outgoing = message.outgoing;
+                    // The preview prefix/media of the previous last message is stale.
+                    dialog.details.last_sender = message.sender_name.clone();
+                    dialog.details.last_kind =
+                        if message.kind == "text" { String::new() } else { message.kind.clone() };
+                    dialog.details.last_has_image = false;
+                    dialog.details.last_sticker_emoji.clear();
                     if self.peer != Some(peer_id) && !message.outgoing {
                         dialog.unread = dialog.unread.saturating_add(1);
                     }
+                    bump_dialog(&mut self.dialogs, index);
+                    self.filter();
                 }
                 self.upsert(message);
             }
@@ -14291,13 +14315,31 @@ impl CacheChat {
             }
             UiEvent::ReadOutbox { peer_id, max_id } => {
                 if let Some(dialog) = self.dialogs.iter_mut().find(|row| row.id == peer_id) {
-                    dialog.read_outbox = dialog.read_outbox.max(max_id);
+                    let next = dialog.read_outbox.max(max_id);
+                    if next != dialog.read_outbox {
+                        dialog.read_outbox = next;
+                        // Bubble ticks are cached in the layout.
+                        if self.peer == Some(peer_id) {
+                            self.layout.clear();
+                        }
+                    }
+                }
+            }
+            UiEvent::ReadContents { peer_id, count } => {
+                if let Some(dialog) = self.dialogs.iter_mut().find(|row| row.id == peer_id) {
+                    // ponytail: ids are not tagged as mentions; voice/video reads over-clear.
+                    let mentions = &mut dialog.details.unread_mentions;
+                    *mentions = (*mentions - count).max(0);
                 }
             }
             UiEvent::ReadInbox { peer_id, unread, max_id } => {
                 let mut boundary_changed = false;
                 if let Some(dialog) = self.dialogs.iter_mut().find(|row| row.id == peer_id) {
                     dialog.unread = unread;
+                    // Mentions are a subset of the unread messages.
+                    if unread == 0 {
+                        dialog.details.unread_mentions = 0;
+                    }
                     let next_boundary = Some(dialog.read_inbox.map_or(max_id, |id| id.max(max_id)));
                     boundary_changed = dialog.read_inbox != next_boundary;
                     dialog.read_inbox = next_boundary;
@@ -32524,6 +32566,25 @@ mod tests {
         let fresh = reloaded[0].clone();
         keep_fresh_details(&[fresh], &mut reloaded[1..]);
         assert!(reloaded[1].details.last_sender.is_empty());
+    }
+
+    #[test]
+    fn new_message_bumps_chat_below_pinned_and_mentions_are_not_kept() {
+        let row = |id, pinned| {
+            let mut row = folder_fixture_dialog(id, "group", "G", 0, false, false, false, 0);
+            row.pinned = pinned;
+            row
+        };
+        let mut dialogs = vec![row(1, true), row(2, false), row(3, false)];
+        bump_dialog(&mut dialogs, 2);
+        assert_eq!(dialogs.iter().map(|r| r.id).collect::<Vec<_>>(), [1, 3, 2]);
+        let mut fresh = row(2, false);
+        fresh.details.last_sender = "Eric".into();
+        fresh.details.unread_mentions = 1;
+        let mut reloaded = [row(2, false)];
+        keep_fresh_details(&[fresh], &mut reloaded);
+        assert_eq!(reloaded[0].details.last_sender, "Eric");
+        assert_eq!(reloaded[0].details.unread_mentions, 0);
     }
 
     #[test]

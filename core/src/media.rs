@@ -167,6 +167,21 @@ pub fn describe(message: &Message) -> MediaInfo {
     }
 }
 
+/// The tiny inline JPEG (already re-headered, ~40px) of a photo, video or GIF
+/// message; empty when it has none. Needs no download.
+pub fn stripped_thumb(message: &Message) -> Vec<u8> {
+    let thumbs = match media_of(message) {
+        Some(Media::Photo(photo)) => photo.thumbs(),
+        Some(Media::Document(document)) => document.thumbs(),
+        _ => return Vec::new(),
+    };
+    thumbs
+        .iter()
+        .find_map(Downloadable::to_data)
+        .filter(|data| !data.is_empty())
+        .unwrap_or_default()
+}
+
 /// Poll data from the message's raw media, including only result fields
 /// Telegram sent with that message. This is deliberately not persisted in the
 /// shared positional SQLite message row.

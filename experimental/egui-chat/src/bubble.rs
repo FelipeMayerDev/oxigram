@@ -414,6 +414,16 @@ fn paint_v2_bubble_shadow(
 /// clamped to a landscape-friendly band, and the message text floats over its
 /// top edge in a bubble-coloured box (`PREVIEW_FLOAT_*` paddings).
 const PREVIEW_MEDIA_MIN_H: f32 = 120.0;
+/// Web K caps photo/video media at roughly 420x480 (v2 only).
+const V2_MEDIA_MAX_W: f32 = 420.0;
+const V2_MEDIA_MAX_H: f32 = 480.0;
+const V2_MEDIA_MIN_W: f32 = 120.0;
+
+/// Width of a standalone v2 media bubble: fit `ratio` (w/h) in 420x480.
+fn v2_media_width(ratio: f32, limit: f32) -> f32 {
+    let w = V2_MEDIA_MAX_W.min(V2_MEDIA_MAX_H * ratio);
+    w.max(V2_MEDIA_MIN_W).min(limit).floor()
+}
 const PREVIEW_MEDIA_MAX_H: f32 = 360.0;
 const PREVIEW_FLOAT_PAD_X: f32 = 10.0;
 const PREVIEW_FLOAT_PAD_Y: f32 = 4.0;
@@ -2336,14 +2346,20 @@ impl Bubble {
                 } else {
                     16.0 / 9.0
                 };
-                let target_h = 340.0_f32;
-                (target_h * ratio).clamp(180.0, limit).floor()
+                if is_v2 {
+                    v2_media_width(ratio, limit)
+                } else {
+                    let target_h = 340.0_f32;
+                    (target_h * ratio).clamp(180.0, limit).floor()
+                }
             }
         } else if is_sticker {
             (content_max_w + pad_x * 2.0)
                 .max((220.0 + pad_x * 2.0).min(limit))
                 .min(limit)
                 .ceil()
+        } else if is_v2 && has_media {
+            limit.min(V2_MEDIA_MAX_W + pad_x * 2.0)
         } else if has_media || !preview.is_empty() {
             limit
         } else {
@@ -2388,7 +2404,9 @@ impl Bubble {
                 } else {
                     (width - pad_x * 2.0).max(80.0)
                 };
-                (media_w * ratio).clamp(80.0, 360.0).round()
+                (media_w * ratio)
+                    .clamp(80.0, if is_v2 { V2_MEDIA_MAX_H } else { 360.0 })
+                    .round()
             }
         } else {
             0.0
@@ -4192,6 +4210,13 @@ fn paint_custom_emoji(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn v2_media_width_caps_and_keeps_min() {
+        assert_eq!(super::v2_media_width(16.0 / 9.0, 570.0), 420.0);
+        assert_eq!(super::v2_media_width(0.5, 570.0), 240.0);
+        assert_eq!(super::v2_media_width(0.1, 570.0), 120.0);
+    }
+
     use super::*;
 
     #[test]

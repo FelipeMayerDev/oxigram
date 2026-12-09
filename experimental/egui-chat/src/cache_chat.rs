@@ -7009,11 +7009,14 @@ struct Pictures {
     entries: HashMap<MediaKey, Option<TextureHandle>>,
     order: VecDeque<MediaKey>,
     pending: Vec<MediaKey>,
+    /// Chat-list previews decoded from inline stripped thumbnails.
+    stripped: HashMap<MediaKey, Option<TextureHandle>>,
 }
 
 impl Pictures {
     fn new() -> Self {
         Self {
+            stripped: HashMap::new(),
             entries: HashMap::new(),
             order: VecDeque::new(),
             pending: Vec::new(),
@@ -7048,6 +7051,29 @@ impl Pictures {
         {
             self.pending.push(key);
         }
+    }
+
+    /// Chat-list thumbnail: the disk picture when loaded, else the inline
+    /// stripped JPEG (no download).
+    fn preview(&mut self, ctx: &egui::Context, key: MediaKey, stripped: &[u8]) -> Option<TextureHandle> {
+        if let Some(texture) = self.cached(key) {
+            return Some(texture.clone());
+        }
+        if stripped.is_empty() {
+            return None;
+        }
+        if self.stripped.len() > 256 {
+            self.stripped.clear();
+        }
+        self.stripped
+            .entry(key)
+            .or_insert_with(|| {
+                let image = image::load_from_memory(stripped).ok()?.to_rgba8();
+                let size = [image.width() as usize, image.height() as usize];
+                let image = ColorImage::from_rgba_unmultiplied(size, image.as_raw());
+                Some(ctx.load_texture("miniatura inline", image, TextureOptions::LINEAR))
+            })
+            .clone()
     }
 
     fn cached(&self, key: MediaKey) -> Option<&TextureHandle> {
@@ -24834,7 +24860,9 @@ impl CacheChat {
                             && row.details.last_has_image
                             && matches!(row.details.last_kind.as_str(), "photo" | "video" | "gif"))
                         .then_some((row.id, row.last_id));
-                        let preview_thumb = thumb_key.and_then(|key| self.previews.cached(key));
+                        let preview_thumb = thumb_key.and_then(|key| {
+                            self.previews.preview(ui.ctx(), key, &row.details.last_stripped_thumb)
+                        });
                         wanted_previews.extend(thumb_key);
                         let line: Vec<(String, FontId, Color32)> =
                             if let Some(typing) = &typing_preview {
@@ -24896,7 +24924,7 @@ impl CacheChat {
                             (bottom_right - preview_pos.x - 4.0).max(0.0),
                             &line,
                         );
-                        if let Some(texture) = preview_thumb {
+                        if let Some(texture) = preview_thumb.as_ref() {
                             let prefix = if sender.is_some() { line[0].0 } else { "" };
                             let prefix_size = p
                                 .layout_no_wrap(prefix.to_owned(), line[0].1.clone(), line[0].2)
@@ -26072,7 +26100,9 @@ impl CacheChat {
                         && row.details.last_has_image
                         && matches!(row.details.last_kind.as_str(), "photo" | "video" | "gif"))
                     .then_some((row.id, row.last_id));
-                    let preview_thumb = thumb_key.and_then(|key| self.previews.cached(key));
+                    let preview_thumb = thumb_key.and_then(|key| {
+                            self.previews.preview(ui.ctx(), key, &row.details.last_stripped_thumb)
+                        });
                     wanted_previews.extend(thumb_key);
                     let line: Vec<(String, FontId, Color32)> =
                         if let Some(typing) = &typing_preview {
@@ -26132,7 +26162,7 @@ impl CacheChat {
                         rect.right() - left.x - badges - ticks - metrics.dialog_right_padding,
                         &line,
                     );
-                    if let Some(texture) = preview_thumb {
+                    if let Some(texture) = preview_thumb.as_ref() {
                         let (prefix, font, color) = if sender.is_some() {
                             (line[0].0, line[0].1.clone(), line[0].2)
                         } else {

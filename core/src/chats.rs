@@ -4,6 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 
+use grammers_client::Client;
 use grammers_client::message::Message;
 use grammers_client::peer::{Dialog, Peer};
 use grammers_client::tl;
@@ -102,7 +103,13 @@ async fn load_dialogs_page(tg: &Telegram, reset: bool) -> Result<DialogPage, UiE
         match cursor.iter.next().await {
             // Official clients hide groups that no longer exist as such.
             Ok(Some(dialog)) if is_defunct(&dialog) => {}
-            Ok(Some(dialog)) => rows.push(dialog_row(&dialog)),
+            Ok(Some(dialog)) => {
+                let mut row = dialog_row(&dialog);
+                if let Some(last) = dialog.last_message.as_ref().filter(|m| m.grouped_id().is_some()) {
+                    row.details.last_album = last_album(&client, dialog.peer_ref(), last).await;
+                }
+                rows.push(row);
+            }
             Ok(None) => {
                 done = true;
                 break;
@@ -1782,10 +1789,34 @@ pub fn peer_summary(peer: Option<&Peer>) -> PeerSummary {
     }
 }
 
+/// Telegram's top message of a dialog is one item of an album; the rest are
+/// its neighbours, so one small history request (only for albums) fetches them.
+/// Empty on failure: the row then shows the single last item.
+async fn last_album(client: &Client, peer: PeerRef, last: &Message) -> Vec<cache::AlbumItem> {
+    let Some(group) = last.grouped_id() else { return Vec::new() };
+    let mut iter = client.iter_messages(peer).limit(10);
+    let mut items = Vec::new();
+    while let Ok(Some(message)) = iter.next().await {
+        if message.grouped_id() != Some(group) {
+            break;
+        }
+        let info = media::describe(&message);
+        items.push(cache::AlbumItem {
+            id: message.id(),
+            kind: info.kind.to_owned(),
+            has_image: info.image.is_some(),
+            stripped_thumb: media::stripped_thumb(&message),
+        });
+    }
+    items.reverse();
+    items
+}
+
 fn dialog_row(dialog: &Dialog) -> DialogRow {
     let (unread, read_inbox, pinned, archived, read_outbox, unread_reactions, unread_mentions, muted) = match &dialog.raw {
         tl::enums::Dialog::Dialog(raw) => (
-            raw.unread_count,
+            // A manual "unread" mark shows as a count of one, like the live update does.
+            if raw.unread_mark { raw.unread_count.max(1) } else { raw.unread_count },
             Some(raw.read_inbox_max_id),
             raw.pinned,
             raw.folder_id == Some(ARCHIVE_FOLDER),
@@ -1814,6 +1845,7 @@ fn dialog_row(dialog: &Dialog) -> DialogRow {
         _ => true,
     };
     let summary = peer_summary(Some(dialog.peer()));
+    let is_saved = summary.kind == "saved";
     let last = dialog.last_message.as_ref();
     let last_media = last.map(media::describe);
     let details = cache::DialogDetails {
@@ -1824,6 +1856,7 @@ fn dialog_row(dialog: &Dialog) -> DialogRow {
         last_has_image: last_media.is_some_and(|media| media.image.is_some()),
         last_sticker_emoji: last.map(media::sticker_emoji).unwrap_or_default(),
         last_stripped_thumb: last.map(media::stripped_thumb).unwrap_or_default(),
+        last_album: Vec::new(),
     };
     DialogRow {
         id: dialog_id(dialog.peer_id()),
@@ -1831,7 +1864,8 @@ fn dialog_row(dialog: &Dialog) -> DialogRow {
         title: summary.title,
         last_text: last.map(preview).unwrap_or_default(),
         last_date: last.map(|m| m.date().as_second()).unwrap_or_default(),
-        last_outgoing: last.is_some_and(Message::outgoing),
+        // Everything in Saved Messages is the user's own, whatever `out` says.
+        last_outgoing: is_saved || last.is_some_and(Message::outgoing),
         last_id: last.map(Message::id).unwrap_or_default(),
         unread,
         read_inbox,

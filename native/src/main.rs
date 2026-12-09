@@ -1800,6 +1800,7 @@ impl App {
                                 last_has_image: message.image_w > 0 && message.image_h > 0,
                                 last_sticker_emoji: String::new(),
                                 last_stripped_thumb: Vec::new(),
+                                last_album: Vec::new(),
                             },
                             id: message.peer_id,
                             can_post: peer.kind != "channel",

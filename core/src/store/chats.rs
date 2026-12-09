@@ -81,6 +81,19 @@ pub struct DialogDetails {
     /// none. Not cached nor serialized.
     #[serde(skip)]
     pub last_stripped_thumb: Vec<u8>,
+    /// Items of the album the last message belongs to, oldest first; empty
+    /// when it is not part of one. Not cached nor serialized.
+    #[serde(skip)]
+    pub last_album: Vec<AlbumItem>,
+}
+
+/// One message of an album that is a chat's last message.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AlbumItem {
+    pub id: i32,
+    pub kind: String,
+    pub has_image: bool,
+    pub stripped_thumb: Vec<u8>,
 }
 
 /// What Telegram reveals about when a user was last online.

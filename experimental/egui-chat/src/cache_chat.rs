@@ -3639,6 +3639,17 @@ fn folder_fixture_dialog(
     }
 }
 
+#[test]
+fn archived_badge_counts_unread_chats_only() {
+    let dialogs = [
+        folder_fixture_dialog(1, "user", "A", 5, true, false, false, 1),
+        folder_fixture_dialog(2, "user", "B", 1, true, true, false, 2),
+        folder_fixture_dialog(3, "user", "C", 0, true, false, false, 3),
+        folder_fixture_dialog(4, "user", "D", 9, false, false, false, 4),
+    ];
+    assert_eq!(crate::rich_text::archived_unread_count(&dialogs), 2);
+}
+
 fn folder_unread_count(dialogs: &[DialogRow], folder: &Folder) -> i32 {
     dialogs
         .iter()
@@ -7636,8 +7647,10 @@ fn dialog_preview_parts(row: &DialogRow) -> (Option<String>, String) {
     } else {
         kind
     };
+    let album_kinds: Vec<&str> = row.details.last_album.iter().map(|i| i.kind.as_str()).collect();
     let media = match kind {
         "text" | "service" | "" => None,
+        _ if album_kinds.len() > 1 => Some(crate::rich_text::album_label(&album_kinds)),
         "round" => Some("Vídeo curto".to_owned()),
         "dice" => Some("Dado".to_owned()),
         "sticker" if !row.details.last_sticker_emoji.is_empty() => {
@@ -14442,7 +14455,8 @@ impl CacheChat {
                         chats::mask_spoilers(&message.text, &message.entities).into_owned();
                     dialog.last_date = message.date;
                     dialog.last_id = message.id;
-                    dialog.last_outgoing = message.outgoing;
+                    dialog.last_outgoing = message.outgoing || dialog.kind == "saved";
+                    dialog.details.last_album.clear();
                     // The preview prefix/media of the previous last message is stale.
                     dialog.details.last_sender = message.sender_name.clone();
                     dialog.details.last_kind =
@@ -24997,7 +25011,8 @@ impl CacheChat {
                         let mut top_right =
                             rect.right() - ROW_PAD - date_width - 4.0;
                         if row.last_outgoing {
-                            let read = row.last_id <= row.read_outbox_limit();
+                            // Web A shows a single tick for Saved Messages.
+                            let read = row.kind != "saved" && row.last_id <= row.read_outbox_limit();
                             let tick_color = if active {
                                 active_fg
                             } else if night {
@@ -25183,15 +25198,36 @@ impl CacheChat {
                         } else {
                             colors.dialogs_text_fg
                         };
-                        let thumb_key = (typing_preview.is_none()
-                            && draft.is_none()
-                            && row.details.last_has_image
-                            && matches!(row.details.last_kind.as_str(), "photo" | "video" | "gif"))
-                        .then_some((row.id, row.last_id));
-                        let preview_thumb = thumb_key.and_then(|key| {
-                            self.previews.preview(ui.ctx(), key, &row.details.last_stripped_thumb)
-                        });
-                        wanted_previews.extend(thumb_key);
+                        // Web A: up to three thumbnails for an album, one otherwise.
+                        let thumb_items: Vec<(MediaKey, &[u8])> = if typing_preview.is_some()
+                            || draft.is_some()
+                        {
+                            Vec::new()
+                        } else if row.details.last_album.len() > 1 {
+                            row.details
+                                .last_album
+                                .iter()
+                                .filter(|item| {
+                                    item.has_image
+                                        && matches!(item.kind.as_str(), "photo" | "video" | "gif")
+                                })
+                                .take(3)
+                                .map(|item| ((row.id, item.id), item.stripped_thumb.as_slice()))
+                                .collect()
+                        } else if row.details.last_has_image
+                            && matches!(row.details.last_kind.as_str(), "photo" | "video" | "gif")
+                        {
+                            vec![((row.id, row.last_id), row.details.last_stripped_thumb.as_slice())]
+                        } else {
+                            Vec::new()
+                        };
+                        let preview_thumbs: Vec<TextureHandle> = thumb_items
+                            .iter()
+                            .filter_map(|(key, stripped)| {
+                                self.previews.preview(ui.ctx(), *key, stripped)
+                            })
+                            .collect();
+                        wanted_previews.extend(thumb_items.iter().map(|(key, _)| *key));
                         let line: Vec<(String, FontId, Color32)> =
                             if let Some(typing) = &typing_preview {
                                 [(typing.clone(), preview_font, preview_color)].into()
@@ -25224,15 +25260,16 @@ impl CacheChat {
                                         },
                                     ));
                                 }
-                                if preview_thumb.is_some() {
-                                    // Room for the thumbnail drawn over this gap.
+                                if !preview_thumbs.is_empty() {
+                                    // Room for the thumbnails drawn over this gap.
                                     let space = p
                                         .layout_no_wrap(" ".into(), preview_font.clone(), preview_color)
                                         .size()
                                         .x
                                         .max(1.0);
+                                    let width = preview_thumbs.len() as f32 * (PREVIEW_THUMB + 2.0) + 2.0;
                                     line.push((
-                                        " ".repeat(((PREVIEW_THUMB + 4.0) / space).ceil() as usize),
+                                        " ".repeat((width / space).ceil() as usize),
                                         preview_font.clone(),
                                         Color32::TRANSPARENT,
                                     ));
@@ -25251,20 +25288,25 @@ impl CacheChat {
                             (bottom_right - preview_pos.x - 4.0).max(0.0),
                             &line,
                         );
-                        if let Some(texture) = preview_thumb.as_ref() {
+                        if !preview_thumbs.is_empty() {
                             let prefix = if sender.is_some() { line[0].0 } else { "" };
                             let prefix_size = p
                                 .layout_no_wrap(prefix.to_owned(), line[0].1.clone(), line[0].2)
                                 .size();
-                            paint_preview_thumb(
-                                ui,
-                                texture,
-                                Rect::from_min_size(
-                                    preview_pos
-                                        + vec2(prefix_size.x, (prefix_size.y - PREVIEW_THUMB) * 0.5),
-                                    egui::Vec2::splat(PREVIEW_THUMB),
-                                ),
-                            );
+                            for (i, texture) in preview_thumbs.iter().enumerate() {
+                                paint_preview_thumb(
+                                    ui,
+                                    texture,
+                                    Rect::from_min_size(
+                                        preview_pos
+                                            + vec2(
+                                                prefix_size.x + i as f32 * (PREVIEW_THUMB + 2.0),
+                                                (prefix_size.y - PREVIEW_THUMB) * 0.5,
+                                            ),
+                                        egui::Vec2::splat(PREVIEW_THUMB),
+                                    ),
+                                );
+                            }
                         }
 
                         if self.mute_durations_fixture && self.peer == Some(row.id) {
@@ -25772,11 +25814,7 @@ impl CacheChat {
             appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_NAME),
             colors.dialogs_name_fg,
         );
-        let unread = self
-            .dialogs
-            .iter()
-            .filter(|row| row.archived && row.unread > 0)
-            .count();
+        let unread = crate::rich_text::archived_unread_count(&self.dialogs);
         let mut preview_right = rect.right() - ROW_PAD;
         if unread > 0 {
             let count = unread.min(i32::MAX as usize) as i32;

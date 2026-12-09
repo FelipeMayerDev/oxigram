@@ -2349,6 +2349,18 @@ impl Bubble {
                 .max((220.0 + pad_x * 2.0).min(limit))
                 .min(limit)
                 .ceil()
+        } else if is_v2 && has_media && preview.is_empty() {
+            // Web A: the media box keeps the photo's aspect ratio (so the box
+            // never crops or letterboxes the photo); wider text content may
+            // still widen the bubble.
+            let ratio = if row.image_w > 0 && row.image_h > 0 {
+                row.image_w as f32 / row.image_h as f32
+            } else {
+                16.0 / 9.0
+            };
+            (v2_media_width(ratio, inner) + pad_x * 2.0)
+                .max((content_max_w + pad_x * 2.0).min(limit))
+                .min(limit)
         } else if is_v2 && has_media {
             limit.min(V2_MEDIA_MAX_W + pad_x * 2.0)
         } else if has_media || !preview.is_empty() {

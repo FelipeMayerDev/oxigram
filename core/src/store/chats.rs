@@ -60,6 +60,10 @@ pub struct DialogDetails {
     pub last_has_image: bool,
     /// The emoji of a sticker last message; empty otherwise. Not cached.
     pub last_sticker_emoji: String,
+    /// Inline JPEG thumbnail of a photo/video/GIF last message; empty when
+    /// none. Not cached nor serialized.
+    #[serde(skip)]
+    pub last_stripped_thumb: Vec<u8>,
 }
 
 /// What Telegram reveals about when a user was last online.

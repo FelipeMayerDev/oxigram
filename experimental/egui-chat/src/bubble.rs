@@ -64,6 +64,11 @@ pub fn date_pill_center_offset(visual_v2: bool) -> f32 {
 
 /// Computes the bubble's four corner radii for Visual v2 (Web K: `15px` large, `5px` grouped,
 /// `0px` on the tail corner when a curved Web K tail is drawn) vs Classic v1 (`16px` / `6px`).
+/// Caption-less albums lose the bubble frame in Visual v2 only.
+fn album_frameless(is_v2: bool, caption_free: bool) -> bool {
+    is_v2 && caption_free
+}
+
 fn bubble_corners(
     left_aligned: bool,
     attached_top: bool,
@@ -77,7 +82,7 @@ fn bubble_corners(
         let r_lg = v2.bubble_radius_large.round() as u8;
         let r_sm = v2.bubble_radius_small.round() as u8;
         let bottom_side = if tail {
-            if standalone_media { r_lg } else { 0 }
+            if standalone_media { r_sm } else { 0 }
         } else {
             r_sm
         };
@@ -2644,6 +2649,19 @@ impl Bubble {
         bubble.media = grid_height;
         bubble.standalone_media = false;
         bubble.preview.clear();
+        // Web K: a caption-less album is bare rounded media with the time pill on top.
+        let frameless = album_frameless(
+            theme::is_visual_v2(ui.ctx()),
+            bubble.body.is_none()
+                && bubble.sender.is_none()
+                && bubble.reply_name.is_none()
+                && bubble.voice_message.is_none()
+                && bubble.reactions.is_empty(),
+        );
+        if frameless {
+            bubble.standalone_media = true;
+            bubble.width = grid_width.min(limit);
+        }
 
         let mut cells = Vec::with_capacity(visible);
         for (offset, size) in placed {
@@ -2655,7 +2673,7 @@ impl Bubble {
                 offset.x <= 0.5,
                 (offset.x + size.x).max(0.0) >= grid_width - 0.5,
             );
-            let radius = 9;
+            let radius = if frameless { theme.metrics.bubble_radius_large.round() as u8 } else { 9 };
             cells.push(AlbumCell {
                 offset,
                 size,
@@ -2682,6 +2700,10 @@ impl Bubble {
             overflow_text,
         });
 
+        if frameless {
+            bubble.height = grid_height;
+            return bubble;
+        }
         let mut height = bubble.pad_y * 2.0;
         if let Some(sender) = &bubble.sender {
             height += sender.size().y + 3.0;
@@ -2929,7 +2951,16 @@ impl Bubble {
                 }
                 p.rect_filled(rect, corners, colors.msg_in_bg);
             }
-            if row.kind != "sticker" && let Some(tex) = image {
+            if let (Some((album_rows, album_images)), Some(album)) = (album_media, self.album.as_ref()) {
+                let mut bounds: Option<Rect> = None;
+                for ((member, image), cell) in album_rows.iter().zip(album_images).zip(&album.cells) {
+                    let cell_rect = Rect::from_min_size(rect.min + cell.offset, cell.size);
+                    paint_media_box(ui, cell_rect, member, image.as_ref(), cell.corners, theme);
+                    media_cells.push((cell_rect, member.id));
+                    bounds = Some(bounds.map_or(cell_rect, |b| b.union(cell_rect)));
+                }
+                media_rect = bounds.or(media_rect);
+            } else if row.kind != "sticker" && let Some(tex) = image {
                 let size = tex.size_vec2();
                 let scale = (rect.width() / size.x).max(rect.height() / size.y);
                 let visible = rect.size() / (size * scale);
@@ -3127,14 +3158,22 @@ impl Bubble {
                     // the fallback while frames load or animation is out of
                     // reach (`bubble_frame` gates on the sticker kind).
                     let animated = crate::sticker_anim::bubble_frame(ui.ctx(), area, row);
-                    paint_media_box(
-                        ui,
-                        area,
-                        row,
-                        animated.as_ref().or(image),
-                        CornerRadius::same(8),
-                        theme,
-                    );
+                    // Web K: captioned media sits flush at the bubble top.
+                    let flush = is_v2
+                        && row.kind != "sticker"
+                        && self.sender.is_none()
+                        && self.reply_name.is_none()
+                        && self.body.is_some()
+                        && y <= top + self.pad_y + 0.5;
+                    let (area, radius) = if flush {
+                        (
+                            Rect::from_min_max(rect.left_top(), pos2(rect.right(), area.bottom())),
+                            CornerRadius { nw: corners.nw, ne: corners.ne, sw: 0, se: 0 },
+                        )
+                    } else {
+                        (area, CornerRadius::same(8))
+                    };
+                    paint_media_box(ui, area, row, animated.as_ref().or(image), radius, theme);
                     media_rect = Some(area);
                 }
                 y += self.media + if self.body.is_some() { 6.0 } else { 4.0 };
@@ -4261,6 +4300,13 @@ mod tests {
     }
 
     #[test]
+    fn caption_less_album_is_frameless_only_in_v2() {
+        assert!(album_frameless(true, true));
+        assert!(!album_frameless(true, false));
+        assert!(!album_frameless(false, true));
+    }
+
+    #[test]
     fn v2_bubble_corners_15_5_0_vs_classic_v1_16_6() {
         let v2 = crate::visual_v2::WEB_V2_NIGHT_THEME;
         let v1 = theme::DEFAULT_THEME;
@@ -4298,10 +4344,10 @@ mod tests {
             bubble_corners(false, true, true, false, true, v2),
             CornerRadius { nw: 15, ne: 5, sw: 15, se: 0 }
         );
-        // Standalone media without a drawn tail keeps smooth 15px corners.
+        // Standalone media has no drawn tail: the tail corner is the small radius.
         assert_eq!(
             bubble_corners(true, false, true, true, true, v2),
-            CornerRadius { nw: 15, ne: 15, sw: 15, se: 15 }
+            CornerRadius { nw: 15, ne: 15, sw: 5, se: 15 }
         );
 
         // Classic v1: 16px large, 6px small, untouched.

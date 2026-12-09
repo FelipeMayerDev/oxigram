@@ -3479,7 +3479,10 @@ impl Bubble {
                 );
                 audio_play_rect = audio_rects.play;
                 audio_seek_rect = audio_rects.seek;
-                audio_speed_rect = audio_rects.speed;
+                // v2: speed lives only in the top audio player, as in Web A.
+                audio_speed_rect = audio_rects
+                    .speed
+                    .filter(|_| !crate::theme::is_visual_v2(ui.ctx()));
                 audio_prev_rect = audio_rects.prev;
                 audio_next_rect = audio_rects.next;
                 y += voice.height() + 4.0;

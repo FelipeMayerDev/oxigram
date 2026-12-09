@@ -1482,6 +1482,11 @@ enum Request {
         peer: i64,
         id: i32,
     },
+    /// Readers of an own message in a small group ("Seen by").
+    SeenBy {
+        peer: i64,
+        id: i32,
+    },
     /// Install a sticker set (`archived` puts it in the archive).
     StickerSetInstall {
         short_name: String,
@@ -2096,6 +2101,11 @@ enum Update {
     },
     PhotoReactions(i64, Result<Vec<String>, String>),
     WhoReacted {
+        peer: i64,
+        id: i32,
+        result: Result<Vec<chats::ReactionPeer>, String>,
+    },
+    SeenBy {
         peer: i64,
         id: i32,
         result: Result<Vec<chats::ReactionPeer>, String>,
@@ -5124,6 +5134,7 @@ fn worker(
                 | Request::CreateGroup { .. }
                 | Request::CreateChannel { .. }
                 | Request::WhoReacted { .. }
+                | Request::SeenBy { .. }
                 | Request::StickerSetInstall { .. }
                 | Request::StickerSetUninstall { .. }
                 | Request::UpdateAccountProfile { .. }
@@ -6177,6 +6188,16 @@ fn online_worker(
                     let result =
                         online::who_reacted(&telegram, peer, id).await.map_err(live_error);
                     sink.publish(Update::WhoReacted { peer, id, result });
+                });
+            }
+            Request::SeenBy { peer, id } => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let result = online::read_participants(&telegram, peer, id)
+                        .await
+                        .map_err(live_error);
+                    sink.publish(Update::SeenBy { peer, id, result });
                 });
             }
             Request::StickerSetInstall { short_name, archived } => {
@@ -9151,6 +9172,8 @@ pub struct CacheChat {
     /// (peer, message id).
     who_reacted: HashMap<(i64, i32), Vec<chats::ReactionPeer>>,
     pending_who_reacted: HashSet<(i64, i32)>,
+    seen_by: HashMap<(i64, i32), Vec<chats::ReactionPeer>>,
+    pending_seen_by: HashSet<(i64, i32)>,
     /// The reaction pill whose who-reacted popup is open, with the pill
     /// rect anchoring it.
     who_reacted_popup: Option<((i64, i32), Rect)>,
@@ -10068,6 +10091,8 @@ impl CacheChat {
             pending_photo_reactions: HashSet::new(),
             who_reacted: HashMap::new(),
             pending_who_reacted: HashSet::new(),
+            seen_by: HashMap::new(),
+            pending_seen_by: HashSet::new(),
             who_reacted_popup: None,
             sticker_set_confirm: None,
             sticker_set_confirm_pending: false,
@@ -13197,6 +13222,8 @@ impl CacheChat {
         self.pending_photo_reactions.clear();
         self.who_reacted.clear();
         self.pending_who_reacted.clear();
+        self.seen_by.clear();
+        self.pending_seen_by.clear();
         self.who_reacted_popup = None;
         self.exporting_photo = false;
         self.notice = None;
@@ -14267,6 +14294,28 @@ impl CacheChat {
                     self.who_reacted
                         .insert((peer, id), result.unwrap_or_default());
                 }
+                Update::SeenBy { peer, id, result } => {
+                    self.pending_seen_by.remove(&(peer, id));
+                    // Avatars of the first readers join the shared pipeline.
+                    let readers = result.unwrap_or_default();
+                    for reader in readers.iter().take(50) {
+                        let Ok(photo) = reader.photo_id.parse::<i64>() else {
+                            continue;
+                        };
+                        let avatar_key = (reader.peer_id, photo);
+                        if self.avatars.get(&avatar_key).is_none()
+                            && self.pending_avatars.len() < 8
+                            && !self.pending_avatars.contains(&avatar_key)
+                            && self
+                                .request
+                                .send(Request::Avatar { peer: reader.peer_id, photo })
+                                .is_ok()
+                        {
+                            self.pending_avatars.insert(avatar_key);
+                        }
+                    }
+                    self.seen_by.insert((peer, id), readers);
+                }
                 Update::StickerSetManaged(result) => {
                     match result {
                         Ok(()) => {
@@ -15169,6 +15218,11 @@ impl CacheChat {
                 let _ = self.request.send(Request::MessageLink(key));
             }
             Action::Forward => self.start_forward(key.0, vec![key.1]),
+            Action::OpenSeen(user) => {
+                if self.dialogs.iter().any(|dialog| dialog.id == user) {
+                    self.open(user);
+                }
+            }
             Action::Report => {
                 self.report_flow += 1;
                 self.report = Some(Report {
@@ -30840,6 +30894,12 @@ impl CacheChat {
                         && (self.message_context_menu_fixture || self.reaction_picker_fixture);
                     // Channels and supergroups only ever delete for everyone.
                     let channel = channel_peer(row.peer_id);
+                    let seen_eligible = photo_menu::seen_eligible(
+                        row.outgoing,
+                        group,
+                        self.group_members.get(&row.peer_id).map(Vec::len),
+                        Local::now().timestamp() - row.date,
+                    );
                     let options = photo_menu::Options {
                         reply: can_post,
                         // Plain text messages and captions of own media; the
@@ -30874,7 +30934,22 @@ impl CacheChat {
                             .get(&row.peer_id)
                             .map_or(&[], Vec::as_slice),
                         mine: &row.reactions,
+                        seen: seen_eligible.then(|| photo_menu::Seen {
+                            readers: self.seen_by.get(&key).map(Vec::as_slice),
+                            avatars: &self.avatars,
+                        }),
                     };
+                    if seen_eligible
+                        && response.secondary_clicked()
+                        && self.connected
+                        && !self.pending_seen_by.contains(&key)
+                        && self
+                            .request
+                            .send(Request::SeenBy { peer: key.0, id: key.1 })
+                            .is_ok()
+                    {
+                        self.pending_seen_by.insert(key);
+                    }
                     if let Some(action) = photo_menu::show(&response, options, preview_context_menu) {
                         if self.connected {
                             self.photo_action(index, action, ui.ctx());

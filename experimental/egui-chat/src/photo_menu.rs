@@ -29,6 +29,8 @@ pub enum Action {
     /// Delete for everyone (own messages outside channels).
     DeleteEveryone,
     React(String),
+    /// A "Seen by" reader was clicked: open their chat (dialog ID).
+    OpenSeen(i64),
 }
 
 /// A group item (like tdesktop's "Copy") that opens a small secondary menu.
@@ -36,6 +38,7 @@ pub enum Action {
 enum Group {
     Copy,
     Delete,
+    Seen,
 }
 
 pub struct Options<'a> {
@@ -65,7 +68,45 @@ pub struct Options<'a> {
     pub expand_reactions: bool,
     pub reactions: &'a [String],
     pub mine: &'a [oxigram_core::store::chats::Reaction],
+    /// Web A's "Seen by" row (own messages in small groups).
+    pub seen: Option<Seen<'a>>,
 }
+
+/// Readers of an own message; `None` while the list is loading.
+pub struct Seen<'a> {
+    pub readers: Option<&'a [oxigram_core::store::chats::ReactionPeer]>,
+    pub avatars: &'a HashMap<(i64, i64), Option<TextureHandle>>,
+}
+
+/// Telegram's defaults for `chat_read_mark_size_threshold` / `_expire_period`.
+const SEEN_MAX_MEMBERS: usize = 100;
+const SEEN_MAX_AGE_SECS: i64 = 7 * 24 * 3600;
+
+/// Whether the "Seen by" row applies: own message in a basic group or
+/// supergroup (not a channel, not 1:1) of at most 100 members (unknown size
+/// passes; the server refuses big groups) and newer than 7 days.
+pub fn seen_eligible(outgoing: bool, group: bool, members: Option<usize>, age_secs: i64) -> bool {
+    outgoing && group && members.is_none_or(|n| n <= SEEN_MAX_MEMBERS) && age_secs <= SEEN_MAX_AGE_SECS
+}
+
+pub fn seen_label(count: usize) -> String {
+    match count {
+        0 => "Ninguém viu".to_owned(),
+        1 => "1 visualizou".to_owned(),
+        n => format!("{n} visualizaram"),
+    }
+}
+
+/// "hoje às 14:05", "ontem às 20:15" or "dd/mm às HH:MM".
+pub fn seen_when(read: chrono::NaiveDateTime, now: chrono::NaiveDateTime) -> String {
+    let day = match (now.date() - read.date()).num_days() {
+        0 => "hoje".to_owned(),
+        1 => "ontem".to_owned(),
+        _ => read.format("%d/%m").to_string(),
+    };
+    format!("{day} às {}", read.format("%H:%M"))
+}
+
 
 pub fn popup_frame(ctx: &egui::Context) -> Frame {
     let style = theme::current(ctx).photo_menu;
@@ -179,6 +220,12 @@ pub fn show(response: &Response, options: Options<'_>, force_open: bool) -> Opti
             if action.is_none() {
                 action = delete_items(ui, response.id, &options, style);
             }
+            if action.is_none()
+                && let Some(seen) = &options.seen
+            {
+                ui.separator();
+                action = seen_items(ui, response.id, seen, style);
+            }
             if let Some(glass) = glass {
                 // Frame rect = content + padding; inset 1px for the stroke.
                 let rect = ui.min_rect().expand(f32::from(style.padding) - 1.0);
@@ -245,7 +292,7 @@ fn copy_items(
         ));
     }
     if targets.len() > 1 {
-        return match open_group(ui, response_id, Group::Copy, style) {
+        return match open_group(ui, response_id, Group::Copy, group_label(Group::Copy), style) {
             Some(rect) => submenu(ui, response_id, Group::Copy, rect, style, targets),
             None => None,
         };
@@ -255,6 +302,100 @@ fn copy_items(
             item(ui, label, icon, danger, style).then_some(action)
         }
         None => None,
+    }
+}
+
+/// Web A's "Seen by": group icon, count and up to three overlapping reader
+/// avatars; opens the reader list (avatar, name, read time).
+fn seen_items(ui: &mut Ui, response_id: egui::Id, seen: &Seen<'_>, style: PhotoMenuStyle) -> Option<Action> {
+    let label = seen.readers.map_or_else(|| "…".to_owned(), |r| seen_label(r.len()));
+    let rect = open_group(ui, response_id, Group::Seen, &label, style);
+    // The row was just allocated; its rect is the last widget's.
+    let row = ui.min_rect();
+    let row = Rect::from_min_max(pos2(row.left(), row.bottom() - style.row_height), row.max);
+    for (i, reader) in seen.readers.unwrap_or_default().iter().take(3).enumerate() {
+        let center = pos2(row.right() - 34.0 - 10.0 * i as f32, row.center().y);
+        let texture = reader
+            .photo_id
+            .parse::<i64>()
+            .ok()
+            .and_then(|photo| seen.avatars.get(&(reader.peer_id, photo)).cloned().flatten());
+        reader_avatar(ui, center, 8.0, reader, texture.as_ref());
+    }
+    let rect = rect?;
+    let state_id = response_id.with("open_group");
+    let popup = egui::Popup::new(response_id.with("seen-submenu"), ui.ctx().clone(), rect, ui.layer_id())
+        .open(true)
+        .kind(egui::PopupKind::Menu)
+        .align(egui::RectAlign::RIGHT_START)
+        .align_alternatives(&[egui::RectAlign::LEFT_START, egui::RectAlign::RIGHT_END, egui::RectAlign::BOTTOM_START])
+        .gap(4.0)
+        .width(style.width)
+        .close_behavior(egui::PopupCloseBehavior::IgnoreClicks)
+        .frame(popup_frame(ui.ctx()))
+        .show(|ui| {
+            ui.set_min_width(style.width - 2.0 * f32::from(style.padding));
+            ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+            if ui.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+                ui.data_mut(|data| data.remove::<Group>(state_id));
+                return None;
+            }
+            let Some(readers) = seen.readers else {
+                ui.spinner();
+                return None;
+            };
+            let now = chrono::Local::now().naive_local();
+            let mut picked = None;
+            egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                for reader in readers {
+                    let (row, response) =
+                        ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+                    if response.hovered() {
+                        ui.painter().rect_filled(row, style.row_radius, style.hover);
+                    }
+                    let texture = reader
+                        .photo_id
+                        .parse::<i64>()
+                        .ok()
+                        .and_then(|photo| seen.avatars.get(&(reader.peer_id, photo)).cloned().flatten());
+                    reader_avatar(ui, pos2(row.left() + 22.0, row.center().y), 16.0, reader, texture.as_ref());
+                    let font = appearance::themed_font(ui.ctx(), appearance::STYLE_MENU);
+                    let name = if reader.name.is_empty() { "Usuário" } else { reader.name.as_str() };
+                    ui.painter().text(pos2(row.left() + 46.0, row.center().y - 8.0), Align2::LEFT_CENTER, name, font.clone(), style.text);
+                    let when = chrono::DateTime::from_timestamp(reader.date, 0)
+                        .map(|d| seen_when(d.with_timezone(&chrono::Local).naive_local(), now))
+                        .unwrap_or_default();
+                    ui.painter().text(pos2(row.left() + 46.0, row.center().y + 9.0), Align2::LEFT_CENTER, when, font, style.muted);
+                    if response.clicked() {
+                        picked = Some(Action::OpenSeen(reader.peer_id));
+                    }
+                }
+            });
+            picked
+        });
+    let action = popup.and_then(|popup| popup.inner);
+    if action.is_some() {
+        ui.data_mut(|data| data.remove::<Group>(state_id));
+        ui.close();
+    }
+    action
+}
+
+fn reader_avatar(
+    ui: &Ui,
+    center: egui::Pos2,
+    radius: f32,
+    reader: &oxigram_core::store::chats::ReactionPeer,
+    texture: Option<&TextureHandle>,
+) {
+    if let Some(texture) = texture {
+        let area = Rect::from_center_size(center, vec2(radius * 2.0, radius * 2.0));
+        egui::Image::new((texture.id(), area.size()))
+            .corner_radius(radius.round() as u8)
+            .paint_at(ui, area);
+    } else {
+        let name = if reader.name.is_empty() { "Usuário" } else { reader.name.as_str() };
+        appearance::draw_initials_avatar(ui.painter(), center, radius, reader.peer_id, name);
     }
 }
 
@@ -279,7 +420,7 @@ fn delete_items(
         ));
     }
     if targets.len() > 1 {
-        return match open_group(ui, response_id, Group::Delete, style) {
+        return match open_group(ui, response_id, Group::Delete, group_label(Group::Delete), style) {
             Some(rect) => submenu(ui, response_id, Group::Delete, rect, style, targets),
             None => None,
         };
@@ -301,11 +442,12 @@ fn open_group(
     ui: &mut Ui,
     response_id: egui::Id,
     group: Group,
+    label: &str,
     style: PhotoMenuStyle,
 ) -> Option<Rect> {
     let state_id = response_id.with("open_group");
     let mut open = ui.data(|data| data.get_temp::<Group>(state_id)) == Some(group);
-    let (response, rect) = group_item(ui, group_label(group), group_icon(group), open, style);
+    let (response, rect) = group_item(ui, label, group_icon(group), open, style);
     let nothing_open = ui.data(|data| data.get_temp::<Group>(state_id)).is_none();
     let set_open = if response.clicked_by(egui::PointerButton::Primary) {
         Some(true)
@@ -337,6 +479,7 @@ fn group_label(group: Group) -> &'static str {
     match group {
         Group::Copy => "Copiar",
         Group::Delete => "Excluir…",
+        Group::Seen => "",
     }
 }
 
@@ -344,6 +487,7 @@ fn group_icon(group: Group) -> Icon {
     match group {
         Group::Copy => Icon::Copy,
         Group::Delete => Icon::Delete,
+        Group::Seen => Icon::Group,
     }
 }
 
@@ -988,6 +1132,7 @@ mod tests {
                                 expand_reactions: false,
                                 reactions: &[],
                                 mine: &[],
+                                seen: None,
                             },
                             false,
                         ),
@@ -1068,6 +1213,7 @@ mod tests {
                             expand_reactions: false,
                             reactions: &[],
                             mine: &[],
+                            seen: None,
                         },
                         false,
                     ) {
@@ -1277,5 +1423,31 @@ mod tests {
         }
         // An archived set offers the restore variant instead.
         // (Covered by the fixture screenshot; the label flips with `archived`.)
+    }
+
+    #[test]
+    fn seen_label_pluralizes() {
+        assert_eq!(seen_label(0), "Ninguém viu");
+        assert_eq!(seen_label(1), "1 visualizou");
+        assert_eq!(seen_label(5), "5 visualizaram");
+    }
+
+    #[test]
+    fn seen_eligibility_follows_telegram_rules() {
+        let day = 24 * 3600;
+        assert!(seen_eligible(true, true, Some(100), day));
+        assert!(seen_eligible(true, true, None, 7 * day));
+        assert!(!seen_eligible(false, true, Some(5), 0));
+        assert!(!seen_eligible(true, false, Some(5), 0));
+        assert!(!seen_eligible(true, true, Some(101), 0));
+        assert!(!seen_eligible(true, true, Some(5), 7 * day + 1));
+    }
+
+    #[test]
+    fn seen_when_names_today_and_yesterday() {
+        let at = |d, h| chrono::NaiveDate::from_ymd_opt(2026, 12, d).unwrap().and_hms_opt(h, 5, 0).unwrap();
+        assert_eq!(seen_when(at(9, 14), at(9, 18)), "hoje às 14:05");
+        assert_eq!(seen_when(at(8, 20), at(9, 18)), "ontem às 20:05");
+        assert_eq!(seen_when(at(3, 9), at(9, 18)), "03/12 às 09:05");
     }
 }

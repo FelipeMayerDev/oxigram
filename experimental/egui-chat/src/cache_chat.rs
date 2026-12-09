@@ -2820,6 +2820,11 @@ struct V2ComposerLayout {
 }
 
 /// Primary 40×40 circular Mic ↔ Send button inside the Visual v2 composer pill.
+/// Web A gap between the composer pill and the send circle.
+const V2_COMPOSER_SEND_GAP: f32 = 12.0;
+/// Web A `0 4px 20px -4px rgba(0,0,0,.48)`: the -4 spread keeps the visible edge near half of .48.
+const V2_PILL_SHADOW_ALPHA: u8 = 70;
+
 fn v2_primary_circle_button(
     ui: &mut Ui,
     rect: Rect,
@@ -2858,6 +2863,17 @@ fn v2_primary_circle_button(
     }
     let radius = rect.width().min(rect.height()) * 0.5;
     ui.painter().circle_filled(rect.center(), radius, bg);
+    // Web A `inset 0 1px 0 rgba(255,255,255,.25)`: 1px highlight along the top edge.
+    let arc: Vec<Pos2> = (0..=16)
+        .map(|i| {
+            let a = std::f32::consts::PI * (1.15 + 0.7 * i as f32 / 16.0);
+            rect.center() + vec2(a.cos(), a.sin()) * (radius - 0.5)
+        })
+        .collect();
+    ui.painter().add(egui::Shape::line(
+        arc,
+        egui::Stroke::new(1.0, Color32::from_white_alpha(64)),
+    ));
     let icon_offset = if matches!(icon, Icon::Send) {
         vec2(1.0, 0.0)
     } else {
@@ -14471,6 +14487,10 @@ impl CacheChat {
             return;
         }
         let theme = crate::theme::current(ctx);
+        if crate::theme::is_visual_v2(ctx) {
+            self.mention_button_v2(ctx, history_rect);
+            return;
+        }
         let position = pos2(
             history_rect.left() + 16.0,
             (history_rect.bottom() - 54.0).max(history_rect.top() + 8.0),
@@ -14499,6 +14519,68 @@ impl CacheChat {
                 response
                     .on_hover_text("Marcar menção como lida")
                     .clicked()
+            })
+            .inner;
+        if clicked && let Some(peer) = self.peer {
+            self.mark_read(peer);
+        }
+    }
+
+    /// Unread mention count of the open chat (0 when none).
+    fn open_chat_unread_mentions(&self) -> i32 {
+        self.peer.map_or(0, |peer| {
+            self.dialogs
+                .iter()
+                .find(|row| row.id == peer)
+                .map_or(0, |row| row.details.unread_mentions)
+        })
+    }
+
+    /// Web A: 48px round "@" button with a count badge, at the bottom of the right-hand
+    /// button stack above the composer (the go-down arrow stacks above it).
+    fn mention_button_v2(&mut self, ctx: &egui::Context, history_rect: Rect) {
+        let theme = crate::theme::current(ctx);
+        let colors = theme.colors;
+        let v2 = crate::visual_v2::WebV2Metrics::from_theme(&theme);
+        let diameter = v2.go_down_size;
+        let col = crate::visual_v2::v2_chat_column_rect(history_rect, &v2);
+        let bottom_edge = self
+            .peer
+            .and_then(|peer| ctx.data(|data| data.get_temp::<Rect>(v2_composer_rect_id(peer))))
+            .map_or(history_rect.bottom() - v2.page_padding, |rect| {
+                rect.top() - crate::visual_v2::WebV2Metrics::GO_DOWN_GAP
+            });
+        let position = pos2(
+            (col.right() - diameter).max(history_rect.left() + 8.0),
+            (bottom_edge - diameter).max(history_rect.top() + 8.0),
+        );
+        let count = self.open_chat_unread_mentions();
+        let clicked = egui::Area::new(egui::Id::unique(("history-mentions", self.peer)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(position)
+            .show(ctx, |ui| {
+                let (rect, response) =
+                    ui.allocate_exact_size(vec2(diameter, diameter), egui::Sense::click());
+                let hovered = response.hovered();
+                let painter = ui.painter().with_clip_rect(ctx.content_rect());
+                let corner = (diameter * 0.5).round() as u8;
+                crate::visual_v2::soft_shadow_rect(&painter, rect, corner, V2_PILL_SHADOW_ALPHA, 12.0, 4.0);
+                painter.circle_filled(
+                    rect.center(),
+                    diameter * 0.5,
+                    if hovered { colors.window_bg_over } else { colors.window_bg },
+                );
+                crate::icons::draw(&painter, rect.center(), Icon::MentionAt, 24.0, colors.menu_icon_fg);
+                crate::visual_v2::pill_badge(
+                    &painter,
+                    pos2(rect.center().x + 12.0, rect.top() + 4.0),
+                    &if count > 999 { "999+".to_owned() } else { count.to_string() },
+                    appearance::themed_font(ctx, appearance::STYLE_BADGE),
+                    colors.dialogs_unread_bg,
+                    colors.dialogs_unread_fg,
+                    crate::visual_v2::WebV2Metrics::BADGE_HEIGHT,
+                );
+                response.on_hover_text("Marcar menção como lida").clicked()
             })
             .inner;
         if clicked && let Some(peer) = self.peer {
@@ -16273,7 +16355,7 @@ impl CacheChat {
         let inset = crate::visual_v2::WebV2Metrics::COMPOSER_BTN_INSET;
         let input_left = inset + v2.composer_btn_size + 6.0;
         let mut right_cursor =
-            col_width - inset - v2.composer_btn_size - 2.0 - v2.composer_btn_size - 2.0;
+            col_width - (v2.composer_btn_size + V2_COMPOSER_SEND_GAP) - inset - v2.composer_btn_size - 2.0;
         if show_schedule_button {
             right_cursor -= 36.0 + 2.0;
         }
@@ -16387,13 +16469,17 @@ impl CacheChat {
         let pill_bottom = band.bottom() - v2.page_padding;
         let pill_top = (pill_bottom - layout.pill_height)
             .max(band.top() + V2_COMPOSER_TOP_SHADOW_PAD);
-        let pill_rect = Rect::from_min_max(pos2(col.left(), pill_top), pos2(col.right(), pill_bottom));
+        // Web A: pill + separate 40×40 send circle with a 12px gap.
+        let pill_rect = Rect::from_min_max(
+            pos2(col.left(), pill_top),
+            pos2(col.right() - v2.composer_btn_size - V2_COMPOSER_SEND_GAP, pill_bottom),
+        );
         ui.ctx()
             .data_mut(|data| data.insert_temp(v2_composer_rect_id(peer), pill_rect));
 
         let radius = v2.composer_radius.round() as u8;
-        // Web K floating composer shadow: `0 1px 8px rgba(0, 0, 0, 0.12)` (alpha ≈ 31).
-        crate::visual_v2::soft_shadow_rect(ui.painter(), pill_rect, radius, 31, 8.0, 1.0);
+        // Web A floating pill shadow: `0 4px 20px -4px rgba(0, 0, 0, 0.48)`.
+        crate::visual_v2::soft_shadow_rect(ui.painter(), pill_rect, radius, V2_PILL_SHADOW_ALPHA, 12.0, 4.0);
         ui.painter().rect_filled(pill_rect, radius, colors.window_bg);
 
         let mut cursor_y = pill_rect.top();
@@ -16831,12 +16917,12 @@ impl CacheChat {
 
         // Rightmost: 40×40 circular primary button (Mic ↔ Send).
         let primary_rect = Rect::from_min_size(
-            pos2(input_row.right() - inset - btn_size, btn_top),
+            pos2(col.right() - btn_size, btn_top),
             vec2(btn_size, btn_size),
         );
-        // Emoji 40×40 button to the left of the primary circular button.
+        // Emoji 40×40 button at the right end of the pill.
         let emoji_rect = Rect::from_min_size(
-            pos2(primary_rect.left() - 2.0 - btn_size, btn_top),
+            pos2(input_row.right() - inset - btn_size, btn_top),
             vec2(btn_size, btn_size),
         );
         let emoji_button = appearance::on_hover_text(
@@ -26744,11 +26830,14 @@ impl CacheChat {
         let composer_rect = self
             .peer
             .and_then(|peer| ctx.data(|data| data.get_temp::<Rect>(v2_composer_rect_id(peer))));
-        let right_edge = composer_rect.map_or(col.right(), |rect| rect.right());
-        let bottom_edge = composer_rect.map_or(
+        let right_edge = col.right();
+        let mut bottom_edge = composer_rect.map_or(
             history_rect.bottom() - v2.page_padding,
             |rect| rect.top() - crate::visual_v2::WebV2Metrics::GO_DOWN_GAP,
         );
+        if self.open_chat_unread_mentions() > 0 {
+            bottom_edge -= diameter + crate::visual_v2::WebV2Metrics::GO_DOWN_GAP;
+        }
         let position = pos2(
             (right_edge - diameter).max(history_rect.left() + 8.0),
             (bottom_edge - diameter).max(history_rect.top() + 8.0),
@@ -26769,7 +26858,7 @@ impl CacheChat {
                 }
                 let painter = ui.painter().with_clip_rect(ctx.content_rect());
                 let corner_radius = radius.round().clamp(0.0, 255.0) as u8;
-                crate::visual_v2::soft_shadow_rect(&painter, rect, corner_radius, 34, 8.0, 1.0);
+                crate::visual_v2::soft_shadow_rect(&painter, rect, corner_radius, V2_PILL_SHADOW_ALPHA, 12.0, 4.0);
                 painter.circle_filled(
                     rect.center(),
                     radius,
@@ -27071,7 +27160,7 @@ impl CacheChat {
         ui.ctx()
             .data_mut(|data| data.insert_temp(v2_topbar_rect_id(self.peer), header));
         let radius = v2.topbar_radius.round() as u8;
-        crate::visual_v2::soft_shadow_rect(ui.painter(), header, radius, 34, 8.0, 1.0);
+        crate::visual_v2::soft_shadow_rect(ui.painter(), header, radius, V2_PILL_SHADOW_ALPHA, 12.0, 4.0);
         ui.painter().rect_filled(header, radius, colors.window_bg);
 
         let selected_dialog = self
@@ -27302,7 +27391,9 @@ impl CacheChat {
 
         // Title (16px Medium/SemiBold) + Subtitle (14px #AAAAAA / #707579).
         let title_width = (right_edge - (header.left() + title_left) - 6.0).max(0.0);
-        let title_font = appearance::themed_font(ui.ctx(), appearance::STYLE_TITLE);
+        // Web A: title 18px/500, subtitle 14px #C4C4C4.
+        let mut title_font = appearance::themed_font(ui.ctx(), appearance::STYLE_TITLE);
+        title_font.size = 18.0;
         let subtitle_font = appearance::themed_font(ui.ctx(), appearance::STYLE_BODY);
         let title_h = ui.fonts_mut(|f| f.row_height(&title_font));
         let sub_h = ui.fonts_mut(|f| f.row_height(&subtitle_font));
@@ -27385,7 +27476,7 @@ impl CacheChat {
                 title_width,
                 &status,
                 subtitle_font,
-                colors.window_sub_text_fg,
+                Color32::from_gray(0xC4),
             );
         }
 
@@ -33276,7 +33367,7 @@ mod tests {
             .data(|d| d.get_temp::<Rect>(v2_topbar_rect_id(Some(peer))))
             .expect("v2 topbar rect recorded");
         assert!(
-            (topbar.width() - 696.0).abs() < 1e-3,
+            (topbar.width() - 760.0).abs() < 1e-3,
             "topbar={topbar:?}, history={history_rect:?}"
         );
         assert!((topbar.height() - 48.0).abs() < 1e-3, "topbar={topbar:?}");
@@ -33292,7 +33383,7 @@ mod tests {
         let pinned = ctx
             .data(|d| d.get_temp::<Rect>(v2_pinned_rect_id(peer)))
             .expect("v2 pinned pill rect recorded");
-        assert!((pinned.width() - 696.0).abs() < 1e-3, "pinned={pinned:?}");
+        assert!((pinned.width() - 760.0).abs() < 1e-3, "pinned={pinned:?}");
         assert!((pinned.height() - 48.0).abs() < 1e-3, "pinned={pinned:?}");
         assert!(
             (pinned.top() - topbar.bottom() - 8.0).abs() < 1e-3,
@@ -33307,7 +33398,7 @@ mod tests {
             .data(|d| d.get_temp::<Rect>(v2_composer_rect_id(peer)))
             .expect("v2 composer pill rect recorded");
         assert!(
-            (composer.width() - 696.0).abs() < 1e-3,
+            (composer.width() - 708.0).abs() < 1e-3,
             "composer={composer:?}"
         );
         assert!(
@@ -33319,7 +33410,7 @@ mod tests {
             "composer={composer:?}, history={history_rect:?}"
         );
         assert!(
-            (composer.center().x - history_rect.center().x).abs() < 1e-2,
+            ((composer.left() + composer.right() + 52.0) * 0.5 - history_rect.center().x).abs() < 1e-2,
             "composer={composer:?}, history={history_rect:?}"
         );
 
@@ -33345,7 +33436,7 @@ mod tests {
         // `egui::Area` snaps `fixed_pos` to the physical pixel grid (`zoom_factor = 0.74`,
         // so 0.5 physical pixel = ~0.68 logical pt).
         assert!(
-            (go_down.right() - composer.right()).abs() < 1.0,
+            (go_down.right() - composer.right() - 52.0).abs() < 1.0,
             "go_down={go_down:?}, composer={composer:?}"
         );
         assert!(
@@ -33454,7 +33545,7 @@ mod tests {
             "multiline={multiline:?}, single_line={single_line:?}"
         );
         assert!(
-            (multiline.width() - 696.0).abs() < 1e-3,
+            (multiline.width() - 708.0).abs() < 1e-3,
             "multiline={multiline:?}"
         );
         assert!(
@@ -33612,7 +33703,7 @@ mod tests {
             let composer = ctx
                 .data(|d| d.get_temp::<Rect>(v2_composer_rect_id(peer)))
                 .expect("composer rect");
-            let primary_center = pos2(composer.right() - 4.0 - 20.0, composer.bottom() - 4.0 - 20.0);
+            let primary_center = pos2(composer.right() + 12.0 + 20.0, composer.bottom() - 4.0 - 20.0);
 
             // Non-empty draft toggles Mic -> Send; render one frame so `"composer-send"` registers,
             // then click the primary 40×40 circle to dispatch Request::Send.

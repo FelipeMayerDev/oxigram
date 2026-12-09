@@ -7017,6 +7017,17 @@ impl Pictures {
         self.entries.get(&key).and_then(Option::as_ref)
     }
 
+    /// Asks for the small picture behind a chat-list preview; one request per key.
+    fn want(&mut self, request: &mpsc::Sender<Request>, key: MediaKey) {
+        if !self.entries.contains_key(&key)
+            && self.pending.len() < THUMB_IN_FLIGHT
+            && !self.pending.contains(&key)
+            && request.send(Request::Image { key, original: false }).is_ok()
+        {
+            self.pending.push(key);
+        }
+    }
+
     fn cached(&self, key: MediaKey) -> Option<&TextureHandle> {
         self.entries.get(&key).and_then(Option::as_ref)
     }
@@ -7037,6 +7048,9 @@ impl Pictures {
         }
     }
 }
+
+/// Side of the media thumbnail before a chat-list preview.
+const PREVIEW_THUMB: f32 = 20.0;
 
 fn list_line(ui: &Ui, start: Pos2, width: f32, value: &str, font: FontId, color: Color32) {
     list_line_parts(ui, start, width, &[(value, font, color)]);
@@ -7419,9 +7433,12 @@ fn dialog_preview_parts(row: &DialogRow) -> (Option<String>, String) {
     };
     let media = match kind {
         "text" | "service" | "" => None,
-        "round" => Some("Vídeo curto"),
-        "dice" => Some("Dado"),
-        _ => Some(crate::rich_text::media_kind_label(kind).unwrap_or("Anexo")),
+        "round" => Some("Vídeo curto".to_owned()),
+        "dice" => Some("Dado".to_owned()),
+        "sticker" if !row.details.last_sticker_emoji.is_empty() => {
+            Some(format!("{} Sticker", row.details.last_sticker_emoji))
+        }
+        _ => Some(crate::rich_text::media_kind_label(kind).unwrap_or("Anexo").to_owned()),
     };
     let preview = if !text.is_empty() {
         if is_group {
@@ -7433,9 +7450,10 @@ fn dialog_preview_parts(row: &DialogRow) -> (Option<String>, String) {
             text.to_owned()
         }
     } else {
-        media.unwrap_or_default().to_owned()
+        media.unwrap_or_default()
     };
-    let sender = (is_group && !preview.is_empty() && kind != "service")
+    // Channels have no per-message sender, as in tdesktop.
+    let sender = (matches!(row.kind.as_str(), "group" | "supergroup") && !preview.is_empty() && kind != "service")
         .then(|| {
             if row.last_outgoing {
                 "Você".to_owned()
@@ -8564,6 +8582,8 @@ pub struct CacheChat {
     fixture_arrivals: VecDeque<(Duration, MessageRow)>,
     fixture_started: Option<Instant>,
     pictures: Pictures,
+    /// Chat-list preview thumbnails, apart from `pictures` so a small one never stands in for a bubble's.
+    previews: Pictures,
     local_cache_root: Option<PathBuf>,
     avatars: HashMap<(i64, i64), Option<TextureHandle>>,
     avatar_order: VecDeque<(i64, i64)>,
@@ -9435,6 +9455,7 @@ impl CacheChat {
             fixture_arrivals: VecDeque::new(),
             fixture_started: None,
             pictures: Pictures::new(),
+            previews: Pictures::new(),
             local_cache_root,
             avatars: HashMap::new(),
             avatar_order: VecDeque::new(),
@@ -13398,7 +13419,12 @@ impl CacheChat {
                         );
                     }
                 }
-                Update::Image(key, image) => self.pictures.finish(ctx, key, image),
+                Update::Image(key, image) => {
+                    if self.previews.pending.contains(&key) {
+                        self.previews.finish(ctx, key, image.clone());
+                    }
+                    self.pictures.finish(ctx, key, image)
+                }
                 Update::DownloadProgress(key, received) => {
                     if let Some(received) = received {
                         self.download_progress
@@ -24591,6 +24617,7 @@ impl CacheChat {
                 self.filter();
             }
         }
+        let mut wanted_previews: Vec<MediaKey> = Vec::new();
         let mut open = None;
         let mut chat_action_confirmation = None;
         let open_fixture_context_menu =
@@ -24824,6 +24851,13 @@ impl CacheChat {
                     } else {
                         colors.dialogs_text_fg
                     };
+                    let thumb_key = (typing_preview.is_none()
+                        && draft.is_none()
+                        && row.details.last_has_image
+                        && matches!(row.details.last_kind.as_str(), "photo" | "video" | "gif"))
+                    .then_some((row.id, row.last_id));
+                    let preview_thumb = thumb_key.and_then(|key| self.previews.cached(key));
+                    wanted_previews.extend(thumb_key);
                     let line: Vec<(String, FontId, Color32)> =
                         if let Some(typing) = &typing_preview {
                             [(typing.clone(), preview_font, preview_color)].into()
@@ -24843,11 +24877,28 @@ impl CacheChat {
                             .into()
                         } else {
                             let mut line = Vec::new();
-                            if let Some(sender) = sender.as_ref().filter(|_| !row.last_outgoing) {
+                            if let Some(sender) = &sender {
                                 line.push((
                                     format!("{sender}: "),
                                     preview_font.clone(),
-                                    appearance::sender_name_color(&colors, sender),
+                                    if row.last_outgoing {
+                                        preview_color
+                                    } else {
+                                        appearance::sender_name_color(&colors, sender)
+                                    },
+                                ));
+                            }
+                            if preview_thumb.is_some() {
+                                // Room for the thumbnail drawn over this gap.
+                                let space = p
+                                    .layout_no_wrap(" ".into(), preview_font.clone(), preview_color)
+                                    .size()
+                                    .x
+                                    .max(1.0);
+                                line.push((
+                                    " ".repeat(((PREVIEW_THUMB + 4.0) / space).ceil() as usize),
+                                    preview_font.clone(),
+                                    Color32::TRANSPARENT,
                                 ));
                             }
                             line.push((body, preview_font, preview_color));
@@ -24857,13 +24908,38 @@ impl CacheChat {
                         .iter()
                         .map(|(text, font, color)| (text.as_str(), font.clone(), *color))
                         .collect();
+                    let preview_origin = rect.left_top()
+                        + vec2(metrics.dialog_name_left, metrics.dialog_preview_top);
                     list_line_parts(
                         ui,
-                        rect.left_top()
-                            + vec2(metrics.dialog_name_left, metrics.dialog_preview_top),
+                        preview_origin,
                         rect.right() - left.x - badges - ticks - metrics.dialog_right_padding,
                         &line,
                     );
+                    if let Some(texture) = preview_thumb {
+                        let (prefix, font, color) = if sender.is_some() {
+                            (line[0].0, line[0].1.clone(), line[0].2)
+                        } else {
+                            ("", line[0].1.clone(), line[0].2)
+                        };
+                        let prefix_size = p.layout_no_wrap(prefix.to_owned(), font, color).size();
+                        let thumb = Rect::from_min_size(
+                            preview_origin
+                                + vec2(prefix_size.x, (prefix_size.y - PREVIEW_THUMB) * 0.5),
+                            egui::Vec2::splat(PREVIEW_THUMB),
+                        );
+                        // Crop to a centered square, like tdesktop's cover-fit thumbnails.
+                        let size = texture.size_vec2();
+                        let side = size.x.min(size.y).max(1.0);
+                        let uv = Rect::from_center_size(
+                            pos2(0.5, 0.5),
+                            vec2(side / size.x.max(1.0), side / size.y.max(1.0)),
+                        );
+                        egui::Image::new((texture.id(), thumb.size()))
+                            .uv(uv)
+                            .corner_radius(4)
+                            .paint_at(ui, thumb);
+                    }
                     if row.last_outgoing {
                         let read = row.last_id <= row.read_outbox;
                         appearance::draw_checkmarks(
@@ -25037,6 +25113,9 @@ impl CacheChat {
                 }
                 },
             );
+        for key in wanted_previews {
+            self.previews.want(&self.request, key);
+        }
         if let Some(confirmation) = chat_action_confirmation {
             self.confirm_chat_action = Some(confirmation);
             self.confirm_chat_action_pending = true;
@@ -30822,6 +30901,22 @@ fn viewer_info_rows(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dialog_preview_has_sender_prefix_and_sticker_emoji() {
+        let mut row = folder_fixture_dialog(1, "supergroup", "G", 0, false, false, false, 0);
+        row.last_text = "[sticker]".into();
+        row.details.last_kind = "sticker".into();
+        row.details.last_sender = "Fimose BOT".into();
+        row.details.last_sticker_emoji = "😂".into();
+        assert_eq!(dialog_preview_parts(&row), (Some("Fimose".into()), "😂 Sticker".into()));
+        row.last_outgoing = true;
+        assert_eq!(dialog_preview_parts(&row).0.as_deref(), Some("Você"));
+        row.kind = "channel".into();
+        assert_eq!(dialog_preview_parts(&row).0, None);
+        row.kind = "user".into();
+        assert_eq!(dialog_preview_parts(&row).0, None);
+    }
+
     use super::*;
 
     #[test]

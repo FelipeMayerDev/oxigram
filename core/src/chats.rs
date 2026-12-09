@@ -1822,6 +1822,7 @@ fn dialog_row(dialog: &Dialog) -> DialogRow {
         last_sender: last.and_then(Message::sender).map(display_name).unwrap_or_default(),
         last_kind: last_media.as_ref().map(|media| media.kind.to_owned()).unwrap_or_default(),
         last_has_image: last_media.is_some_and(|media| media.image.is_some()),
+        last_sticker_emoji: last.map(media::sticker_emoji).unwrap_or_default(),
     };
     DialogRow {
         id: dialog_id(dialog.peer_id()),

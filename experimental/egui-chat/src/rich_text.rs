@@ -768,10 +768,24 @@ pub fn archived_unread_count(dialogs: &[oxigram_core::store::chats::DialogRow]) 
     dialogs.iter().filter(|row| row.archived && row.unread > 0).count()
 }
 
+/// Archive badge: the server's whole-folder count wins over the local one,
+/// which only sees the dialogs loaded so far.
+pub fn archived_badge_count(server: Option<i32>, local: usize) -> usize {
+    server.map_or(local, |n| n.max(0) as usize)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use eframe::egui::text::FontFamily;
+
+    #[test]
+    fn archived_badge_prefers_server() {
+        assert_eq!(archived_badge_count(Some(23), 20), 23);
+        assert_eq!(archived_badge_count(Some(0), 3), 0);
+        assert_eq!(archived_badge_count(None, 20), 20);
+        assert_eq!(archived_badge_count(Some(-1), 4), 0);
+    }
 
     #[test]
     fn album_labels() {

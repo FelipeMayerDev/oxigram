@@ -2067,6 +2067,7 @@ enum Update {
     PickerStickerSets(Result<Vec<PickerStickerSet>, String>),
     PickerThumbnail(i64, Option<ColorImage>),
     CachedDialogs(Vec<DialogRow>),
+    ArchivedUnread(Option<i32>),
     Connected(Result<(), String>),
     Search {
         sequence: u64,
@@ -5617,6 +5618,9 @@ fn online_worker(
                     Ok::<_, oxigram_core::error::UiError>(rows)
                 });
                 sink.publish(Update::Dialogs(result.map_err(live_error)));
+                sink.publish(Update::ArchivedUnread(
+                    runtime.block_on(online::archived_unread_peers(&telegram)),
+                ));
             }
             Request::Contacts => {
                 let contacts = runtime
@@ -6436,6 +6440,9 @@ fn online_worker(
                     online::cached_dialogs(&telegram).await
                 });
                 sink.publish(Update::Dialogs(result.map_err(live_error)));
+                sink.publish(Update::ArchivedUnread(
+                    runtime.block_on(online::archived_unread_peers(&telegram)),
+                ));
             }
             Request::Unread(peer) => {
                 let result = runtime.block_on(async {
@@ -6443,6 +6450,9 @@ fn online_worker(
                     online::cached_dialogs(&telegram).await
                 });
                 sink.publish(Update::Dialogs(result.map_err(live_error)));
+                sink.publish(Update::ArchivedUnread(
+                    runtime.block_on(online::archived_unread_peers(&telegram)),
+                ));
             }
             Request::Archive { peer, archived } => {
                 let result = runtime.block_on(async {
@@ -6450,6 +6460,9 @@ fn online_worker(
                     online::cached_dialogs(&telegram).await
                 });
                 sink.publish(Update::Dialogs(result.map_err(live_error)));
+                sink.publish(Update::ArchivedUnread(
+                    runtime.block_on(online::archived_unread_peers(&telegram)),
+                ));
             }
             Request::PinDialog { peer, pinned } => {
                 let result = runtime.block_on(async {
@@ -8717,6 +8730,8 @@ pub struct CacheChat {
     request: mpsc::Sender<Request>,
     updates: mpsc::Receiver<Update>,
     dialogs: Vec<DialogRow>,
+    /// Server-side unread chat count of the Archive folder.
+    archived_unread_server: Option<i32>,
     dialog_typing: HashMap<i64, Vec<DialogTyping>>,
     filtered: Vec<usize>,
     search: String,
@@ -9590,6 +9605,7 @@ impl CacheChat {
             request,
             updates,
             dialogs: Vec::new(),
+            archived_unread_server: None,
             dialog_typing: HashMap::new(),
             filtered: Vec::new(),
             search: String::new(),
@@ -13314,6 +13330,9 @@ impl CacheChat {
                     self.unlock_available = false;
                     self.passcode_error = Some(error);
                     self.clear_locked_view(ctx);
+                }
+                Update::ArchivedUnread(count) => {
+                    self.archived_unread_server = count.or(self.archived_unread_server);
                 }
                 Update::CachedDialogs(mut dialogs) => {
                     DialogRow::keep_read_outbox(&self.dialogs, &mut dialogs);
@@ -25831,7 +25850,10 @@ impl CacheChat {
             appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_NAME),
             colors.dialogs_name_fg,
         );
-        let unread = crate::rich_text::archived_unread_count(&self.dialogs);
+        let unread = crate::rich_text::archived_badge_count(
+            self.archived_unread_server,
+            crate::rich_text::archived_unread_count(&self.dialogs),
+        );
         let mut preview_right = rect.right() - ROW_PAD;
         if unread > 0 {
             let count = unread.min(i32::MAX as usize) as i32;

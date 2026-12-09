@@ -74,6 +74,23 @@ pub async fn cached_dialogs(tg: &Telegram) -> Result<Vec<DialogRow>, UiError> {
     with_db(&db, |conn| cache::load_dialogs(conn))
 }
 
+/// Chats with unread messages in the Archive folder, muted ones included
+/// (Web A's "Arquivados" badge), as counted by the server over the whole
+/// folder. `None` when the call fails or the reply has no folder entry.
+pub async fn archived_unread_peers(tg: &Telegram) -> Option<i32> {
+    let Handles { client, .. } = tg.handles().await.ok()?;
+    let request = tl::functions::messages::GetPeerDialogs {
+        peers: vec![tl::types::InputDialogPeerFolder { folder_id: ARCHIVE_FOLDER }.into()],
+    };
+    let tl::enums::messages::PeerDialogs::Dialogs(reply) = client.invoke(&request).await.ok()?;
+    reply.dialogs.into_iter().find_map(|dialog| match dialog {
+        tl::enums::Dialog::Folder(f) => {
+            Some(f.unread_muted_peers_count.saturating_add(f.unread_unmuted_peers_count))
+        }
+        _ => None,
+    })
+}
+
 /// Fetches the next page of dialogs; `reset` starts over from the top.
 pub async fn load_dialogs(tg: &Telegram, reset: bool) -> Result<DialogPage, UiError> {
     let started = std::time::Instant::now();

@@ -24451,6 +24451,7 @@ impl CacheChat {
 
         egui::ScrollArea::vertical()
             .id_salt(("dialogs-v2", self.archived))
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .max_height(scroll_height)
             .show_rows(
                 ui,
@@ -24607,6 +24608,22 @@ impl CacheChat {
                             top_right -= 16.0;
                         }
 
+                        // Web K: pin sits on the top line, left of the time/checks.
+                        if row.pinned {
+                            crate::icons::draw(
+                                &p,
+                                pos2(top_right - 7.0, rect.top() + metrics.dialog_date_top + 7.5),
+                                Icon::Pin,
+                                14.0,
+                                if active {
+                                    active_fg
+                                } else {
+                                    colors.menu_icon_fg
+                                },
+                            );
+                            top_right -= 18.0;
+                        }
+
                         // Top line left: title (`16px` Medium/SemiBold), optional verified badge & mute icon.
                         let title_left = rect.left_top()
                             + vec2(metrics.dialog_name_left, metrics.dialog_name_top);
@@ -24743,21 +24760,6 @@ impl CacheChat {
                             crate::icons::draw(&p, mention_center, Icon::MentionAt, 18.0, mention_fg);
                             bottom_right -= badge_h + 5.0;
                         }
-                        if row.pinned && row.unread == 0 && !mentions {
-                            crate::icons::draw(
-                                &p,
-                                pos2(bottom_right - 8.0, badge_y),
-                                Icon::Pin,
-                                15.0,
-                                if active {
-                                    active_fg
-                                } else {
-                                    colors.menu_icon_fg
-                                },
-                            );
-                            bottom_right -= 19.0;
-                        }
-
                         // Bottom line left: preview (`15px` Regular).
                         let typing_preview = self.dialog_typing_preview(row);
                         let draft = (!active && typing_preview.is_none())
@@ -25060,9 +25062,9 @@ impl CacheChat {
         }
         crate::icons::draw(
             ui.painter(),
-            pos2(search_rect.left() + 20.0, search_rect.center().y),
+            pos2(search_rect.left() + 22.0, search_rect.center().y),
             Icon::Search,
-            17.0,
+            22.0,
             if focused {
                 colors.active_line_fg
             } else {
@@ -25072,9 +25074,9 @@ impl CacheChat {
 
         let clear_space = if self.search.is_empty() { 14.0 } else { 36.0 };
         let edit_rect = Rect::from_min_max(
-            pos2(search_rect.left() + 38.0, search_rect.top()),
+            pos2(search_rect.left() + 42.0, search_rect.top()),
             pos2(
-                (search_rect.right() - clear_space).max(search_rect.left() + 39.0),
+                (search_rect.right() - clear_space).max(search_rect.left() + 43.0),
                 search_rect.bottom(),
             ),
         );
@@ -25165,7 +25167,8 @@ impl CacheChat {
 
     /// Visual v2 folder/filter tab bar inside the floating sidebar.
     fn chats_v2_folder_tabs(&mut self, ui: &mut Ui, theme: &crate::theme::Theme) {
-        if self.archived {
+        // Web K shows the folder strip only when the user has real folders.
+        if self.archived || self.folders.is_empty() {
             return;
         }
         let colors = theme.colors;
@@ -25631,9 +25634,7 @@ impl CacheChat {
             }
         }
         let mut edit_folder = None;
-        // Web K shows the folder strip only when the user has real folders.
-        let v2 = crate::theme::is_visual_v2(ui.ctx());
-        if !self.archived && !(v2 && self.folders.is_empty()) {
+        if !self.archived {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.0;
                 if self.folders.is_empty() {
@@ -25765,11 +25766,6 @@ impl CacheChat {
         ui.spacing_mut().scroll.interact_handle_opacity = 1.0;
         egui::ScrollArea::vertical()
             .id_salt(("dialogs", self.archived))
-            .scroll_bar_visibility(if v2 {
-                egui::scroll_area::ScrollBarVisibility::AlwaysHidden
-            } else {
-                egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded
-            })
             .show_rows(
                 ui,
                 metrics.dialog_row_height,

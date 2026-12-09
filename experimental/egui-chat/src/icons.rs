@@ -22,6 +22,8 @@ pub enum Icon {
     Unpin,
     Mute,
     Unmute,
+    VolumeMuted,
+    Volume,
     Archive,
     Unarchive,
     Read,
@@ -172,6 +174,12 @@ fn source(icon: Icon) -> Option<Source> {
         Icon::Refresh => Svg(svg!("chat/refresh.svg")),
         Icon::Call => Svg(
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path fill="#ffffff" d="M6.6 10.8c1.4 2.8 3.8 5.1 6.6 6.6l2.2-2.2c.3-.3.7-.4 1-.2 1.1.4 2.3.6 3.6.6.6 0 1 .4 1 1V20c0 .6-.4 1-1 1C10.6 21 3 13.4 3 4c0-.6.4-1 1-1h3.5c.6 0 1 .4 1 1 0 1.3.2 2.5.6 3.6.1.3 0 .7-.2 1z"/></svg>"##,
+        ),
+        Icon::Volume => Svg(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="#ffffff"><path d="M3 9v6h4l5 5V4L7 9z"/><path d="M14 8.5a5 5 0 0 1 0 7v-2a3 3 0 0 0 0-3zM16.2 6.3a8 8 0 0 1 0 11.4l-1.4-1.4a6 6 0 0 0 0-8.6z"/></g></svg>"##,
+        ),
+        Icon::VolumeMuted => Svg(
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="#ffffff"><path d="M3 9v6h4l5 5V4L7 9z"/><path d="M15.3 9.7l1.4-1.4 2.3 2.3 2.3-2.3 1.4 1.4-2.3 2.3 2.3 2.3-1.4 1.4-2.3-2.3-2.3 2.3-1.4-1.4 2.3-2.3z"/></g></svg>"##,
         ),
         Icon::MoreVertical => Svg(
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><g fill="#ffffff"><circle cx="12" cy="5" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="12" cy="19" r="2"/></g></svg>"##,
@@ -429,6 +437,8 @@ pub fn button(
     } else {
         color
     };
-    draw(ui.painter(), rect.center(), icon, 19.0, glyph_color);
+    // Web A: 24px glyph in a 40px hit area.
+    let size = if crate::theme::is_visual_v2(ui.ctx()) { (rect.width().min(rect.height()) * 0.6).min(24.0) } else { 19.0 };
+    draw(ui.painter(), rect.center(), icon, size, glyph_color);
     response
 }

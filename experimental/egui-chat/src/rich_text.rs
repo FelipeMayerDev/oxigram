@@ -46,6 +46,7 @@ impl FormatLocale {
         }
     }
 
+    #[cfg(test)]
     fn from_tag(tag: &str) -> Self {
         let normalized = tag
             .split(['.', '@'])
@@ -71,23 +72,9 @@ impl FormatLocale {
     }
 }
 
+/// The app UI is pt-BR: 24h clock and Portuguese labels whatever LANG says.
 fn format_locale() -> FormatLocale {
-    static LOCALE: OnceLock<FormatLocale> = OnceLock::new();
-    *LOCALE.get_or_init(|| {
-        let configured = ["LC_ALL", "LC_TIME", "LC_MESSAGES", "LANG"]
-            .into_iter()
-            .find_map(|key| std::env::var(key).ok().filter(|value| !value.trim().is_empty()))
-            .or_else(sys_locale::get_locale);
-        let Some(configured) = configured else {
-            return FormatLocale::portuguese();
-        };
-        let tag = configured.split(['.', '@']).next().unwrap_or_default();
-        if matches!(tag.to_ascii_uppercase().as_str(), "C" | "POSIX") {
-            FormatLocale::portuguese()
-        } else {
-            FormatLocale::from_tag(&configured)
-        }
-    })
+    FormatLocale::portuguese()
 }
 
 fn translated_or_fallback(source: &str, portuguese: &str) -> String {
@@ -546,34 +533,39 @@ fn entity_url(text: &str, span: &Span<'_>) -> Option<String> {
 }
 
 pub fn format_presence(presence: &Presence) -> (String, bool) {
-    let now = chrono::Utc::now().timestamp();
+    format_presence_at(presence, chrono::Utc::now().timestamp())
+}
+
+fn format_presence_at(presence: &Presence, now: i64) -> (String, bool) {
     match presence.kind {
         "online" if presence.at == 0 || presence.at > now => ("online".to_owned(), true),
         "online" | "offline" if presence.at > 0 => {
             let delta = now.saturating_sub(presence.at);
+            let Some(date) = chrono::DateTime::from_timestamp(presence.at, 0).map(|d| d.with_timezone(&Local))
+            else {
+                return (String::new(), false);
+            };
+            let days = (chrono::DateTime::from_timestamp(now, 0).map_or(date, |n| n.with_timezone(&Local))
+                .date_naive()
+                - date.date_naive())
+            .num_days();
             let label = if delta < 60 {
                 "visto agora há pouco".to_owned()
             } else if delta < 3600 {
-                format!("visto há {} min", delta / 60)
-            } else if delta < 86_400 {
-                let dt = chrono::DateTime::from_timestamp(presence.at, 0)
-                    .map(|d| format_clock(d.with_timezone(&Local)))
-                    .unwrap_or_default();
-                format!("visto às {dt}")
+                let minutes = delta / 60;
+                format!("visto há {minutes} {}", if minutes == 1 { "minuto" } else { "minutos" })
+            } else if days == 0 {
+                format!("visto por último hoje às {}", format_clock(date))
+            } else if days == 1 {
+                format!("visto por último ontem às {}", format_clock(date))
             } else {
-                let dt = chrono::DateTime::from_timestamp(presence.at, 0)
-                    .map(|d| {
-                        let d = d.with_timezone(&Local);
-                        format!("{} {}", format_short_date(d), format_clock(d))
-                    })
-                    .unwrap_or_default();
-                format!("visto em {dt}")
+                format!("visto por último em {}", date.format("%d/%m/%Y"))
             };
             (label, false)
         }
         "recently" => ("visto recentemente".to_owned(), false),
-        "week" => ("visto nesta semana".to_owned(), false),
-        "month" => ("visto neste mês".to_owned(), false),
+        "week" => ("visto na última semana".to_owned(), false),
+        "month" => ("visto no último mês".to_owned(), false),
         _ => (String::new(), false),
     }
 }
@@ -591,8 +583,8 @@ pub fn format_day_pill(date: NaiveDate) -> String {
         "September", "October", "November", "December",
     ];
     const PORTUGUESE_MONTHS: [&str; 12] = [
-        "jan.", "fev.", "mar.", "abr.", "mai.", "jun.", "jul.", "ago.", "set.", "out.",
-        "nov.", "dez.",
+        "janeiro", "fevereiro", "março", "abril", "maio", "junho", "julho", "agosto",
+        "setembro", "outubro", "novembro", "dezembro",
     ];
     let month_index = (date.month() as usize).saturating_sub(1).min(11);
     let english_month = ENGLISH_MONTHS[month_index];
@@ -873,6 +865,35 @@ mod tests {
             format_day_pill(today.pred_opt().unwrap()),
             translated_or_fallback("Yesterday", "Ontem")
         );
+    }
+
+    #[test]
+    fn pt_br_day_pill_and_24h_time() {
+        assert_eq!(format_day_pill(NaiveDate::from_ymd_opt(2000, 11, 30).unwrap()), "30 de novembro de 2000");
+        let now = Local::now().date_naive();
+        let same_year = NaiveDate::from_ymd_opt(now.year(), 1, 2).unwrap();
+        if same_year != now && now.pred_opt() != Some(same_year) {
+            assert_eq!(format_day_pill(same_year), "2 de janeiro");
+        }
+        use chrono::TimeZone;
+        let t = Local.with_ymd_and_hms(2026, 3, 1, 20, 19, 0).unwrap().timestamp();
+        assert_eq!(format_time(t), "20:19");
+        let t = Local.with_ymd_and_hms(2026, 3, 1, 0, 54, 0).unwrap().timestamp();
+        assert_eq!(format_time(t), "00:54");
+    }
+
+    #[test]
+    fn presence_labels_are_pt_br() {
+        use chrono::TimeZone;
+        let now = Local.with_ymd_and_hms(2026, 3, 10, 23, 0, 0).unwrap().timestamp();
+        let p = |kind, at| format_presence_at(&Presence { kind, at }, now).0;
+        assert_eq!(p("online", now + 60), "online");
+        assert_eq!(p("offline", now - 5 * 60), "visto há 5 minutos");
+        let at = Local.with_ymd_and_hms(2026, 3, 10, 20, 15, 0).unwrap().timestamp();
+        assert_eq!(p("offline", at), "visto por último hoje às 20:15");
+        let at = Local.with_ymd_and_hms(2026, 3, 9, 20, 15, 0).unwrap().timestamp();
+        assert_eq!(p("offline", at), "visto por último ontem às 20:15");
+        assert_eq!(p("recently", 0), "visto recentemente");
     }
 
     #[test]

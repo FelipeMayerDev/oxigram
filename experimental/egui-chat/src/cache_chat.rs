@@ -1506,6 +1506,7 @@ enum Request {
         mute_until: i32,
     },
     PeerInfo(i64),
+    PeerPresence(i64),
     MyAccount,
     GroupMembers(i64),
     BotCommands(i64),
@@ -2034,6 +2035,7 @@ enum Update {
     Folders(Result<Vec<Folder>, String>),
     FolderSaved(Result<Vec<Folder>, String>),
     PeerInfo(i64, Result<online::PeerInfo, String>),
+    PeerPresence(i64, Option<chats::Presence>),
     MyAccount(Result<AccountProfile, String>),
     GroupMembers(i64, Result<Vec<online::GroupMember>, String>),
     SendAsPeers(i64, Result<Vec<online::SendAsIdentity>, String>),
@@ -5068,6 +5070,7 @@ fn worker(
                 | Request::DeleteChat(_)
                 | Request::Mute { .. }
                 | Request::PeerInfo(_)
+                | Request::PeerPresence(_)
                 | Request::GroupMembers(_)
                 | Request::SendAs(_)
                 | Request::BotCommands(_)
@@ -5695,6 +5698,15 @@ fn online_worker(
                 runtime.spawn(async move {
                     let info = online::peer_info(&telegram, peer).await.map_err(live_error);
                     sink.publish(Update::PeerInfo(peer, info));
+                });
+            }
+            Request::PeerPresence(peer) => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    if let Ok(Some(presence)) = online::peer_presence(&telegram, peer).await {
+                        sink.publish(Update::PeerPresence(peer, Some(presence)));
+                    }
                 });
             }
             Request::MyAccount => {
@@ -6825,7 +6837,7 @@ fn draw_inline_video_v2(
     crate::icons::draw(
         painter,
         pos2(pill.right() - 12.0, pill.center().y),
-        Icon::Mute,
+        Icon::VolumeMuted,
         12.0,
         Color32::WHITE,
     );
@@ -6939,7 +6951,7 @@ fn draw_video_controls(
                 ui,
                 rect,
                 ui.scope_id().with((key, "mute")),
-                if *muted { Icon::Mute } else { Icon::Unmute },
+                if *muted { Icon::VolumeMuted } else { Icon::Volume },
                 fg,
                 hover,
                 if *muted { "Ativar som" } else { "Silenciar" },
@@ -8704,6 +8716,7 @@ pub struct CacheChat {
     peer: Option<i64>,
     peer_info: HashMap<i64, online::PeerInfo>,
     peer_info_requested: HashSet<i64>,
+    peer_presence_requested: HashSet<i64>,
     peer_info_errors: HashMap<i64, String>,
     info_media_tab: SharedMediaTab,
     shared_media_pending: HashMap<(i64, SharedMediaTab), u64>,
@@ -9578,6 +9591,7 @@ impl CacheChat {
             peer: None,
             peer_info: HashMap::new(),
             peer_info_requested: HashSet::new(),
+            peer_presence_requested: HashSet::new(),
             peer_info_errors: HashMap::new(),
             info_media_tab: SharedMediaTab::default(),
             shared_media_pending: HashMap::new(),
@@ -12878,6 +12892,7 @@ impl CacheChat {
         let _ = self.request.send(Request::ActiveChat(None));
         self.peer_info.clear();
         self.peer_info_requested.clear();
+        self.peer_presence_requested.clear();
         self.peer_info_errors.clear();
         self.my_account = None;
         self.my_account_requested = false;
@@ -13468,6 +13483,11 @@ impl CacheChat {
                         self.peer_info_errors.insert(peer, error);
                     }
                 },
+                Update::PeerPresence(peer, presence) => {
+                    if let Some(dialog) = self.dialogs.iter_mut().find(|d| d.id == peer) {
+                        dialog.presence = presence;
+                    }
+                }
                 Update::MyAccount(result) => match result {
                     Ok(profile) => {
                         self.my_account = Some(profile);
@@ -14378,6 +14398,18 @@ impl CacheChat {
         }
     }
 
+    /// Dialog rows loaded from the cache carry no user status; ask for it once per open chat.
+    fn request_peer_presence(&mut self, dialog: Option<&DialogRow>) {
+        if let Some(dialog) = dialog
+            && self.connected
+            && dialog.kind == "user"
+            && !dialog.bot
+            && self.peer_presence_requested.insert(dialog.id)
+        {
+            let _ = self.request.send(Request::PeerPresence(dialog.id));
+        }
+    }
+
     fn event(&mut self, event: UiEvent) {
         match event {
             UiEvent::Typing {
@@ -14476,6 +14508,11 @@ impl CacheChat {
                 }
                 if boundary_changed && self.peer == Some(peer_id) {
                     self.layout.clear();
+                }
+            }
+            UiEvent::Presence { peer_id, presence } => {
+                if let Some(dialog) = self.dialogs.iter_mut().find(|d| d.id == peer_id) {
+                    dialog.presence = Some(presence);
                 }
             }
             UiEvent::Reactions {
@@ -27324,13 +27361,19 @@ impl CacheChat {
         {
             let _ = self.request.send(Request::PeerInfo(dialog.id));
         }
+        self.request_peer_presence(selected_dialog.as_ref());
         let title = selected_dialog.as_ref().map_or("Oxigram", dialog_title);
         let status = if self.connected {
-            if let Some(presence) = selected_dialog
+            if selected_dialog.as_ref().is_some_and(|row| row.bot) {
+                "bot".to_owned()
+            } else if let Some(presence) = selected_dialog
                 .as_ref()
                 .and_then(|row| row.presence.as_ref())
             {
-                crate::rich_text::format_presence(presence).0
+                match crate::rich_text::format_presence(presence).0 {
+                    label if label.is_empty() => "visto há muito tempo".to_owned(),
+                    label => label,
+                }
             } else {
                 match selected_dialog.as_ref().map(|row| row.kind.as_str()) {
                     Some(kind @ ("group" | "supergroup" | "channel")) => {
@@ -27479,6 +27522,25 @@ impl CacheChat {
 
         let search_open = self.search_open && self.connected && self.peer.is_some();
         if self.peer.is_some() {
+            if selected_dialog.as_ref().is_some_and(|row| row.kind == "user" && !row.bot) {
+                let call_rect = Rect::from_min_size(
+                    pos2(right_edge - btn_size, btn_y),
+                    vec2(btn_size, btn_size),
+                );
+                // ponytail: calls are not implemented, so this is a disabled placeholder.
+                appearance::on_hover_text(
+                    icon_button(
+                        ui,
+                        call_rect,
+                        "chat-call",
+                        Icon::Call,
+                        colors.menu_icon_fg,
+                        false,
+                    ),
+                    "Chamadas ainda não são suportadas",
+                );
+                right_edge = call_rect.left() - 2.0;
+            }
             let search_rect = Rect::from_min_size(
                 pos2(right_edge - btn_size, btn_y),
                 vec2(btn_size, btn_size),
@@ -27517,25 +27579,6 @@ impl CacheChat {
             }
             right_edge = search_rect.left() - 2.0;
 
-            if selected_dialog.as_ref().is_some_and(|row| row.kind == "user") {
-                let call_rect = Rect::from_min_size(
-                    pos2(right_edge - btn_size, btn_y),
-                    vec2(btn_size, btn_size),
-                );
-                // ponytail: calls are not implemented, so this is a disabled placeholder.
-                appearance::on_hover_text(
-                    icon_button(
-                        ui,
-                        call_rect,
-                        "chat-call",
-                        Icon::Call,
-                        colors.menu_icon_fg,
-                        false,
-                    ),
-                    "Chamadas ainda não são suportadas",
-                );
-                right_edge = call_rect.left() - 2.0;
-            }
         }
 
         // Title (16px Medium/SemiBold) + Subtitle (14px #AAAAAA / #707579).
@@ -28984,6 +29027,7 @@ impl CacheChat {
             .iter()
             .find(|row| Some(row.id) == self.peer)
             .cloned();
+        self.request_peer_presence(selected_dialog.as_ref());
         let title = selected_dialog.as_ref().map_or("Oxigram", dialog_title);
         let status = if self.connected {
             if let Some(presence) = selected_dialog.as_ref().and_then(|row| row.presence.as_ref()) {

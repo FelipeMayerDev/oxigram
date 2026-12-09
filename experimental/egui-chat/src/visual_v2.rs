@@ -350,7 +350,7 @@ pub const WEB_V2_NIGHT_THEME: Theme = Theme {
         rail_bg: Color32::from_rgb(0x0F, 0x0F, 0x0F),
         rail_active: Color32::from_rgb(0x29, 0x27, 0x30),
         rail_fg: Color32::from_rgb(0xAA, 0xAA, 0xAA),
-        menu_icon_fg: Color32::from_rgb(0x70, 0x75, 0x79),
+        menu_icon_fg: Color32::from_rgb(0xAA, 0xAA, 0xAA),
         menu_icon_fg_over: Color32::from_rgb(0xFF, 0xFF, 0xFF),
         sent_tick: Color32::from_rgb(0xFF, 0xFF, 0xFF),
         list_sender: Color32::from_rgb(0x87, 0x74, 0xE1),

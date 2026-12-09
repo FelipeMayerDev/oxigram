@@ -55,6 +55,11 @@ pub enum UiEvent {
         unread: i32,
         max_id: i32,
     },
+    /// `count` mentions/contents of a channel chat were read on any device.
+    ReadContents {
+        peer_id: i64,
+        count: i32,
+    },
     /// "Отметить как (не)прочитанное", on any device.
     UnreadMark {
         peer_id: i64,
@@ -320,8 +325,8 @@ impl UiSink {
 }
 
 pub async fn run(client: Client, receiver: mpsc::Receiver<UpdatesLike>, db: Db, ui: Arc<UiSink>) {
-    // Missed messages are not replayed: every chat is refetched when opened.
-    let configuration = UpdatesConfiguration { catch_up: false };
+    // Replay what arrived while closed (getDifference), like official clients.
+    let configuration = UpdatesConfiguration { catch_up: true };
     let mut stream = match client.stream_updates(receiver, configuration).await {
         Ok(stream) => stream,
         Err(_) => {
@@ -409,7 +414,10 @@ fn apply(db: &Db, ui: &UiSink, update: Update) -> Option<UiEvent> {
             let peer_id = chats::dialog_id(message.peer_id());
             let row = chats::message_row(&message, peer_id);
             let peer = chats::peer_summary(message.peer());
-            store(db, |conn| cache::save_messages(conn, std::slice::from_ref(&row)));
+            store(db, |conn| {
+                cache::save_messages(conn, std::slice::from_ref(&row))?;
+                cache::set_last_message(conn, &row)
+            });
             Some(UiEvent::Message { message: row, peer })
         }
         Update::MessageEdited(message) => {
@@ -461,6 +469,10 @@ fn raw_event(db: &Db, ui: &UiSink, update: tl::enums::Update) -> Option<UiEvent>
             let peer_id = chats::dialog_id(PeerId::channel(read.channel_id)?);
             read_inbox(db, peer_id, read.still_unread_count, read.max_id)
         }
+        U::ChannelReadMessagesContents(read) => Some(UiEvent::ReadContents {
+            peer_id: chats::dialog_id(PeerId::channel(read.channel_id)?),
+            count: read.messages.len() as i32,
+        }),
         U::DialogUnreadMark(mark) if mark.saved_peer_id.is_none() => {
             let tl::enums::DialogPeer::Peer(dialog) = mark.peer else { return None };
             let peer_id = chats::dialog_id(PeerId::from(dialog.peer));

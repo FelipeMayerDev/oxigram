@@ -5310,6 +5310,7 @@ fn online_worker(
     ));
     crate::notifications::DesktopNotifier::install(
         notification_context,
+        profile.media.clone(),
         &telegram.ui,
         notification_preferences,
     );

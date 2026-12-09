@@ -35,12 +35,19 @@ pub fn drain_clicks() -> Vec<(i64, i32)> {
 /// egui's window focus is checked by the core before notifying the open chat.
 pub struct DesktopNotifier {
     context: egui::Context,
+    /// Core cache dir; chat photos live in `avatars/{peer}_{photo}.jpg`.
+    cache_dir: std::path::PathBuf,
 }
 
 impl DesktopNotifier {
-    pub fn install(context: egui::Context, ui: &UiSink, preferences: NotificationPreferences) {
+    pub fn install(
+        context: egui::Context,
+        cache_dir: std::path::PathBuf,
+        ui: &UiSink,
+        preferences: NotificationPreferences,
+    ) {
         ui.set_notification_preferences(preferences);
-        ui.set_notifier(Box::new(Self { context }));
+        ui.set_notifier(Box::new(Self { context, cache_dir }));
     }
 }
 
@@ -57,7 +64,7 @@ impl Notifier for DesktopNotifier {
         &self,
         title: String,
         body: String,
-        _avatar: Option<(i64, String)>,
+        avatar: Option<(i64, String)>,
         sound: bool,
         target: Option<(i64, i32)>,
     ) {
@@ -65,11 +72,20 @@ impl Notifier for DesktopNotifier {
             return;
         }
         let context = self.context.clone();
+        // ponytail: only photos already cached by the chat list; a chat never
+        // shown keeps the app icon (download it here if that matters).
+        let picture = avatar
+            .map(|(peer, photo)| self.cache_dir.join("avatars").join(format!("{peer}_{photo}.jpg")))
+            .filter(|path| path.is_file());
         // D-Bus and the native notification APIs may block while showing a
         // toast, so keep the update-stream task free to receive new messages.
         std::thread::spawn(move || {
             let mut notification = notify_rust::Notification::new();
             notification.appname("Oxigram").summary(&title).body(&body);
+            // Sender photo like Telegram: image hint for spec daemons, app icon for mako/dunst.
+            if let Some(path) = picture.as_deref().and_then(|p| p.to_str()) {
+                notification.image_path(path).icon(path);
+            }
             // The freedesktop new-message sound; daemons without it fall
             // back to their own default when the hint names a missing file.
             if sound {
@@ -120,6 +136,7 @@ mod tests {
     fn notification_toast_opens_its_chat() {
         let notifier = DesktopNotifier {
             context: egui::Context::default(),
+            cache_dir: std::env::temp_dir(),
         };
         notifier.show_with_target(
             "Maria Souza".into(),

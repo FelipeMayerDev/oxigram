@@ -25627,7 +25627,12 @@ impl CacheChat {
         let read_outbox = dialog.map_or(0, |row| row.read_outbox);
         let can_post = dialog.is_none_or(|row| row.can_post);
         let can_report = dialog.is_some_and(|row| channel_peer(row.id) || row.bot);
-        let width = ((ui.available_width() - 32.0) * 0.74)
+        let column_width = crate::bubble::history_column_width(
+            ui.available_width(),
+            crate::theme::is_visual_v2(ui.ctx()),
+            theme,
+        );
+        let width = ((column_width - 32.0) * 0.74)
             .clamp(136.0, metrics.bubble_max_width)
             .floor();
         let scale = ui.ctx().pixels_per_point();
@@ -26363,7 +26368,7 @@ impl CacheChat {
                         .clicked()
                     });
                 if !self.selection.is_empty() {
-                    if self.selection.contains(&row.id) {
+                    if self.selection.contains(&row.id) && !crate::theme::is_visual_v2(ui.ctx()) {
                         ui.painter().rect_filled(bounds, 10, colors.msg_select_overlay);
                     }
                     if checkbox_click {
@@ -26585,7 +26590,8 @@ impl CacheChat {
             crate::bubble::paint_date_pill(
                 &painter,
                 history_rect.center().x,
-                history_rect.top() + 16.0,
+                history_rect.top()
+                    + crate::bubble::date_pill_center_offset(crate::theme::is_visual_v2(ui.ctx())),
                 &label,
                 theme,
             );

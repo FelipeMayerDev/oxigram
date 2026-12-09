@@ -8,11 +8,402 @@ use eframe::egui::{
 use oxigram_core::store::chats::{self, InlineButton, MessageRow, SpecialMediaDetails};
 
 use crate::appearance;
-use crate::theme::Theme;
+use crate::theme::{self, Theme};
 use crate::rich_text::{self, EmojiSpan, LinkSpan};
+use crate::visual_v2::{WebV2Metrics, v2_chat_column_rect};
 use crate::{appearance::Icon, icons};
 
 pub const UNREAD_DIVIDER_HEIGHT: f32 = 30.0;
+
+/// Visual v2 (Telegram Web K) bubble drop shadow `rgba(16, 35, 47, 0.15)`.
+const V2_BUBBLE_SHADOW_RGB: (u8, u8, u8) = (16, 35, 47);
+const V2_BUBBLE_SHADOW_ALPHA: u8 = 38;
+const V2_BUBBLE_SHADOW_OFFSET_Y: f32 = 1.0;
+const V2_BUBBLE_SHADOW_SPREAD: f32 = 2.0;
+
+/// Visual v2 (Telegram Web K) reply quote box & date pill geometry.
+const V2_REPLY_RADIUS: u8 = 4;
+const V2_REPLY_BAR_WIDTH: f32 = 2.0;
+const V2_DATE_PILL_PAD_X: f32 = 10.0;
+const V2_DATE_PILL_PAD_Y: f32 = 4.5;
+const V2_DATE_PILL_CENTER_Y: f32 = 19.0;
+const V2_DATE_PILL_SLOT_HEIGHT: f32 = 44.0;
+const V1_DATE_PILL_CENTER_Y: f32 = 16.0;
+const V1_DATE_PILL_SLOT_HEIGHT: f32 = 38.0;
+
+/// Returns the centered chat bubble column (`max-width: 696px`) when Visual v2 is active,
+/// or the full `history` rect untouched in Classic v1.
+pub fn bubble_column_rect(history: Rect, visual_v2: bool, theme: Theme) -> Rect {
+    if visual_v2 {
+        v2_chat_column_rect(history, &WebV2Metrics::from_theme(&theme))
+    } else {
+        history
+    }
+}
+
+/// Active horizontal width available to the history bubble column for bubble width sizing.
+pub fn history_column_width(available_width: f32, visual_v2: bool, theme: Theme) -> f32 {
+    if visual_v2 {
+        let v2 = WebV2Metrics::from_theme(&theme);
+        (available_width - 2.0 * v2.page_padding)
+            .max(0.0)
+            .min(v2.chat_max_width)
+    } else {
+        available_width
+    }
+}
+
+/// Vertical center offset from the top of the history viewport for the sticky / inline date pill.
+pub fn date_pill_center_offset(visual_v2: bool) -> f32 {
+    if visual_v2 {
+        V2_DATE_PILL_CENTER_Y
+    } else {
+        V1_DATE_PILL_CENTER_Y
+    }
+}
+
+/// Computes the bubble's four corner radii for Visual v2 (Web K: `15px` large, `5px` grouped,
+/// `0px` on the tail corner when a curved Web K tail is drawn) vs Classic v1 (`16px` / `6px`).
+fn bubble_corners(
+    left_aligned: bool,
+    attached_top: bool,
+    tail: bool,
+    standalone_media: bool,
+    visual_v2: bool,
+    theme: Theme,
+) -> CornerRadius {
+    if visual_v2 {
+        let v2 = WebV2Metrics::from_theme(&theme);
+        let r_lg = v2.bubble_radius_large.round() as u8;
+        let r_sm = v2.bubble_radius_small.round() as u8;
+        let bottom_side = if tail {
+            if standalone_media { r_lg } else { 0 }
+        } else {
+            r_sm
+        };
+        if left_aligned {
+            CornerRadius {
+                nw: if attached_top { r_sm } else { r_lg },
+                ne: r_lg,
+                sw: bottom_side,
+                se: r_lg,
+            }
+        } else {
+            CornerRadius {
+                nw: r_lg,
+                ne: if attached_top { r_sm } else { r_lg },
+                sw: r_lg,
+                se: bottom_side,
+            }
+        }
+    } else {
+        let r_lg = theme.metrics.bubble_radius_large.round() as u8;
+        let r_sm = theme.metrics.bubble_radius_small.round() as u8;
+        let corners = if left_aligned {
+            CornerRadius {
+                nw: if attached_top { r_sm } else { r_lg },
+                ne: r_lg,
+                sw: r_sm,
+                se: r_lg,
+            }
+        } else {
+            CornerRadius {
+                nw: r_lg,
+                ne: if attached_top { r_sm } else { r_lg },
+                sw: r_lg,
+                se: r_sm,
+            }
+        };
+        // Non-grouped standalone bubble uses full large radius on non-tail bottom corner too.
+        if !attached_top && tail {
+            if left_aligned {
+                CornerRadius { nw: r_lg, ne: r_lg, sw: r_sm, se: r_lg }
+            } else {
+                CornerRadius { nw: r_lg, ne: r_lg, sw: r_lg, se: r_sm }
+            }
+        } else {
+            corners
+        }
+    }
+}
+
+fn sender_avatar_size(visual_v2: bool, theme: Theme) -> f32 {
+    if visual_v2 {
+        WebV2Metrics::from_theme(&theme).avatar_bubble
+    } else {
+        theme.metrics.chat_avatar
+    }
+}
+
+fn bubble_horizontal_x(
+    column: Rect,
+    bubble_width: f32,
+    left_aligned: bool,
+    group: bool,
+    visual_v2: bool,
+    theme: Theme,
+) -> f32 {
+    let avatar_size = sender_avatar_size(visual_v2, theme);
+    let (avatar_space, edge_inset) = if visual_v2 {
+        (if group { avatar_size + 20.0 } else { 12.0 }, 12.0)
+    } else {
+        (if group { avatar_size + 22.0 } else { 14.0 }, 14.0)
+    };
+    if left_aligned {
+        column.left() + avatar_space
+    } else {
+        (column.right() - bubble_width - edge_inset).max(column.left() + edge_inset)
+    }
+}
+
+fn sender_avatar_rect(column: Rect, bubble_bottom: f32, visual_v2: bool, theme: Theme) -> Rect {
+    let size = sender_avatar_size(visual_v2, theme);
+    let av_r = size * 0.5;
+    let left_inset = if visual_v2 { 10.0 } else { 12.0 };
+    let center = pos2(column.left() + left_inset + av_r, bubble_bottom - av_r);
+    Rect::from_center_size(center, vec2(size, size))
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct ReplyBoxStyle {
+    radius: u8,
+    bar_width: f32,
+    bar_radius: CornerRadius,
+    bg: Color32,
+    bar_color: Color32,
+    text_color: Color32,
+}
+
+fn reply_box_style(
+    outgoing: bool,
+    reply_color: Color32,
+    visual_v2: bool,
+    colors: theme::Palette,
+) -> ReplyBoxStyle {
+    let bg = if outgoing { colors.reply_out_bg } else { colors.reply_in_bg };
+    if visual_v2 {
+        ReplyBoxStyle {
+            radius: V2_REPLY_RADIUS,
+            bar_width: V2_REPLY_BAR_WIDTH,
+            bar_radius: CornerRadius {
+                nw: V2_REPLY_RADIUS,
+                sw: V2_REPLY_RADIUS,
+                ne: 0,
+                se: 0,
+            },
+            bg,
+            bar_color: reply_color,
+            text_color: if outgoing {
+                colors.history_text_out_fg
+            } else {
+                colors.history_text_in_fg
+            },
+        }
+    } else {
+        ReplyBoxStyle {
+            radius: 5,
+            bar_width: 2.5,
+            bar_radius: CornerRadius::same(2),
+            bg,
+            bar_color: reply_color,
+            text_color: colors.window_fg,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct DatePillGeometry {
+    size: egui::Vec2,
+    radius: u8,
+    bg: Color32,
+    fg: Color32,
+}
+
+fn date_pill_geometry(
+    text_size: egui::Vec2,
+    visual_v2: bool,
+    theme: Theme,
+) -> DatePillGeometry {
+    if visual_v2 {
+        let v2 = WebV2Metrics::from_theme(&theme);
+        DatePillGeometry {
+            size: vec2(
+                text_size.x + V2_DATE_PILL_PAD_X * 2.0,
+                (text_size.y + V2_DATE_PILL_PAD_Y * 2.0).max(v2.date_pill_height),
+            ),
+            radius: v2.date_pill_radius.round() as u8,
+            bg: theme.colors.msg_service_bg,
+            fg: theme.colors.window_fg_active,
+        }
+    } else {
+        DatePillGeometry {
+            size: vec2((text_size.x + 22.0).max(60.0), 23.0),
+            radius: 12,
+            bg: theme.colors.msg_service_bg,
+            fg: theme.colors.window_fg_active,
+        }
+    }
+}
+
+fn media_time_overlay_bg(visual_v2: bool, colors: theme::Palette) -> Color32 {
+    if visual_v2 {
+        colors.msg_date_img_bg
+    } else {
+        Color32::from_rgba_unmultiplied(0, 0, 0, 128)
+    }
+}
+
+/// Full-row selection highlight band spanning the entire history viewport width behind a
+/// selected bubble in Visual v2 (`rgba(119, 48, 144, 0.40)` in Night).
+fn v2_selection_row_rect(history: Rect, bubble: Rect, buttons_height: f32) -> Rect {
+    Rect::from_min_max(
+        pos2(history.left(), bubble.top() - 2.0),
+        pos2(history.right(), bubble.bottom() + buttons_height + 2.0),
+    )
+}
+
+/// Samples the smooth concave Telegram Web K bubble tail curve anchored flush with the `0px`
+/// bottom corner of `rect` (`right == true` for outgoing, `false` for incoming).
+fn v2_bubble_tail_points(rect: Rect, right: bool) -> Vec<Pos2> {
+    let dir = if right { 1.0 } else { -1.0 };
+    let edge = if right { rect.right() } else { rect.left() };
+    let bottom = rect.bottom();
+    let pt = |dx: f32, dy: f32| pos2(edge + dir * dx, bottom + dy);
+
+    let p0 = pt(0.0, -17.0);
+    let p1 = pt(0.25, -9.2);
+    let p2 = pt(3.2, -3.0);
+    let p3 = pt(8.8, -1.1);
+
+    const STEPS: usize = 12;
+    let mut curve = Vec::with_capacity(STEPS + 4);
+    for i in 0..=STEPS {
+        let t = i as f32 / STEPS as f32;
+        let u = 1.0 - t;
+        let x = u * u * u * p0.x
+            + 3.0 * u * u * t * p1.x
+            + 3.0 * u * t * t * p2.x
+            + t * t * t * p3.x;
+        let y = u * u * u * p0.y
+            + 3.0 * u * u * t * p1.y
+            + 3.0 * u * t * t * p2.y
+            + t * t * t * p3.y;
+        curve.push(pos2(x, y));
+    }
+    // Softly rounded tip meeting the flat bottom edge.
+    curve.push(pt(9.15, -0.55));
+    curve.push(pt(8.95, -0.15));
+    curve.push(pt(8.35, 0.0));
+    curve
+}
+
+/// Paints the concave Telegram Web K curved bubble tail as an anti-aliased triangulated mesh.
+///
+/// The tail region is star-shaped from `origin = (edge - dir, bottom)`, so fanning triangles
+/// from `origin` to each sampled Bezier point renders the true concave curve without overlap,
+/// plus a 0.5-pixel outer feather strip for crisp edges at any DPI.
+fn paint_v2_bubble_tail(p: &egui::Painter, rect: Rect, right: bool, color: Color32) {
+    if color.a() == 0 || !rect.is_positive() {
+        return;
+    }
+    let dir = if right { 1.0 } else { -1.0 };
+    let edge = if right { rect.right() } else { rect.left() };
+    let bottom = rect.bottom();
+    let origin = pos2(edge - dir * 1.0, bottom);
+    let curve = v2_bubble_tail_points(rect, right);
+
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(origin, color);
+    // 1px interior overlap along the bubble side edge prevents any subpixel seam.
+    let seam_top = pos2(edge - dir * 1.0, bottom - 17.0);
+    mesh.colored_vertex(seam_top, color);
+    for &point in &curve {
+        mesh.colored_vertex(point, color);
+    }
+
+    let first_curve = 1u32;
+    let total_perimeter = 1 + curve.len() as u32;
+    for idx in first_curve..total_perimeter {
+        mesh.add_triangle(0, idx, idx + 1);
+    }
+
+    // Soft half-pixel AA feather along the outer concave edge.
+    let feather = 0.5 / p.pixels_per_point().max(1.0);
+    let curve_start = 2u32;
+    let feather_start = mesh.vertices.len() as u32;
+    for (i, &point) in curve.iter().enumerate() {
+        let prev = if i > 0 { curve[i - 1] } else { point };
+        let next = if i + 1 < curve.len() { curve[i + 1] } else { point };
+        let tangent = next - prev;
+        let normal = if right {
+            vec2(tangent.y, -tangent.x)
+        } else {
+            vec2(-tangent.y, tangent.x)
+        };
+        let len = normal.length();
+        let offset = if len > f32::EPSILON {
+            normal * (feather / len)
+        } else {
+            vec2(0.0, 0.0)
+        };
+        mesh.colored_vertex(point + offset, Color32::TRANSPARENT);
+    }
+    for i in 0..curve.len().saturating_sub(1) as u32 {
+        let a = curve_start + i;
+        let b = curve_start + i + 1;
+        let fa = feather_start + i;
+        let fb = feather_start + i + 1;
+        mesh.add_triangle(a, b, fa);
+        mesh.add_triangle(b, fb, fa);
+    }
+
+    p.add(Shape::mesh(mesh));
+}
+
+/// Paints the subtle Telegram Web K bubble drop shadow (`0 1px 2px rgba(16, 35, 47, 0.15)`).
+fn paint_v2_bubble_shadow(
+    p: &egui::Painter,
+    rect: Rect,
+    corners: CornerRadius,
+    tail_right: Option<bool>,
+) {
+    if !rect.is_positive() {
+        return;
+    }
+    let shifted = rect.translate(vec2(0.0, V2_BUBBLE_SHADOW_OFFSET_Y));
+    let (r, g, b) = V2_BUBBLE_SHADOW_RGB;
+    let base_alpha = f32::from(V2_BUBBLE_SHADOW_ALPHA);
+    const STEPS: [(f32, f32); 3] = [(1.0, 0.22), (0.55, 0.34), (0.15, 0.44)];
+    for (fraction, weight) in STEPS {
+        let expand = V2_BUBBLE_SHADOW_SPREAD * fraction;
+        let alpha = (base_alpha * weight).round().clamp(1.0, 255.0) as u8;
+        let color = Color32::from_rgba_unmultiplied(r, g, b, alpha);
+        let expanded = CornerRadius {
+            nw: (f32::from(corners.nw) + expand).round().clamp(0.0, 255.0) as u8,
+            ne: (f32::from(corners.ne) + expand).round().clamp(0.0, 255.0) as u8,
+            sw: if corners.sw == 0 {
+                0
+            } else {
+                (f32::from(corners.sw) + expand).round().clamp(0.0, 255.0) as u8
+            },
+            se: if corners.se == 0 {
+                0
+            } else {
+                (f32::from(corners.se) + expand).round().clamp(0.0, 255.0) as u8
+            },
+        };
+        p.rect_filled(shifted.expand(expand), expanded, color);
+    }
+    if let Some(right) = tail_right {
+        let tail_alpha = (base_alpha * 0.55).round().clamp(1.0, 255.0) as u8;
+        paint_v2_bubble_tail(
+            p,
+            shifted,
+            right,
+            Color32::from_rgba_unmultiplied(r, g, b, tail_alpha),
+        );
+    }
+}
 
 /// tdesktop large link-preview geometry: the photo fills the bubble width,
 /// clamped to a landscape-friendly band, and the message text floats over its
@@ -75,6 +466,7 @@ pub struct Bubble {
     pub gap_below: f32,
     album: Option<AlbumLayout>,
     hidden: bool,
+    visual_v2: bool,
 }
 
 #[derive(Clone)]
@@ -212,8 +604,13 @@ impl DocumentCard {
             .extension()
             .and_then(|extension| extension.to_str())
             .filter(|extension| !extension.is_empty());
+        let is_v2 = theme::is_visual_v2(ui.ctx());
         let name_font = appearance::themed_font(ui.ctx(), appearance::STYLE_BODY_STRONG);
-        let name_color = theme.colors.window_fg;
+        let name_color = if is_v2 && row.outgoing {
+            theme.colors.history_text_out_fg
+        } else {
+            theme.colors.window_fg
+        };
         let text_width = (width - 52.0).max(28.0);
         let full_name = ui
             .painter()
@@ -250,7 +647,11 @@ impl DocumentCard {
         let details = ui.painter().layout_no_wrap(
             details,
             appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
-            theme.colors.dialogs_text_fg,
+            if is_v2 && row.outgoing {
+                theme.colors.msg_out_date_fg
+            } else {
+                theme.colors.dialogs_text_fg
+            },
         );
         let icon_color = match extension.map(str::to_ascii_lowercase).as_deref() {
             Some("pdf") => Color32::from_rgb(0xE5, 0x6B, 0x6F),
@@ -524,13 +925,18 @@ impl SpecialMediaCard {
             _ => return None,
         };
 
+        let is_v2 = theme::is_visual_v2(ui.ctx());
         let available_width = width.min(300.0).max(80.0);
         let max_text_width = (available_width - 54.0).max(24.0);
         let title = card_line(
             ui,
             title,
             appearance::themed_font(ui.ctx(), appearance::STYLE_BODY_STRONG),
-            theme.colors.window_fg,
+            if is_v2 && row.outgoing {
+                theme.colors.history_text_out_fg
+            } else {
+                theme.colors.window_fg
+            },
             max_text_width,
         );
         let detail = detail.map(|text| {
@@ -538,7 +944,11 @@ impl SpecialMediaCard {
                 ui,
                 &text,
                 appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
-                theme.colors.dialogs_text_fg,
+                if is_v2 && row.outgoing {
+                    theme.colors.msg_out_date_fg
+                } else {
+                    theme.colors.dialogs_text_fg
+                },
                 max_text_width,
             )
         });
@@ -551,7 +961,11 @@ impl SpecialMediaCard {
             detail,
             width: (text_width + 54.0).clamp(180.0, available_width),
             icon,
-            icon_color: theme.colors.window_active_text_fg,
+            icon_color: if is_v2 && row.outgoing {
+                theme.colors.msg_out_reply_bar_color
+            } else {
+                theme.colors.window_active_text_fg
+            },
         })
     }
 
@@ -1372,6 +1786,7 @@ impl Bubble {
         search: Option<&SearchHighlight>,
     ) -> Self {
         let row = &rows[index];
+        let is_v2 = theme::is_visual_v2(ui.ctx());
         let colors = theme.colors;
         let metrics = theme.metrics;
         let pad_x = metrics.bubble_pad_x;
@@ -1396,14 +1811,28 @@ impl Bubble {
         if row.kind == "service" {
             let service_icon = service_icon(&row.text);
             let icon_pad = if service_icon.is_some() { 18.0 } else { 0.0 };
-            let text_width = (limit - 28.0 - icon_pad).max(48.0);
+            let pad_x_service = if is_v2 { V2_DATE_PILL_PAD_X } else { 12.0 };
+            let text_width = (limit - (pad_x_service * 2.0 + 4.0) - icon_pad).max(48.0);
             let plain = TextFormat {
-                font_id: appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
-                color: colors.window_fg,
+                font_id: appearance::themed_font(
+                    ui.ctx(),
+                    if is_v2 {
+                        appearance::STYLE_CAPTION_STRONG
+                    } else {
+                        appearance::STYLE_CAPTION
+                    },
+                ),
+                color: if is_v2 {
+                    colors.window_fg_active
+                } else {
+                    colors.window_fg
+                },
                 ..Default::default()
             };
             // The actor's name leads the line and takes their peer color.
-            let name_color = if row.outgoing {
+            let name_color = if is_v2 {
+                colors.window_fg_active
+            } else if row.outgoing {
                 colors.msg_in_service_fg
             } else {
                 appearance::peer_name_color(&colors, row.sender_id.unwrap_or_default())
@@ -1421,8 +1850,20 @@ impl Bubble {
                 job.append(&row.text, 0.0, plain);
             }
             let label = ui.painter().layout_job(job);
-            let width = (label.size().x + 24.0 + icon_pad).clamp(72.0, limit).ceil();
-            let height = (label.size().y + 12.0).max(28.0);
+            let (width, height) = if is_v2 {
+                let v2 = WebV2Metrics::from_theme(&theme);
+                (
+                    (label.size().x + V2_DATE_PILL_PAD_X * 2.0 + icon_pad)
+                        .clamp(72.0, limit)
+                        .ceil(),
+                    (label.size().y + V2_DATE_PILL_PAD_Y * 2.0).max(v2.date_pill_height),
+                )
+            } else {
+                (
+                    (label.size().x + 24.0 + icon_pad).clamp(72.0, limit).ceil(),
+                    (label.size().y + 12.0).max(28.0),
+                )
+            };
             let empty_meta = ui.painter().layout_no_wrap(
                 String::new(),
                 appearance::themed_font(ui.ctx(), appearance::STYLE_METADATA),
@@ -1471,6 +1912,7 @@ impl Bubble {
                 gap_below: metrics.bubble_gap,
                 album: None,
                 hidden: false,
+                visual_v2: is_v2,
             };
         }
         let attached_top = !unread_divider && previous.is_some_and(|p| joins(p, row));
@@ -1790,7 +2232,11 @@ impl Bubble {
             meta_parts.join("  ")
         };
         let meta_color = if has_media && body.is_none() && preview.is_empty() && reply_name.is_none() && sender.is_none() && reactions.is_empty() {
-            Color32::from_rgba_unmultiplied(255, 255, 255, 242)
+            if is_v2 {
+                colors.msg_date_img_fg
+            } else {
+                Color32::from_rgba_unmultiplied(255, 255, 255, 242)
+            }
         } else {
             date_color
         };
@@ -2061,6 +2507,7 @@ impl Bubble {
             gap_below,
             album: None,
             hidden: false,
+            visual_v2: is_v2,
         }
     }
 
@@ -2290,9 +2737,14 @@ impl Bubble {
         if self.hidden {
             return 0.0;
         }
+        let day_height = if self.visual_v2 {
+            V2_DATE_PILL_SLOT_HEIGHT
+        } else {
+            V1_DATE_PILL_SLOT_HEIGHT
+        };
         self.height
             + self.buttons_height
-            + if self.day.is_some() { 38.0 } else { 0.0 }
+            + if self.day.is_some() { day_height } else { 0.0 }
             + if self.unread_divider { UNREAD_DIVIDER_HEIGHT } else { 0.0 }
             + self.gap_below
     }
@@ -2316,40 +2768,65 @@ impl Bubble {
         selected: bool,
     ) -> PaintOutput {
         let p = ui.painter();
+        let is_v2 = theme::is_visual_v2(ui.ctx());
         let colors = theme.colors;
-        let metrics = theme.metrics;
+        let column = bubble_column_rect(history, is_v2, theme);
         let mut top = top;
 
         if let Some(day) = &self.day {
+            let pill_center_y = date_pill_center_offset(is_v2);
             // The day pill fades out as it scrolls up under the sticky one.
-            let alpha = ((top + 16.0 - history.top()) / 20.0).clamp(0.0, 1.0);
+            let alpha = ((top + pill_center_y - history.top()) / 20.0).clamp(0.0, 1.0);
             if alpha > 0.0 {
                 let mut faded = p.clone();
                 faded.set_opacity(alpha);
-                paint_date_pill(&faded, history.center().x, top + 16.0, day, theme);
+                paint_date_pill(&faded, column.center().x, top + pill_center_y, day, theme);
             }
-            top += 38.0;
+            top += if is_v2 {
+                V2_DATE_PILL_SLOT_HEIGHT
+            } else {
+                V1_DATE_PILL_SLOT_HEIGHT
+            };
         }
         if self.unread_divider {
-            paint_unread_divider(p, history, top + UNREAD_DIVIDER_HEIGHT * 0.5, theme);
+            paint_unread_divider(p, column, top + UNREAD_DIVIDER_HEIGHT * 0.5, theme);
             top += UNREAD_DIVIDER_HEIGHT;
         }
 
         if let Some(label) = &self.service {
             let rect = Rect::from_center_size(
-                pos2(history.center().x, top + self.height * 0.5),
+                pos2(column.center().x, top + self.height * 0.5),
                 vec2(self.width, self.height),
             );
-            p.rect_filled(rect, 12, colors.msg_service_bg);
+            let service_radius = if is_v2 {
+                WebV2Metrics::from_theme(&theme).date_pill_radius.round() as u8
+            } else {
+                12
+            };
+            p.rect_filled(rect, service_radius, colors.msg_service_bg);
             let icon_pad = self.service_icon.map_or(0.0, |_| 18.0);
             let text_x = rect.center().x - (label.size().x + icon_pad) * 0.5;
             p.galley(
                 pos2(text_x + icon_pad, rect.center().y - label.size().y * 0.5),
                 label.clone(),
-                colors.window_fg,
+                if is_v2 {
+                    colors.window_fg_active
+                } else {
+                    colors.window_fg
+                },
             );
             if let Some(icon) = self.service_icon {
-                icons::draw(p, pos2(text_x + 7.0, rect.center().y), icon, 14.0, colors.window_bg_active);
+                icons::draw(
+                    p,
+                    pos2(text_x + 7.0, rect.center().y),
+                    icon,
+                    14.0,
+                    if is_v2 {
+                        colors.window_fg_active
+                    } else {
+                        colors.window_bg_active
+                    },
+                );
             }
             return PaintOutput {
                 bounds: rect,
@@ -2375,45 +2852,24 @@ impl Bubble {
             };
         }
 
-        let avatar_space = if self.group {
-            metrics.chat_avatar + 22.0
-        } else {
-            14.0
-        };
-        let x = if self.left_aligned {
-            history.left() + avatar_space
-        } else {
-            (history.right() - self.width - 14.0).max(history.left() + 14.0)
-        };
+        let x = bubble_horizontal_x(
+            column,
+            self.width,
+            self.left_aligned,
+            self.group,
+            is_v2,
+            theme,
+        );
         let rect = Rect::from_min_size(pos2(x, top), vec2(self.width, self.height));
 
-        let r_lg = metrics.bubble_radius_large.round() as u8;
-        let r_sm = metrics.bubble_radius_small.round() as u8;
-        let corners = if self.left_aligned {
-            CornerRadius {
-                nw: if self.attached_top { r_sm } else { r_lg },
-                ne: r_lg,
-                sw: r_sm,
-                se: r_lg,
-            }
-        } else {
-            CornerRadius {
-                nw: r_lg,
-                ne: if self.attached_top { r_sm } else { r_lg },
-                sw: r_lg,
-                se: r_sm,
-            }
-        };
-        // Non-grouped standalone bubble uses full large radius on non-tail bottom corner too.
-        let corners = if !self.attached_top && self.tail {
-            if self.left_aligned {
-                CornerRadius { nw: r_lg, ne: r_lg, sw: r_sm, se: r_lg }
-            } else {
-                CornerRadius { nw: r_lg, ne: r_lg, sw: r_lg, se: r_sm }
-            }
-        } else {
-            corners
-        };
+        let corners = bubble_corners(
+            self.left_aligned,
+            self.attached_top,
+            self.tail,
+            self.standalone_media,
+            is_v2,
+            theme,
+        );
 
         let bubble_fill = if row.outgoing {
             colors.msg_out_bg
@@ -2421,18 +2877,22 @@ impl Bubble {
             colors.msg_in_bg
         };
 
+        if is_v2 && selected {
+            let row_rect = v2_selection_row_rect(history, rect, self.buttons_height);
+            p.rect_filled(row_rect, 0, colors.msg_select_overlay);
+        }
+
         if self.avatar {
-            let av_r = metrics.chat_avatar * 0.5;
-            let center = pos2(history.left() + 12.0 + av_r, rect.bottom() - av_r);
+            let area = sender_avatar_rect(column, rect.bottom(), is_v2, theme);
+            let av_r = area.width() * 0.5;
             if let Some(tex) = sender_avatar {
-                let area = Rect::from_center_size(center, vec2(metrics.chat_avatar, metrics.chat_avatar));
                 egui::Image::new((tex.id(), area.size()))
                     .corner_radius(av_r.round() as u8)
                     .paint_at(ui, area);
             } else {
                 appearance::draw_initials_avatar(
                     p,
-                    center,
+                    area.center(),
                     av_r,
                     row.sender_id.unwrap_or(row.peer_id),
                     &row.sender_name,
@@ -2464,6 +2924,9 @@ impl Bubble {
                 let animated = crate::sticker_anim::bubble_frame(ui.ctx(), rect, row);
                 paint_media_box(ui, rect, row, animated.as_ref().or(image), CornerRadius::ZERO, theme);
             } else {
+                if is_v2 {
+                    paint_v2_bubble_shadow(p, rect, corners, None);
+                }
                 p.rect_filled(rect, corners, colors.msg_in_bg);
             }
             if row.kind != "sticker" && let Some(tex) = image {
@@ -2492,26 +2955,31 @@ impl Bubble {
             p.rect_filled(
                 pill,
                 (pill_h * 0.5).round() as u8,
-                Color32::from_rgba_unmultiplied(0, 0, 0, 128),
+                media_time_overlay_bg(is_v2, colors),
             );
+            let overlay_fg = if is_v2 {
+                colors.msg_date_img_fg
+            } else {
+                Color32::WHITE
+            };
             if let Some(views) = &self.views {
                 icons::draw(
                     p,
                     pos2(pill.left() + 12.5, pill.center().y),
                     Icon::Views,
                     11.0,
-                    Color32::WHITE,
+                    overlay_fg,
                 );
                 p.galley(
                     pos2(pill.left() + 22.0, pill.center().y - views.size().y * 0.5),
                     views.clone(),
-                    Color32::WHITE,
+                    overlay_fg,
                 );
             }
             p.galley(
                 pos2(pill.left() + 7.0 + views_w, pill.center().y - self.meta.size().y * 0.5),
                 self.meta.clone(),
-                Color32::WHITE,
+                overlay_fg,
             );
             if let Some(comments) = &self.comments {
                 let w = comments.size().x + 14.0;
@@ -2529,7 +2997,11 @@ impl Bubble {
                 // Send state rides where the ticks sit: clock while pending,
                 // red "!" when refused, ticks once acknowledged (tdesktop).
                 let center = pos2(pill.right() - 7.0, pill.center().y);
-                let white = Color32::from_rgba_unmultiplied(255, 255, 255, 240);
+                let white = if is_v2 {
+                    colors.msg_date_img_fg
+                } else {
+                    Color32::from_rgba_unmultiplied(255, 255, 255, 240)
+                };
                 match row.send_state {
                     chats::SendState::Pending => appearance::draw_send_clock(p, center, white),
                     chats::SendState::Failed => {
@@ -2541,9 +3013,16 @@ impl Bubble {
                 }
             }
         } else {
+            if is_v2 {
+                paint_v2_bubble_shadow(p, rect, corners, self.tail.then_some(!self.left_aligned));
+            }
             p.rect_filled(rect, corners, bubble_fill);
             if self.tail {
-                appearance::draw_bubble_tail(p, rect, !self.left_aligned, bubble_fill);
+                if is_v2 {
+                    paint_v2_bubble_tail(p, rect, !self.left_aligned, bubble_fill);
+                } else {
+                    appearance::draw_bubble_tail(p, rect, !self.left_aligned, bubble_fill);
+                }
             }
 
             let inner_x = x + self.pad_x;
@@ -2563,23 +3042,27 @@ impl Bubble {
             if let (Some(rn), Some(rt)) = (&self.reply_name, &self.reply_text) {
                 let rh = reply_height(self.reply_name.as_ref(), self.reply_text.as_ref(), self.reply_thumb);
                 let area = Rect::from_min_size(pos2(inner_x, y), vec2(inner_w, rh));
-                let r_bg = if row.outgoing {
-                    colors.reply_out_bg
-                } else {
-                    colors.reply_in_bg
-                };
-                p.rect_filled(area, 5, r_bg);
+                let rstyle = reply_box_style(row.outgoing, self.reply_color, is_v2, colors);
+                p.rect_filled(area, rstyle.radius, rstyle.bg);
                 p.rect_filled(
-                    Rect::from_min_size(area.min, vec2(2.5, area.height())),
-                    2,
-                    self.reply_color,
+                    Rect::from_min_size(area.min, vec2(rstyle.bar_width, area.height())),
+                    rstyle.bar_radius,
+                    rstyle.bar_color,
                 );
-                let clip = p.with_clip_rect(area.shrink2(vec2(5.0, if self.reply_thumb { 48.0 } else { 0.0 })));
-                clip.galley(pos2(inner_x + 8.0, y + 3.0), rn.clone(), self.reply_color);
+                let clip_rect = if is_v2 {
+                    Rect::from_min_max(
+                        pos2(area.left() + 5.0, area.top()),
+                        pos2(area.right() - if self.reply_thumb { 48.0 } else { 5.0 }, area.bottom()),
+                    )
+                } else {
+                    area.shrink2(vec2(5.0, if self.reply_thumb { 48.0 } else { 0.0 }))
+                };
+                let clip = p.with_clip_rect(clip_rect);
+                clip.galley(pos2(inner_x + 8.0, y + 3.0), rn.clone(), rstyle.bar_color);
                 clip.galley(
                     pos2(inner_x + 8.0, y + 3.0 + rn.size().y + 1.0),
                     rt.clone(),
-                    colors.window_fg,
+                    rstyle.text_color,
                 );
                 reply_rect = Some(area);
                 if self.reply_thumb {
@@ -3104,10 +3587,16 @@ impl Bubble {
                     } else {
                         colors.reply_in_bg
                     };
-                    p.rect_filled(area, 6, p_bg);
+                    let p_radius = if is_v2 { V2_REPLY_RADIUS } else { 6 };
+                    let p_bar_w = if is_v2 { V2_REPLY_BAR_WIDTH } else { 2.5 };
+                    p.rect_filled(area, p_radius, p_bg);
                     p.rect_filled(
-                        Rect::from_min_size(area.min, vec2(2.5, ph)),
-                        2,
+                        Rect::from_min_size(area.min, vec2(p_bar_w, ph)),
+                        if is_v2 {
+                            CornerRadius { nw: V2_REPLY_RADIUS, sw: V2_REPLY_RADIUS, ne: 0, se: 0 }
+                        } else {
+                            CornerRadius::same(2)
+                        },
                         if row.outgoing { colors.msg_out_reply_bar_color } else { colors.msg_in_reply_bar_color },
                     );
                     let mut py = y + 4.0;
@@ -3135,7 +3624,11 @@ impl Bubble {
                     } else {
                         colors.reply_in_bg
                     };
-                    let fg = colors.window_fg;
+                    let fg = if is_v2 && row.outgoing {
+                        colors.history_text_out_fg
+                    } else {
+                        colors.window_fg
+                    };
                     p.rect_filled(pill, 11, fill);
                     p.text(
                         pill.center(),
@@ -3268,11 +3761,13 @@ impl Bubble {
 
         if highlight_alpha > 0.01 {
             let alpha = (highlight_alpha * 90.0).round() as u8;
-            p.rect_filled(
-                rect,
-                corners,
-                Color32::from_rgba_unmultiplied(0x6A, 0xB3, 0xF3, alpha),
-            );
+            let highlight_color = if is_v2 {
+                let [r, g, b, _] = colors.window_active_text_fg.to_srgba_unmultiplied();
+                Color32::from_rgba_unmultiplied(r, g, b, alpha)
+            } else {
+                Color32::from_rgba_unmultiplied(0x6A, 0xB3, 0xF3, alpha)
+            };
+            p.rect_filled(rect, corners, highlight_color);
         }
 
         let links = match (&self.body, body_rect) {
@@ -3296,7 +3791,7 @@ impl Bubble {
         };
 
         let selection_checkbox = selecting.then(|| {
-            paint_selection_checkbox(p, rect, self.left_aligned, selected, colors)
+            paint_selection_checkbox(p, rect, self.left_aligned, selected, is_v2, colors)
         });
 
         PaintOutput {
@@ -3323,17 +3818,18 @@ impl Bubble {
     }
 }
 
-/// Selection-mode checkbox, `defaultCheckbox.diameter` (22 style px) square,
-/// riding the bubble's outer top corner like tdesktop's selection overlay.
+/// Selection-mode checkbox: circular Web K check in Visual v2, or `defaultCheckbox.diameter`
+/// (22 style px) rounded square in Classic v1, riding the bubble's outer top corner.
 fn paint_selection_checkbox(
     p: &egui::Painter,
     bubble: Rect,
     left_aligned: bool,
     selected: bool,
+    visual_v2: bool,
     colors: crate::theme::Palette,
 ) -> Rect {
     const SIZE: f32 = 22.0;
-    const RADIUS: f32 = 6.0;
+    let radius = if visual_v2 { 11u8 } else { 6u8 };
     let center = if left_aligned {
         pos2(bubble.left(), bubble.top() + 10.0)
     } else {
@@ -3341,7 +3837,15 @@ fn paint_selection_checkbox(
     };
     let rect = Rect::from_center_size(center, vec2(SIZE, SIZE));
     if selected {
-        p.rect_filled(rect, RADIUS as u8, colors.window_bg_active);
+        p.rect_filled(rect, radius, colors.window_bg_active);
+        if visual_v2 {
+            p.rect_stroke(
+                rect,
+                radius,
+                Stroke::new(1.5, Color32::WHITE),
+                egui::StrokeKind::Inside,
+            );
+        }
         // Hand-drawn check: short down-stroke into a long up-stroke.
         p.line_segment(
             [pos2(rect.left() + 5.5, rect.center().y + 1.0), pos2(rect.center().x - 1.0, rect.bottom() - 7.0)],
@@ -3354,13 +3858,20 @@ fn paint_selection_checkbox(
     } else {
         p.rect_filled(
             rect,
-            RADIUS as u8,
+            radius,
             Color32::from_black_alpha(110),
         );
         p.rect_stroke(
             rect,
-            RADIUS as u8,
-            Stroke::new(1.5, colors.checkbox_fg),
+            radius,
+            Stroke::new(
+                1.5,
+                if visual_v2 {
+                    Color32::from_white_alpha(200)
+                } else {
+                    colors.checkbox_fg
+                },
+            ),
             egui::StrokeKind::Inside,
         );
     }
@@ -3374,19 +3885,20 @@ pub fn paint_date_pill(
     label: &str,
     theme: Theme,
 ) {
-    let galley = p.layout_no_wrap(
-        label.to_owned(),
-        appearance::themed_font(p.ctx(), appearance::STYLE_CAPTION),
-        theme.colors.window_fg_active,
+    let is_v2 = theme::is_visual_v2(p.ctx());
+    let font = appearance::themed_font(
+        p.ctx(),
+        if is_v2 {
+            appearance::STYLE_CAPTION_STRONG
+        } else {
+            appearance::STYLE_CAPTION
+        },
     );
-    let w = (galley.size().x + 22.0).max(60.0);
-    let rect = Rect::from_center_size(pos2(center_x, center_y), vec2(w, 23.0));
-    p.rect_filled(rect, 12, theme.colors.msg_service_bg);
-    p.galley(
-        rect.center() - galley.size() * 0.5,
-        galley,
-        theme.colors.window_fg_active,
-    );
+    let galley = p.layout_no_wrap(label.to_owned(), font, theme.colors.window_fg_active);
+    let pill = date_pill_geometry(galley.size(), is_v2, theme);
+    let rect = Rect::from_center_size(pos2(center_x, center_y), pill.size);
+    p.rect_filled(rect, pill.radius, pill.bg);
+    p.galley(rect.center() - galley.size() * 0.5, galley, pill.fg);
 }
 
 fn paint_unread_divider(p: &egui::Painter, history: Rect, center_y: f32, theme: Theme) {
@@ -3477,9 +3989,14 @@ fn paint_media_box(
             .corner_radius(corners)
             .paint_at(ui, area);
     }
+    let badge_bg = if theme::is_visual_v2(p.ctx()) {
+        theme.colors.msg_date_img_bg
+    } else {
+        Color32::from_rgba_unmultiplied(0, 0, 0, 130)
+    };
     if row.kind == "gif" {
         let badge = Rect::from_min_size(area.left_top() + vec2(6.0, 6.0), vec2(32.0, 18.0));
-        p.rect_filled(badge, 9, Color32::from_rgba_unmultiplied(0, 0, 0, 130));
+        p.rect_filled(badge, 9, badge_bg);
         p.text(
             badge.center(),
             Align2::CENTER_CENTER,
@@ -3490,7 +4007,7 @@ fn paint_media_box(
     } else if row.kind == "video" && row.duration > 0 {
         let text = format!("{}:{:02}", row.duration / 60, row.duration % 60);
         let badge = Rect::from_min_size(area.left_top() + vec2(6.0, 6.0), vec2(40.0, 18.0));
-        p.rect_filled(badge, 9, Color32::from_rgba_unmultiplied(0, 0, 0, 130));
+        p.rect_filled(badge, 9, badge_bg);
         p.text(
             badge.center(),
             Align2::CENTER_CENTER,
@@ -3680,5 +4197,477 @@ mod tests {
             assert!(offset.x >= 0.0 && offset.y >= 0.0);
             assert!(offset.x + size.x <= 406.5);
         }
+    }
+
+    fn test_message(id: i32, outgoing: bool, sender_id: i64, sender_name: &str, text: &str) -> MessageRow {
+        MessageRow {
+            id,
+            peer_id: -500,
+            sender_id: Some(sender_id),
+            sender_name: sender_name.to_owned(),
+            sender_photo: None,
+            unread_mention: false,
+            sender_rank: String::new(),
+            date: 1_796_400_000 + i64::from(id) * 60,
+            text: text.to_owned(),
+            kind: "text".to_owned(),
+            special_media: None,
+            outgoing,
+            edited: false,
+            send_state: chats::SendState::Sent,
+            image_w: 0,
+            image_h: 0,
+            file_name: String::new(),
+            file_size: 0,
+            playable: false,
+            duration: 0,
+            waveform: Vec::new(),
+            track: String::new(),
+            grouped_id: None,
+            reactions: Vec::new(),
+            reply_to_id: None,
+            comments: 0,
+            views: 0,
+            entities: Vec::new(),
+            web: None,
+            buttons: Vec::new(),
+            poll: None,
+        }
+    }
+
+    #[test]
+    fn v2_column_centers_at_696px_while_classic_v1_uses_full_history() {
+        let wide = Rect::from_min_size(pos2(340.0, 0.0), vec2(1100.0, 800.0));
+        let v1_col = bubble_column_rect(wide, false, theme::DEFAULT_THEME);
+        assert_eq!(v1_col, wide);
+        assert_eq!(history_column_width(1100.0, false, theme::DEFAULT_THEME), 1100.0);
+
+        let v2_col = bubble_column_rect(wide, true, crate::visual_v2::WEB_V2_NIGHT_THEME);
+        assert_eq!(v2_col.width(), 696.0);
+        assert!((v2_col.center().x - wide.center().x).abs() < 1e-4);
+        assert_eq!(
+            history_column_width(1100.0, true, crate::visual_v2::WEB_V2_NIGHT_THEME),
+            696.0
+        );
+
+        let narrow = Rect::from_min_size(pos2(0.0, 0.0), vec2(500.0, 800.0));
+        let v2_narrow = bubble_column_rect(narrow, true, crate::visual_v2::WEB_V2_NIGHT_THEME);
+        assert_eq!(v2_narrow.left(), 16.0);
+        assert_eq!(v2_narrow.width(), 468.0);
+        assert_eq!(
+            history_column_width(500.0, true, crate::visual_v2::WEB_V2_NIGHT_THEME),
+            468.0
+        );
+    }
+
+    #[test]
+    fn v2_bubble_corners_15_5_0_vs_classic_v1_16_6() {
+        let v2 = crate::visual_v2::WEB_V2_NIGHT_THEME;
+        let v1 = theme::DEFAULT_THEME;
+
+        // Visual v2: 15px large, 5px grouped, 0px tail corner.
+        assert_eq!(
+            bubble_corners(true, false, true, false, true, v2),
+            CornerRadius { nw: 15, ne: 15, sw: 0, se: 15 }
+        );
+        assert_eq!(
+            bubble_corners(false, false, true, false, true, v2),
+            CornerRadius { nw: 15, ne: 15, sw: 15, se: 0 }
+        );
+        assert_eq!(
+            bubble_corners(true, false, false, false, true, v2),
+            CornerRadius { nw: 15, ne: 15, sw: 5, se: 15 }
+        );
+        assert_eq!(
+            bubble_corners(true, true, false, false, true, v2),
+            CornerRadius { nw: 5, ne: 15, sw: 5, se: 15 }
+        );
+        assert_eq!(
+            bubble_corners(true, true, true, false, true, v2),
+            CornerRadius { nw: 5, ne: 15, sw: 0, se: 15 }
+        );
+        assert_eq!(
+            bubble_corners(false, false, false, false, true, v2),
+            CornerRadius { nw: 15, ne: 15, sw: 15, se: 5 }
+        );
+        assert_eq!(
+            bubble_corners(false, true, false, false, true, v2),
+            CornerRadius { nw: 15, ne: 5, sw: 15, se: 5 }
+        );
+        assert_eq!(
+            bubble_corners(false, true, true, false, true, v2),
+            CornerRadius { nw: 15, ne: 5, sw: 15, se: 0 }
+        );
+        // Standalone media without a drawn tail keeps smooth 15px corners.
+        assert_eq!(
+            bubble_corners(true, false, true, true, true, v2),
+            CornerRadius { nw: 15, ne: 15, sw: 15, se: 15 }
+        );
+
+        // Classic v1: 16px large, 6px small, untouched.
+        assert_eq!(
+            bubble_corners(true, false, true, false, false, v1),
+            CornerRadius { nw: 16, ne: 16, sw: 6, se: 16 }
+        );
+        assert_eq!(
+            bubble_corners(false, false, true, false, false, v1),
+            CornerRadius { nw: 16, ne: 16, sw: 16, se: 6 }
+        );
+        assert_eq!(
+            bubble_corners(true, true, false, false, false, v1),
+            CornerRadius { nw: 6, ne: 16, sw: 6, se: 16 }
+        );
+        assert_eq!(
+            bubble_corners(false, true, false, false, false, v1),
+            CornerRadius { nw: 16, ne: 6, sw: 16, se: 6 }
+        );
+    }
+
+    #[test]
+    fn v2_curved_tail_sweeps_smoothly_and_mirrors_symmetrically() {
+        let rect = Rect::from_min_size(pos2(200.0, 100.0), vec2(220.0, 48.0));
+        let right = v2_bubble_tail_points(rect, true);
+        let left = v2_bubble_tail_points(rect, false);
+
+        assert_eq!(right.len(), left.len());
+        assert_eq!(right[0], pos2(rect.right(), rect.bottom() - 17.0));
+        assert_eq!(left[0], pos2(rect.left(), rect.bottom() - 17.0));
+        assert_eq!(right.last().unwrap().y, rect.bottom());
+        assert_eq!(left.last().unwrap().y, rect.bottom());
+
+        // Outgoing tail protrudes to the right; incoming tail protrudes symmetrically to the left.
+        let max_right = right.iter().map(|p| p.x - rect.right()).fold(0.0_f32, f32::max);
+        let max_left = left.iter().map(|p| rect.left() - p.x).fold(0.0_f32, f32::max);
+        assert!((max_right - max_left).abs() < 1e-4);
+        assert!(max_right >= 8.5 && max_right <= 10.0);
+
+        // Every sampled point descends monotonically toward the bottom edge and preserves
+        // star-shaped angle monotonicity around the interior corner anchor.
+        let origin_r = pos2(rect.right() - 1.0, rect.bottom());
+        let mut prev_angle = -std::f32::consts::PI;
+        for pair in right.windows(2) {
+            assert!(pair[1].y >= pair[0].y - 1e-4);
+            let angle = (pair[1].y - origin_r.y).atan2(pair[1].x - origin_r.x);
+            assert!(angle >= prev_angle - 1e-4);
+            prev_angle = angle;
+        }
+    }
+
+    #[test]
+    fn v2_web_k_colors_and_reply_strip_vs_classic_v1() {
+        let night = crate::visual_v2::WEB_V2_NIGHT_THEME;
+        let day = crate::visual_v2::WEB_V2_DAY_THEME;
+        let classic = theme::DEFAULT_THEME;
+
+        // Exact Web K Night/Day bubble & text/time colors.
+        assert_eq!(night.colors.msg_in_bg, Color32::from_rgb(0x21, 0x21, 0x21));
+        assert_eq!(night.colors.msg_out_bg, Color32::from_rgb(0x87, 0x74, 0xE1));
+        assert_eq!(night.colors.history_text_out_fg, Color32::from_rgb(0xFF, 0xFF, 0xFF));
+        assert_eq!(
+            night.colors.msg_out_date_fg,
+            Color32::from_rgba_unmultiplied_const(0xFF, 0xFF, 0xFF, 0x99)
+        );
+        assert_eq!(day.colors.msg_in_bg, Color32::from_rgb(0xFF, 0xFF, 0xFF));
+        assert_eq!(day.colors.msg_out_bg, Color32::from_rgb(0xEE, 0xFF, 0xDE));
+        assert_eq!(day.colors.history_text_out_fg, Color32::from_rgb(0x00, 0x00, 0x00));
+        assert_eq!(day.colors.msg_out_date_fg, Color32::from_rgb(0x4F, 0xAE, 0x4E));
+
+        // Shadow matches rgba(16, 35, 47, 0.15).
+        assert_eq!(V2_BUBBLE_SHADOW_RGB, (16, 35, 47));
+        assert_eq!(V2_BUBBLE_SHADOW_ALPHA, 38);
+
+        // Outgoing reply quote box: rgba(255,255,255,0.10), 2px #FFFFFF left bar, radius 4px.
+        let v2_night_reply = reply_box_style(
+            true,
+            night.colors.msg_out_reply_bar_color,
+            true,
+            night.colors,
+        );
+        assert_eq!(v2_night_reply.radius, 4);
+        assert_eq!(v2_night_reply.bar_width, 2.0);
+        assert_eq!(
+            v2_night_reply.bg,
+            Color32::from_rgba_unmultiplied_const(0xFF, 0xFF, 0xFF, 0x1A)
+        );
+        assert_eq!(v2_night_reply.bar_color, Color32::from_rgb(0xFF, 0xFF, 0xFF));
+        assert_eq!(v2_night_reply.text_color, Color32::from_rgb(0xFF, 0xFF, 0xFF));
+
+        let v2_day_reply = reply_box_style(
+            true,
+            day.colors.msg_out_reply_bar_color,
+            true,
+            day.colors,
+        );
+        assert_eq!(v2_day_reply.radius, 4);
+        assert_eq!(v2_day_reply.bar_width, 2.0);
+        assert_eq!(v2_day_reply.bar_color, Color32::from_rgb(0x4F, 0xAE, 0x4E));
+
+        // Classic v1 reply quote box stays 5px radius, 2.5px bar.
+        let v1_reply = reply_box_style(
+            true,
+            classic.colors.msg_out_reply_bar_color,
+            false,
+            classic.colors,
+        );
+        assert_eq!(v1_reply.radius, 5);
+        assert_eq!(v1_reply.bar_width, 2.5);
+        assert_eq!(v1_reply.bg, classic.colors.reply_out_bg);
+    }
+
+    #[test]
+    fn v2_date_pill_avatar_media_overlay_and_selection_vs_classic_v1() {
+        let night = crate::visual_v2::WEB_V2_NIGHT_THEME;
+        let day = crate::visual_v2::WEB_V2_DAY_THEME;
+        let classic = theme::DEFAULT_THEME;
+
+        // Date pill: radius 14px, padding 4.5px 10px, Night rgba(119,48,144,0.40) / Day rgba(0,0,0,0.22).
+        let text_sz = vec2(64.0, 20.0);
+        let pill_night = date_pill_geometry(text_sz, true, night);
+        assert_eq!(pill_night.radius, 14);
+        assert_eq!(pill_night.size, vec2(84.0, 29.0));
+        assert_eq!(
+            pill_night.bg,
+            Color32::from_rgba_unmultiplied_const(119, 48, 144, 0x66)
+        );
+        assert_eq!(pill_night.fg, Color32::WHITE);
+
+        let pill_day = date_pill_geometry(text_sz, true, day);
+        assert_eq!(pill_day.radius, 14);
+        assert_eq!(
+            pill_day.bg,
+            Color32::from_rgba_unmultiplied_const(0, 0, 0, 0x38)
+        );
+        assert_eq!(pill_day.fg, Color32::WHITE);
+
+        let pill_v1 = date_pill_geometry(text_sz, false, classic);
+        assert_eq!(pill_v1.radius, 12);
+        assert_eq!(pill_v1.size, vec2(86.0, 23.0));
+
+        // Group sender avatar: 34x34 in v2 vs 33x33 in Classic v1.
+        let history = Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 800.0));
+        let v2_col = bubble_column_rect(history, true, night);
+        let v2_avatar = sender_avatar_rect(v2_col, 200.0, true, night);
+        assert_eq!(v2_avatar.size(), vec2(34.0, 34.0));
+        assert!(v2_avatar.left() >= v2_col.left());
+
+        let v1_avatar = sender_avatar_rect(history, 200.0, false, classic);
+        assert_eq!(v1_avatar.size(), vec2(33.0, 33.0));
+        assert_eq!(v1_avatar.left(), 12.0);
+
+        // Media time overlay: #00000059 in v2 vs #00000080 in Classic v1.
+        assert_eq!(
+            media_time_overlay_bg(true, night.colors),
+            Color32::from_rgba_unmultiplied_const(0, 0, 0, 0x59)
+        );
+        assert_eq!(
+            media_time_overlay_bg(false, classic.colors),
+            Color32::from_rgba_unmultiplied(0, 0, 0, 128)
+        );
+
+        // Full-row selection highlight spans the entire history width with rgba(119,48,144,0.40).
+        let bubble = Rect::from_min_size(pos2(450.0, 120.0), vec2(260.0, 48.0));
+        let sel_row = v2_selection_row_rect(history, bubble, 0.0);
+        assert_eq!(sel_row.left(), history.left());
+        assert_eq!(sel_row.right(), history.right());
+        assert!(sel_row.width() > v2_col.width());
+        assert_eq!(
+            night.colors.msg_select_overlay,
+            Color32::from_rgba_unmultiplied_const(119, 48, 144, 0x66)
+        );
+    }
+
+    #[test]
+    fn paint_pipeline_proves_v2_and_classic_v1_end_to_end() {
+        let mut photo = test_message(4, false, -101, "Marina", "");
+        photo.kind = "photo".to_owned();
+        photo.image_w = 1280;
+        photo.image_h = 720;
+        photo.sender_name.clear(); // standalone media (no sender header)
+
+        let mut reply_out = test_message(3, true, -99, "Você", "Confirmado para amanhã.");
+        reply_out.reply_to_id = Some(1);
+
+        let mut service = test_message(5, false, -101, "Marina", "Marina created the group");
+        service.kind = "service".to_owned();
+
+        let rows = vec![
+            test_message(1, false, -101, "Marina", "Bom dia, tudo pronto?"),
+            test_message(2, false, -101, "Marina", "Seguem os ajustes do layout."),
+            reply_out,
+            photo,
+            service,
+        ];
+        let history = Rect::from_min_size(pos2(0.0, 0.0), vec2(1100.0, 900.0));
+
+        let run_pass = |visual_v2: bool, night: bool| {
+            let ctx = egui::Context::default();
+            theme::set_night(&ctx, night);
+            theme::set_visual_v2(&ctx, visual_v2);
+            let active = theme::current(&ctx);
+            let mut outputs = Vec::new();
+            let mut full = ctx.run_ui(egui::RawInput::default(), |ui| {
+                let col_w = history_column_width(history.width(), visual_v2, active);
+                let limit = ((col_w - 32.0) * 0.74)
+                    .clamp(136.0, active.metrics.bubble_max_width)
+                    .floor();
+                let mut y = history.top();
+                for i in 0..rows.len() {
+                    let b = Bubble::measure(
+                        ui,
+                        &rows,
+                        i,
+                        limit,
+                        true,
+                        false,
+                        false,
+                        active,
+                        1.0,
+                        false,
+                        None,
+                        None,
+                    );
+                    let out = b.paint(
+                        ui,
+                        history,
+                        y,
+                        &rows[i],
+                        None,
+                        None,
+                        10,
+                        0.0,
+                        active,
+                        AudioDisplay::default(),
+                        None,
+                        None,
+                        true,
+                        i == 2, // select the outgoing reply message
+                    );
+                    outputs.push(out);
+                    y += b.extent();
+                }
+            });
+            full.textures_delta.clear();
+            (outputs, full.shapes)
+        };
+
+        let collect_rects = |shapes: &[egui::epaint::ClippedShape]| -> Vec<egui::epaint::RectShape> {
+            fn walk(shape: &Shape, out: &mut Vec<egui::epaint::RectShape>) {
+                match shape {
+                    Shape::Rect(r) => out.push(r.clone()),
+                    Shape::Vec(v) => {
+                        for s in v {
+                            walk(s, out);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let mut rects = Vec::new();
+            for clipped in shapes {
+                walk(&clipped.shape, &mut rects);
+            }
+            rects
+        };
+
+        let has_mesh = |shapes: &[egui::epaint::ClippedShape]| -> bool {
+            fn walk(shape: &Shape) -> bool {
+                match shape {
+                    Shape::Mesh(_) => true,
+                    Shape::Vec(v) => v.iter().any(walk),
+                    _ => false,
+                }
+            }
+            shapes.iter().any(|c| walk(&c.shape))
+        };
+
+        // 1. Classic v1 path must remain 100% untouched.
+        let (v1_out, v1_shapes) = run_pass(false, true);
+        let v1_rects = collect_rects(&v1_shapes);
+        assert_eq!(v1_out[0].bounds.left(), 55.0); // history.left() + (33 + 22)
+        assert_eq!(v1_out[2].bounds.right(), history.right() - 14.0);
+        assert!(v1_out[2].reply_rect.is_some());
+        assert!(v1_out[2].selection_checkbox.is_some());
+        assert!(v1_rects.iter().any(|r| {
+            r.fill == theme::DEFAULT_THEME.colors.msg_out_bg
+                && r.corner_radius == CornerRadius { nw: 16, ne: 16, sw: 16, se: 6 }
+        }));
+        assert!(v1_rects.iter().any(|r| {
+            r.fill == theme::DEFAULT_THEME.colors.msg_service_bg
+                && r.corner_radius == CornerRadius::same(12)
+        }));
+        assert!(v1_rects.iter().any(|r| {
+            r.fill == Color32::from_rgba_unmultiplied(0, 0, 0, 128)
+        }));
+        // Classic v1 never draws a full-row selection band spanning history.width().
+        assert!(!v1_rects.iter().any(|r| {
+            r.fill == theme::DEFAULT_THEME.colors.msg_select_overlay
+                && (r.rect.width() - history.width()).abs() < 1.0
+        }));
+
+        // 2. Visual v2 Night path: centered 696px column, 15/5/0 radii, curved tail mesh,
+        // shadow, #212121 / #8774E1 bubbles, 4px/2px reply strip, 14px date pill, #00000059
+        // media overlay, and full-row rgba(119,48,144,0.40) selection highlight.
+        let (v2_out, v2_shapes) = run_pass(true, true);
+        let v2_rects = collect_rects(&v2_shapes);
+        let expected_col = bubble_column_rect(history, true, crate::visual_v2::WEB_V2_NIGHT_THEME);
+        assert_eq!(expected_col.width(), 696.0);
+        assert!(v2_out[0].bounds.left() > expected_col.left());
+        assert!(v2_out[2].bounds.right() <= expected_col.right());
+        assert!(v2_out[2].bounds.right() - v2_out[0].bounds.left() <= 696.0);
+        assert!(has_mesh(&v2_shapes));
+        // Incoming first-of-group (15/15/5/15) and last-of-group (5/15/0/15) fills.
+        assert!(v2_rects.iter().any(|r| {
+            r.fill == Color32::from_rgb(0x21, 0x21, 0x21)
+                && r.corner_radius == CornerRadius { nw: 15, ne: 15, sw: 5, se: 15 }
+        }));
+        assert!(v2_rects.iter().any(|r| {
+            r.fill == Color32::from_rgb(0x21, 0x21, 0x21)
+                && r.corner_radius == CornerRadius { nw: 5, ne: 15, sw: 0, se: 15 }
+        }));
+        // Outgoing purple bubble with 0px tail corner.
+        assert!(v2_rects.iter().any(|r| {
+            r.fill == Color32::from_rgb(0x87, 0x74, 0xE1)
+                && r.corner_radius == CornerRadius { nw: 15, ne: 15, sw: 15, se: 0 }
+        }));
+        // Outgoing reply quote box: rgba(255,255,255,0.10), radius 4px, 2px #FFFFFF left bar.
+        assert!(v2_rects.iter().any(|r| {
+            r.fill == Color32::from_rgba_unmultiplied_const(0xFF, 0xFF, 0xFF, 0x1A)
+                && r.corner_radius == CornerRadius::same(4)
+        }));
+        assert!(v2_rects.iter().any(|r| {
+            r.fill == Color32::from_rgb(0xFF, 0xFF, 0xFF)
+                && (r.rect.width() - 2.0).abs() < 1e-4
+        }));
+        // Date pill & service pill: radius 14px, bg rgba(119,48,144,0.40).
+        assert!(v2_rects.iter().any(|r| {
+            r.fill == Color32::from_rgba_unmultiplied_const(119, 48, 144, 0x66)
+                && r.corner_radius == CornerRadius::same(14)
+        }));
+        // Media time overlay: #00000059.
+        assert!(v2_rects.iter().any(|r| {
+            r.fill == Color32::from_rgba_unmultiplied_const(0, 0, 0, 0x59)
+        }));
+        // Full-row selection highlight spanning full history width with rgba(119,48,144,0.40).
+        assert!(v2_rects.iter().any(|r| {
+            r.fill == Color32::from_rgba_unmultiplied_const(119, 48, 144, 0x66)
+                && (r.rect.width() - history.width()).abs() < 1.0
+                && r.corner_radius == CornerRadius::ZERO
+        }));
+
+        // 3. Visual v2 Day path: #FFFFFF incoming, #EEFFDE outgoing, rgba(0,0,0,0.22) date pill.
+        let (_v2_day_out, v2_day_shapes) = run_pass(true, false);
+        let v2_day_rects = collect_rects(&v2_day_shapes);
+        assert!(v2_day_rects.iter().any(|r| {
+            r.fill == Color32::from_rgb(0xFF, 0xFF, 0xFF)
+                && r.corner_radius == CornerRadius { nw: 5, ne: 15, sw: 0, se: 15 }
+        }));
+        assert!(v2_day_rects.iter().any(|r| {
+            r.fill == Color32::from_rgb(0xEE, 0xFF, 0xDE)
+                && r.corner_radius == CornerRadius { nw: 15, ne: 15, sw: 15, se: 0 }
+        }));
+        assert!(v2_day_rects.iter().any(|r| {
+            r.fill == Color32::from_rgba_unmultiplied_const(0, 0, 0, 0x38)
+                && r.corner_radius == CornerRadius::same(14)
+        }));
     }
 }

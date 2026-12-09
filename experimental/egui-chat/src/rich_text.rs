@@ -760,10 +760,34 @@ pub fn media_kind_label(kind: &str) -> Option<&'static str> {
     }
 }
 
+/// Chat-list label of an album (Web A: "2 fotos", "2 vídeos", else "Álbum").
+pub fn album_label(kinds: &[&str]) -> String {
+    let n = kinds.len();
+    match kinds.first() {
+        Some(&"photo") if kinds.iter().all(|k| *k == "photo") => format!("{n} fotos"),
+        Some(&"video") if kinds.iter().all(|k| *k == "video") => format!("{n} vídeos"),
+        _ => "Álbum".to_owned(),
+    }
+}
+
+/// Archived chats with something unread, manual "unread" marks included
+/// (core reports those as a count of one). Web A's archive badge.
+pub fn archived_unread_count(dialogs: &[oxigram_core::store::chats::DialogRow]) -> usize {
+    dialogs.iter().filter(|row| row.archived && row.unread > 0).count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use eframe::egui::text::FontFamily;
+
+    #[test]
+    fn album_labels() {
+        assert_eq!(album_label(&["photo", "photo"]), "2 fotos");
+        assert_eq!(album_label(&["video", "video", "video"]), "3 vídeos");
+        assert_eq!(album_label(&["photo", "video"]), "Álbum");
+    }
+
     use crate::theme::DEFAULT_THEME;
 
     #[test]

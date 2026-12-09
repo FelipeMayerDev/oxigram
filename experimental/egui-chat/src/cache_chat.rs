@@ -1037,6 +1037,17 @@ impl PickerTab {
     }
 }
 
+/// Outbox read limit for history ticks. In a 1:1 chat a newer incoming message
+/// implies the peer read everything before it (as tdesktop does).
+fn effective_read_outbox(dialog: Option<&DialogRow>, history: &[MessageRow]) -> i32 {
+    let limit = dialog.map_or(0, DialogRow::read_outbox_limit);
+    if dialog.is_some_and(|d| d.kind == "user") {
+        let incoming = history.iter().filter(|r| !r.outgoing).map(|r| r.id).max();
+        return limit.max(incoming.unwrap_or(0));
+    }
+    limit
+}
+
 fn channel_peer(peer: i64) -> bool {
     peer < -1_000_000_000_000
 }
@@ -13562,6 +13573,12 @@ impl CacheChat {
                                 for row in rows {
                                     self.upsert(row);
                                 }
+                            }
+                            if before.is_none() && self.at_bottom && self.pending_jump.is_none() {
+                                // The first frame after open consumed `force_latest`
+                                // while the history was still empty; re-pin to the
+                                // newest rows now that they have arrived.
+                                self.force_latest = true;
                             }
                             if establish_history {
                                 self.history_established = true;
@@ -26979,7 +26996,15 @@ impl CacheChat {
         let composer_rect = self
             .peer
             .and_then(|peer| ctx.data(|data| data.get_temp::<Rect>(v2_composer_rect_id(peer))));
-        let right_edge = col.right();
+        // Web A keeps the button outside the message column when there is room,
+        // so it never covers a bubble's time; otherwise it hugs the history edge.
+        let gap = crate::visual_v2::WebV2Metrics::GO_DOWN_GAP;
+        let outside = col.right() + gap + diameter;
+        let right_edge = if outside <= history_rect.right() - gap {
+            outside
+        } else {
+            history_rect.right() - gap
+        };
         let mut bottom_edge = composer_rect.map_or(
             history_rect.bottom() - v2.page_padding,
             |rect| rect.top() - crate::visual_v2::WebV2Metrics::GO_DOWN_GAP,
@@ -29496,7 +29521,7 @@ impl CacheChat {
             );
         }
         let group = dialog.is_some_and(|row| row.kind == "group");
-        let read_outbox = dialog.map_or(0, DialogRow::read_outbox_limit);
+        let read_outbox = effective_read_outbox(dialog, &self.history);
         let can_post = dialog.is_none_or(|row| row.can_post);
         let can_report = dialog.is_some_and(|row| channel_peer(row.id) || row.bot);
         let column_width = crate::bubble::history_column_width(
@@ -32841,6 +32866,21 @@ fn viewer_info_rows(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn history_ticks_use_newer_incoming_in_one_to_one_chats() {
+        let mut out = fixture_message(1, 10, "a", 0);
+        out.outgoing = true;
+        let mut reply = fixture_message(1, 12, "b", 0);
+        reply.outgoing = false;
+        let history = [out, reply];
+        let mut dialog = folder_fixture_dialog(1, "user", "U", 0, false, false, false, 0);
+        dialog.read_outbox = 5;
+        assert_eq!(effective_read_outbox(Some(&dialog), &history), 12);
+        dialog.kind = "group".into();
+        assert_eq!(effective_read_outbox(Some(&dialog), &history), 5);
+        assert_eq!(effective_read_outbox(None, &history), 0);
+    }
+
     #[cfg(target_os = "linux")]
     #[test]
     fn video_remaining_label_counts_down() {
@@ -33606,7 +33646,8 @@ mod tests {
         // `egui::Area` snaps `fixed_pos` to the physical pixel grid (`zoom_factor = 0.74`,
         // so 0.5 physical pixel = ~0.68 logical pt).
         assert!(
-            (go_down.right() - composer.right() - 52.0).abs() < 1.0,
+            // The button sits outside the message column (column right = composer right + 52).
+            (go_down.left() - composer.right() - 60.0).abs() < 1.0,
             "go_down={go_down:?}, composer={composer:?}"
         );
         assert!(

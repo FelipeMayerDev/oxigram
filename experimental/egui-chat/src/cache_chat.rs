@@ -1522,6 +1522,9 @@ enum Request {
     /// Chat-list preview thumbnail: decoded from media already on disk only,
     /// so the list never competes with bubbles for downloads.
     PreviewImage(MediaKey),
+    /// Full-size photo for the media viewer (downloaded, cached separately
+    /// from the bubble thumbnail).
+    FullImage(MediaKey),
     /// Resolves the discussion group of a channel post via
     /// `chats::discussion`: (discussion chat, thread-root message).
     Discussion {
@@ -2045,6 +2048,7 @@ enum Update {
     },
     Image(MediaKey, Option<ColorImage>),
     PreviewImage(MediaKey, Option<ColorImage>),
+    FullImage(MediaKey, Option<ColorImage>),
     Avatar((i64, i64), Option<ColorImage>),
     PickedAttachment {
         peer: i64,
@@ -5085,6 +5089,7 @@ fn worker(
                 | Request::StickerSetInstall { .. }
                 | Request::StickerSetUninstall { .. }
                 | Request::UpdateAccountProfile { .. }
+                | Request::FullImage(_)
                 | Request::ImportContact { .. } => continue,
                 Request::Image { key, original } => Update::Image(
                     key,
@@ -6470,6 +6475,22 @@ fn online_worker(
                     sink.publish(Update::Image(key, image));
                 });
             }
+            Request::FullImage(key) => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let image = match online::message_photo_full(&telegram, key.0, key.1).await {
+                        Ok(path) => tokio::task::spawn_blocking(move || {
+                            decode_photo(Path::new(&path), FULL_PHOTO_SIDE, 256 * 1024 * 1024)
+                        })
+                        .await
+                        .ok()
+                        .flatten(),
+                        Err(_) => None,
+                    };
+                    sink.publish(Update::FullImage(key, image));
+                });
+            }
             Request::PreviewImage(key) => {
                 let root = profile.media.clone();
                 let sink = sink.clone();
@@ -6740,23 +6761,33 @@ fn thumbnail(root: &Path, (peer, id): MediaKey, original: bool) -> Option<ColorI
             {
                 continue;
             }
-            let Ok(bytes) = oxigram_core::vault::read_media(&path) else {
-                continue;
-            };
-            let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
-                .with_guessed_format()
-                .ok()?;
-            let mut limits = image::Limits::default();
-            limits.max_image_width = Some(8192);
-            limits.max_image_height = Some(8192);
-            limits.max_alloc = Some(64 * 1024 * 1024);
-            reader.limits(limits);
-            if let Ok(image) = reader.decode() {
-                return Some(color_image(image.thumbnail(640, 500).into_rgba8()));
+            if let Some(image) = decode_photo(&path, (640, 500), 64 * 1024 * 1024) {
+                return Some(image);
             }
         }
     }
     None
+}
+
+/// Longest side the media viewer decodes a full-size photo at.
+const FULL_PHOTO_SIDE: (u32, u32) = (4096, 4096);
+
+/// Reads and decodes a cached picture, downscaled to fit `fit` (never up).
+fn decode_photo(path: &Path, fit: (u32, u32), max_alloc: u64) -> Option<ColorImage> {
+    if !path.metadata().is_ok_and(|meta| meta.len() <= 24 * 1024 * 1024) {
+        return None;
+    }
+    let bytes = oxigram_core::vault::read_media(path).ok()?;
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(8192);
+    limits.max_image_height = Some(8192);
+    limits.max_alloc = Some(max_alloc);
+    reader.limits(limits);
+    let image = reader.decode().ok()?;
+    Some(color_image(image.thumbnail(fit.0, fit.1).into_rgba8()))
 }
 
 #[cfg(target_os = "linux")]
@@ -8925,6 +8956,9 @@ pub struct CacheChat {
     emoji_skin_tone: u8,
     picker_fixture_popup: bool,
     media_viewer: Option<MediaKey>,
+    /// Full-resolution texture of the open viewer photo (`None` until it
+    /// downloads); dropped when the viewer closes or moves on.
+    viewer_full: Option<(MediaKey, Option<TextureHandle>)>,
     media_viewer_transform: MediaViewerTransform,
     /// The immersive chrome-less lightbox (F key / toolbar), tdesktop's
     /// fullscreen: the viewer is already full-window, so fullscreen only
@@ -9841,6 +9875,7 @@ impl CacheChat {
             emoji_skin_tone: preferences.emoji_skin_tone.min(5),
             picker_fixture_popup: false,
             media_viewer: None,
+            viewer_full: None,
             media_viewer_transform: MediaViewerTransform::default(),
             viewer_immersive: false,
             viewer_last_motion: None,
@@ -13633,6 +13668,15 @@ impl CacheChat {
                 }
                 Update::Image(key, image) => self.pictures.finish(ctx, key, image),
                 Update::PreviewImage(key, image) => self.previews.finish(ctx, key, image),
+                Update::FullImage(key, image) => {
+                    if let Some((wanted, texture)) = &mut self.viewer_full
+                        && *wanted == key
+                    {
+                        *texture = image.map(|image| {
+                            ctx.load_texture("foto do visualizador", image, TextureOptions::LINEAR)
+                        });
+                    }
+                }
                 Update::DownloadProgress(key, received) => {
                     if let Some(received) = received {
                         self.download_progress
@@ -19074,6 +19118,7 @@ impl CacheChat {
         // its chrome (tdesktop's fullscreen auto-hide).
         const VIEWER_CHROME_IDLE_SECS: f64 = 3.0;
         let Some(key) = self.media_viewer else {
+            self.viewer_full = None;
             return;
         };
         let media: Vec<_> = self
@@ -19093,6 +19138,19 @@ impl CacheChat {
         };
         #[allow(unused_mut)]
         let mut image = self.pictures.get(&self.request, &row).cloned();
+        // The bubble thumbnail shows at once; the full photo replaces it
+        // when downloaded.
+        if row.kind == "photo" {
+            if self.viewer_full.as_ref().is_none_or(|(wanted, _)| *wanted != key) {
+                self.viewer_full = Some((key, None));
+                let _ = self.request.send(Request::FullImage(key));
+            }
+            if let Some((_, Some(full))) = &self.viewer_full {
+                image = Some(full.clone());
+            }
+        } else {
+            self.viewer_full = None;
+        }
         #[cfg(target_os = "linux")]
         let video_viewer = v2_video_viewable(ctx, &row);
         #[cfg(target_os = "linux")]

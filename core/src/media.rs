@@ -334,10 +334,29 @@ fn photo_image(media: &tl::types::MessageMediaPhoto) -> Option<ImageSource> {
 }
 
 fn photo_thumbnail(photo: &tl::enums::Photo) -> Option<ImageSource> {
+    photo_source(photo, pick_thumb)
+}
+
+/// The largest size of a message's photo, for the media viewer. `None` for
+/// self-destructing photos and non-photo media.
+pub fn full_photo(message: &Message) -> Option<ImageSource> {
+    let Some(Media::Photo(photo)) = media_of(message) else {
+        return None;
+    };
+    if photo.raw.ttl_seconds.is_some() {
+        return None;
+    }
+    photo_source(photo.raw.photo.as_ref()?, pick_largest)
+}
+
+fn photo_source(
+    photo: &tl::enums::Photo,
+    pick: fn(&[tl::enums::PhotoSize]) -> Option<(String, i32, i32)>,
+) -> Option<ImageSource> {
     let tl::enums::Photo::Photo(photo) = photo else {
         return None;
     };
-    let (thumb_size, width, height) = pick_thumb(&photo.sizes)?;
+    let (thumb_size, width, height) = pick(&photo.sizes)?;
     Some(ImageSource {
         location: tl::types::InputPhotoFileLocation {
             id: photo.id,
@@ -489,6 +508,18 @@ fn document_thumbnail(document: &tl::types::Document) -> Option<ImageSource> {
     })
 }
 
+/// Picks the largest downloadable size, whatever its dimensions.
+fn pick_largest(sizes: &[tl::enums::PhotoSize]) -> Option<(String, i32, i32)> {
+    sizes
+        .iter()
+        .filter_map(|size| match size {
+            tl::enums::PhotoSize::Size(s) => Some((s.r#type.clone(), s.w, s.h)),
+            tl::enums::PhotoSize::Progressive(s) => Some((s.r#type.clone(), s.w, s.h)),
+            _ => None,
+        })
+        .max_by_key(|size| size.1.max(size.2))
+}
+
 /// Picks the largest thumbnail that still fits `MAX_THUMB_SIDE`, or the
 /// smallest one when all are bigger. Returns its type and dimensions.
 fn pick_thumb(sizes: &[tl::enums::PhotoSize]) -> Option<(String, i32, i32)> {
@@ -620,7 +651,11 @@ mod tests {
         assert_eq!(pick_thumb(&big), Some(("y".to_owned(), 1280, 960)));
 
         // Inline-only previews cannot be requested from the server.
-        assert_eq!(pick_thumb(&[stripped]), None);
+        assert_eq!(pick_thumb(&[stripped.clone()]), None);
+
+        // The viewer wants the biggest one.
+        let sizes = [stripped, size("x", 800, 600), size("w", 2560, 1920), size("y", 1280, 960)];
+        assert_eq!(pick_largest(&sizes), Some(("w".to_owned(), 2560, 1920)));
     }
 
     #[test]

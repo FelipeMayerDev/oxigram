@@ -6768,7 +6768,7 @@ fn draw_video_controls(
             if overlay_button(
                 ui,
                 rect,
-                ui.scope_id().with("play"),
+                ui.scope_id().with((key, "play")),
                 if paused { Icon::Play } else { Icon::Pause },
                 fg,
                 hover,
@@ -6786,7 +6786,7 @@ fn draw_video_controls(
             ui.add_enabled_ui(playback.is_some() && duration > 0.0, |ui| {
                 let fraction = (position / duration.max(0.1)) as f32;
                 if let Some(fraction) =
-                    draw_media_slider(ui, ui.scope_id().with("seek"), vec2(seek_width, 18.0), fraction)
+                    draw_media_slider(ui, ui.scope_id().with((key, "seek")), vec2(seek_width, 18.0), fraction)
                 {
                     position = f64::from(fraction) * duration.max(0.1);
                     if let Some(player) = playback.as_deref_mut() {
@@ -6806,7 +6806,7 @@ fn draw_video_controls(
 
             let level = if *muted { 0.0 } else { *volume };
             if let Some(level) =
-                draw_media_slider(ui, ui.scope_id().with("volume"), vec2(56.0, 18.0), level)
+                draw_media_slider(ui, ui.scope_id().with((key, "volume")), vec2(56.0, 18.0), level)
             {
                 *volume = level;
                 *muted = false;
@@ -6819,7 +6819,7 @@ fn draw_video_controls(
             if overlay_button(
                 ui,
                 rect,
-                ui.scope_id().with("mute"),
+                ui.scope_id().with((key, "mute")),
                 if *muted { Icon::Mute } else { Icon::Unmute },
                 fg,
                 hover,
@@ -6855,7 +6855,7 @@ fn draw_video_controls(
             if overlay_button(
                 ui,
                 rect,
-                ui.scope_id().with("fullscreen"),
+                ui.scope_id().with((key, "fullscreen")),
                 Icon::Fullscreen,
                 fg,
                 hover,
@@ -9717,7 +9717,8 @@ impl CacheChat {
             #[cfg(target_os = "linux")]
             audio_speed: 1.0,
             #[cfg(target_os = "linux")]
-            video_muted: false,
+            // Inline videos autoplay muted; sound comes from a click on play.
+            video_muted: true,
             #[cfg(target_os = "linux")]
             video_volume: 1.0,
             #[cfg(target_os = "linux")]
@@ -13412,6 +13413,10 @@ impl CacheChat {
                     self.pending_clip = None;
                     self.download_progress.remove(&key);
                     if self.wanted_clip == Some(key) {
+                        // A clip the user asked to play (click) has sound.
+                        if self.manual_clip == Some(key) {
+                            self.video_muted = false;
+                        }
                         match result.and_then(|clip| {
                             crate::chat_playback::Playback::open(clip, self.video_muted)
                         }) {

@@ -1131,6 +1131,29 @@ pub async fn message_image(tg: &Telegram, peer_id: i64, message_id: i32) -> Resu
     Ok(path_string(path))
 }
 
+/// Path of the full-size photo of a message, downloading it on first use.
+/// Cached beside the thumbnail under a `_full` suffix.
+pub async fn message_photo_full(tg: &Telegram, peer_id: i64, message_id: i32) -> Result<String, UiError> {
+    let path = tg.cache_dir.join("messages").join(format!("{peer_id}_{message_id}_full.jpg"));
+    if path.is_file() {
+        return Ok(path_string(path));
+    }
+    let handles = tg.handles().await?;
+    let peer = resolve_peer(&handles, peer_id).await?;
+    let _permit = tg.downloads.acquire().await.map_err(UiError::internal)?;
+    let message = handles
+        .client
+        .get_messages_by_id(peer, &[message_id])
+        .await?
+        .into_iter()
+        .next()
+        .flatten()
+        .ok_or_else(no_picture)?;
+    let source = media::full_photo(&message).ok_or_else(no_picture)?;
+    media::fetch(&handles.client, &source, &path).await?;
+    Ok(path_string(path))
+}
+
 /// Path of a chat's profile photo, downloading it on first use. A new photo
 /// has a new ID and therefore a new file.
 pub async fn avatar(tg: &Telegram, peer_id: i64, photo_id: &str) -> Result<String, UiError> {

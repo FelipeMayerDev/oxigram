@@ -958,16 +958,26 @@ fn fixture_gif_texture(ctx: &egui::Context) -> Option<TextureHandle> {
     ))
 }
 
+fn preview_size(source: egui::Vec2, side: f32) -> egui::Vec2 {
+    source * (side / source.x.max(source.y).max(1.0))
+}
+
+#[test]
+fn picker_preserves_media_proportions() {
+    assert_eq!(preview_size(vec2(320., 180.), 64.), vec2(64., 36.));
+    assert_eq!(preview_size(vec2(100., 200.), 64.), vec2(32., 64.));
+}
+
 fn picker_tile(
     ui: &mut Ui,
-    texture: Option<&TextureHandle>,
+    load: impl FnOnce(&egui::Context) -> Option<TextureHandle>,
     placeholder: &str,
     enabled: bool,
     size: f32,
     caption: Option<&str>,
 ) -> egui::Response {
     let theme = crate::theme::current(ui.ctx());
-    ui.vertical_centered(|ui| {
+    ui.allocate_ui_with_layout(vec2(size, size), egui::Layout::top_down(egui::Align::Center), |ui| {
         let (rect, response) = ui.allocate_exact_size(
             vec2(size, size),
             if enabled {
@@ -976,6 +986,9 @@ fn picker_tile(
                 egui::Sense::hover()
             },
         );
+        if !ui.is_rect_visible(rect) && caption.is_none() {
+            return response;
+        }
         ui.painter().rect_filled(
             rect,
             8.0,
@@ -985,10 +998,10 @@ fn picker_tile(
                 theme.colors.filter_input_inactive_bg
             },
         );
-        if let Some(texture) = texture {
+        if let Some(texture) = load(ui.ctx()) {
             ui.painter().image(
                 texture.id(),
-                rect.shrink(3.0),
+                Rect::from_center_size(rect.center(), preview_size(texture.size_vec2(), size - 6.0)),
                 Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
                 Color32::WHITE,
             );
@@ -1336,6 +1349,7 @@ enum Request {
     SetProxy(ProxyConfig),
     NotificationPreferences(NotificationPreferences),
     ActiveChat(Option<i64>),
+    SaveApiKeys(i32, PasscodeSecret),
     RequestCode(String),
     QrLogin,
     SubmitLoginCode(String),
@@ -1368,7 +1382,7 @@ enum Request {
     },
     PickerMedia(PickerTab),
     PickerStickerSets,
-    PickerThumbnail(Arc<actions::ComposerMedia>),
+    PickerThumbnail(Arc<actions::ComposerMedia>, bool),
     SendPickerMedia {
         peer: i64,
         reply: Option<i32>,
@@ -2080,6 +2094,7 @@ enum Update {
     PickerMedia(PickerTab, Result<Vec<Arc<actions::ComposerMedia>>, String>),
     PickerStickerSets(Result<Vec<PickerStickerSet>, String>),
     PickerThumbnail(i64, Option<ColorImage>),
+    PickerAnimation(i64, Vec<ColorImage>),
     CachedDialogs(Vec<DialogRow>),
     ArchivedUnread(Option<i32>),
     Connected(Result<(), String>),
@@ -5078,7 +5093,8 @@ fn worker(
                 | Request::SaveFolder(_)
                 | Request::NotificationPreferences(_)
                 | Request::ActiveChat(_)
-                | Request::RequestCode(_)
+                | Request::SaveApiKeys(..)
+            | Request::RequestCode(_)
                 | Request::QrLogin
                 | Request::SubmitLoginCode(_)
                 | Request::SubmitLoginPassword(_)
@@ -5099,7 +5115,7 @@ fn worker(
                 | Request::Attach { .. }
                 | Request::PickerMedia(_)
                 | Request::PickerStickerSets
-                | Request::PickerThumbnail(_)
+                | Request::PickerThumbnail(..)
                 | Request::SendPickerMedia { .. }
                 | Request::Delete { .. }
                 | Request::DeleteEveryone { .. }
@@ -5360,6 +5376,28 @@ fn online_worker(
             }
             Request::ActiveChat(peer_id) => {
                 telegram.ui.set_active_chat(peer_id);
+                continue;
+            }
+            Request::SaveApiKeys(id, hash) => {
+                let result = runtime.block_on(async {
+                    // Never replace an existing account from the initial setup form.
+                    match telegram.state().await? {
+                        UiState::NeedKeys => telegram.save_keys(id, hash.expose()).await,
+                        state => Ok(state),
+                    }
+                });
+                match result {
+                    Ok(UiState::NeedPhone) => sink.publish(Update::PhoneRequired),
+                    Ok(UiState::Locked) => sink.publish(Update::Locked),
+                    Ok(_) => sink.publish(Update::LoginError {
+                        stage: PhoneLoginStage::NeedsKeys,
+                        message: "Profile changed. Reopen Oxigram.".into(),
+                    }),
+                    Err(error) => sink.publish(Update::LoginError {
+                        stage: PhoneLoginStage::NeedsKeys,
+                        message: login_error_text(error),
+                    }),
+                }
                 continue;
             }
             Request::RequestCode(phone) => {
@@ -6070,22 +6108,34 @@ fn online_worker(
                     sink.publish(Update::PickerStickerSets(result));
                 });
             }
-            Request::PickerThumbnail(media) => {
+            Request::PickerThumbnail(media, animate) => {
                 let sink = sink.clone();
                 let telegram = telegram.clone();
                 runtime.spawn(async move {
                     let image = match actions::composer_thumbnail(&telegram, &media).await {
                         Ok(path) => tokio::task::spawn_blocking(move || {
-                            let bytes = std::fs::read(path).ok()?;
-                            let image = image::load_from_memory(&bytes).ok()?.to_rgba8();
+                            let bytes = oxigram_core::vault::read_media(std::path::Path::new(&path)).ok()?;
+                            let image = image::load_from_memory(&bytes).ok()?.thumbnail(128, 128).to_rgba8();
                             Some(crate::color_image(image))
-                        })
-                        .await
-                        .ok()
-                        .flatten(),
+                        }).await.ok().flatten(),
                         Err(_) => None,
                     };
-                    sink.publish(Update::PickerThumbnail(media.id, image));
+                    if image.is_some() {
+                        sink.publish(Update::PickerThumbnail(media.id, image));
+                    }
+                    if animate {
+                        static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+                        let _permit = SLOTS.acquire().await;
+                        if let Ok(path) = actions::composer_gif_file(&telegram, &media).await
+                            && let Ok(Some(frames)) = tokio::task::spawn_blocking(move || {
+                                picker_frames(oxigram_core::vault::read_media(&path).ok()?)
+                            }).await
+                        {
+                            sink.publish(Update::PickerAnimation(media.id, frames));
+                            return;
+                        }
+                    }
+                    sink.publish(Update::PickerThumbnail(media.id, None));
                 });
             }
             Request::SendPickerMedia { peer, reply, media, send_as_id } => {
@@ -6641,6 +6691,7 @@ fn online_worker(
             | Request::SetProxy(_)
             | Request::NotificationPreferences(_)
             | Request::ActiveChat(_)
+            | Request::SaveApiKeys(..)
             | Request::RequestCode(_)
             | Request::QrLogin
             | Request::SubmitLoginCode(_)
@@ -8042,9 +8093,13 @@ fn mention_insertion(name: &str, username: &str) -> String {
     }
 }
 
+#[cfg(test)]
 /// A mention query matches any word of the name or the @username by prefix.
 fn mention_matches(label: &str, detail: &str, query: &str) -> bool {
-    let query = query.to_lowercase();
+    mention_matches_lowercase(label, detail, &query.to_lowercase())
+}
+
+fn mention_matches_lowercase(label: &str, detail: &str, query: &str) -> bool {
     let username = detail.strip_prefix('@').unwrap_or_default().to_lowercase();
     label
         .trim_start_matches('@')
@@ -8071,150 +8126,164 @@ fn add_candidate(
 }
 
 fn autocomplete_sources(
+    kind: AutocompleteKind,
     peer: i64,
     dialogs: &[DialogRow],
     history: &[MessageRow],
     group_members: &HashMap<i64, Vec<online::GroupMember>>,
     bot_commands: &HashMap<i64, Vec<(String, String)>>,
     fixture: bool,
-) -> HashMap<AutocompleteKind, Vec<Suggestion>> {
-    let mut sources = HashMap::new();
-    let mut seen = HashSet::new();
-    let mut mentions = Vec::new();
-    if let Some(members) = group_members.get(&peer) {
-        for member in members {
-            let name = member.name.trim();
-            // Web A shows the @username under the name; a member without one
-            // cannot be tagged (no mentionName entity on the send path), so
-            // only their first name goes into the text.
-            let detail = if member.username.is_empty() {
-                "Sem @username".to_owned()
-            } else {
-                format!("@{}", member.username)
-            };
-            add_candidate(
-                &mut mentions,
-                &mut seen,
-                format!("@{name}"),
-                detail,
-                mention_insertion(name, &member.username),
-            );
-        }
-    }
-    for dialog in dialogs.iter().filter(|dialog| dialog.contact && dialog.kind == "user") {
-        let name = dialog_title(dialog);
-        add_candidate(
-            &mut mentions,
-            &mut seen,
-            format!("@{name}"),
-            "Contato".to_owned(),
-            format!("@{name}"),
-        );
-    }
-    let mut senders = BTreeSet::new();
-    for row in history {
-        if !row.sender_name.is_empty() && row.sender_name != "Você" {
-            senders.insert(row.sender_name.clone());
-        }
-    }
-    for name in senders {
-        add_candidate(
-            &mut mentions,
-            &mut seen,
-            format!("@{name}"),
-            "Mencionado nesta conversa".to_owned(),
-            format!("@{name}"),
-        );
-    }
-    if fixture {
-        mentions = synthetic_suggestions(AutocompleteKind::Mention, "");
-    }
-    sources.insert(AutocompleteKind::Mention, mentions);
-
-    let mut hashtags = Vec::new();
-    seen.clear();
-    for row in history {
-        for word in row.text.split_whitespace() {
-            let word = word.trim_matches(|ch: char| !ch.is_alphanumeric() && ch != '#' && ch != '_');
-            if let Some(tag) = word.strip_prefix('#')
-                && !tag.is_empty()
+) -> Vec<Suggestion> {
+    match kind {
+        AutocompleteKind::Mention => {
+            let mut seen = HashSet::new();
+            let mut mentions = Vec::new();
+            if let Some(members) = group_members.get(&peer) {
+                let mut ids = HashSet::new();
+                for member in members {
+                    if !ids.insert(member.id) {
+                        continue;
+                    }
+                    let name = member.name.trim();
+                    let label = format!("@{name}");
+                    // Keep distinct group members with the same display name.
+                    // Suppress duplicate fallback entries from contacts and history.
+                    seen.insert(label.to_lowercase());
+                    mentions.push(Suggestion {
+                        label,
+                        detail: if member.username.is_empty() {
+                            "Sem @username".to_owned()
+                        } else {
+                            format!("@{}", member.username)
+                        },
+                        insertion: mention_insertion(name, &member.username),
+                    });
+                }
+            }
+            for dialog in dialogs
+                .iter()
+                .filter(|dialog| dialog.contact && dialog.kind == "user")
             {
-                let label = format!("#{tag}");
+                let name = dialog_title(dialog);
                 add_candidate(
-                    &mut hashtags,
+                    &mut mentions,
                     &mut seen,
-                    label.clone(),
-                    "Usada nesta conversa".to_owned(),
-                    label,
+                    format!("@{name}"),
+                    "Contato".to_owned(),
+                    format!("@{name}"),
                 );
             }
+            let mut senders = BTreeSet::new();
+            for row in history {
+                if !row.sender_name.is_empty() && row.sender_name != "Você" {
+                    senders.insert(row.sender_name.clone());
+                }
+            }
+            for name in senders {
+                add_candidate(
+                    &mut mentions,
+                    &mut seen,
+                    format!("@{name}"),
+                    "Mencionado nesta conversa".to_owned(),
+                    format!("@{name}"),
+                );
+            }
+            if fixture {
+                mentions = synthetic_suggestions(AutocompleteKind::Mention, "");
+            }
+            mentions
+        }
+        AutocompleteKind::Hashtag => {
+            let mut hashtags = Vec::new();
+            let mut seen = HashSet::new();
+            for row in history {
+                for word in row.text.split_whitespace() {
+                    let word = word
+                        .trim_matches(|ch: char| !ch.is_alphanumeric() && ch != '#' && ch != '_');
+                    if let Some(tag) = word.strip_prefix('#')
+                        && !tag.is_empty()
+                    {
+                        let label = format!("#{tag}");
+                        add_candidate(
+                            &mut hashtags,
+                            &mut seen,
+                            label.clone(),
+                            "Usada nesta conversa".to_owned(),
+                            label,
+                        );
+                    }
+                }
+            }
+            if fixture {
+                hashtags = synthetic_suggestions(AutocompleteKind::Hashtag, "");
+            }
+            hashtags
+        }
+        AutocompleteKind::Emoji => {
+            let aliases = [
+                ("smile", "😊"),
+                ("smiley", "😃"),
+                ("heart", "❤️"),
+                ("fire", "🔥"),
+                ("tada", "🎉"),
+                ("thumbsup", "👍"),
+                ("wave", "👋"),
+                ("thinking", "🤔"),
+                ("rocket", "🚀"),
+                ("sparkles", "✨"),
+            ];
+            let emojis = aliases
+                .into_iter()
+                .map(|(name, emoji)| Suggestion {
+                    label: emoji.to_owned(),
+                    detail: format!(":{name}:"),
+                    insertion: emoji.to_owned(),
+                })
+                .collect();
+            emojis
+        }
+        AutocompleteKind::Command => {
+            let commands = bot_commands
+                .get(&peer)
+                .into_iter()
+                .flatten()
+                .map(|(command, description)| Suggestion {
+                    label: command.clone(),
+                    detail: description.clone(),
+                    insertion: command.clone(),
+                })
+                .collect::<Vec<_>>();
+            let commands = if fixture {
+                synthetic_suggestions(AutocompleteKind::Command, "")
+            } else {
+                commands
+            };
+            commands
         }
     }
-    if fixture {
-        hashtags = synthetic_suggestions(AutocompleteKind::Hashtag, "");
-    }
-    sources.insert(AutocompleteKind::Hashtag, hashtags);
-
-    let aliases = [
-        ("smile", "😊"),
-        ("smiley", "😃"),
-        ("heart", "❤️"),
-        ("fire", "🔥"),
-        ("tada", "🎉"),
-        ("thumbsup", "👍"),
-        ("wave", "👋"),
-        ("thinking", "🤔"),
-        ("rocket", "🚀"),
-        ("sparkles", "✨"),
-    ];
-    let emojis = aliases
-        .into_iter()
-        .map(|(name, emoji)| Suggestion {
-            label: emoji.to_owned(),
-            detail: format!(":{name}:"),
-            insertion: emoji.to_owned(),
-        })
-        .collect();
-    sources.insert(AutocompleteKind::Emoji, emojis);
-
-    let commands = bot_commands
-        .get(&peer)
-        .into_iter()
-        .flatten()
-        .map(|(command, description)| Suggestion {
-            label: command.clone(),
-            detail: description.clone(),
-            insertion: command.clone(),
-        })
-        .collect::<Vec<_>>();
-    let commands = if fixture {
-        synthetic_suggestions(AutocompleteKind::Command, "")
-    } else {
-        commands
-    };
-    sources.insert(AutocompleteKind::Command, commands);
-    sources
 }
 
-fn matching_suggestions(
-    sources: &HashMap<AutocompleteKind, Vec<Suggestion>>,
-    token: &AutocompleteToken,
-) -> Vec<Suggestion> {
+fn matching_suggestions(sources: &[Suggestion], token: &AutocompleteToken) -> Vec<Suggestion> {
     let query = token.query.to_lowercase();
     sources
-        .get(&token.kind)
-        .into_iter()
-        .flatten()
+        .iter()
         .filter(|suggestion| {
-            let strip = |marker: char| suggestion.label.strip_prefix(marker).unwrap_or(&suggestion.label);
+            let strip = |marker: char| {
+                suggestion
+                    .label
+                    .strip_prefix(marker)
+                    .unwrap_or(&suggestion.label)
+            };
             match token.kind {
                 AutocompleteKind::Mention => {
-                    mention_matches(&suggestion.label, &suggestion.detail, &token.query)
+                    mention_matches_lowercase(&suggestion.label, &suggestion.detail, &query)
                 }
                 AutocompleteKind::Hashtag => strip('#').to_lowercase().starts_with(&query),
-                AutocompleteKind::Emoji => {
-                    suggestion.detail.trim_matches(':').to_lowercase().starts_with(&query)
-                }
+                AutocompleteKind::Emoji => suggestion
+                    .detail
+                    .trim_matches(':')
+                    .to_lowercase()
+                    .starts_with(&query),
                 AutocompleteKind::Command => strip('/').to_lowercase().starts_with(&query),
             }
         })
@@ -8242,6 +8311,36 @@ struct PickerStickerSet {
     items: Vec<Arc<actions::ComposerMedia>>,
 }
 
+// Short silent loops at 10 fps. Only visible tiles advance their texture.
+fn picker_frames(bytes: Vec<u8>) -> Option<Vec<ColorImage>> {
+    let mut decoder = crate::webm_decode::StickerDecoder::open(bytes, 64, 0).ok()?;
+    let rate = decoder.fps().clamp(1.0, 60.0);
+    let mut frames = Vec::new();
+    for tick in 0..20 {
+        let index = (tick as f64 * rate / 10.0).floor() as usize;
+        if decoder.counted() && index >= decoder.frames() {
+            break;
+        }
+        let Ok(frame) = decoder.frame_at(index) else { break };
+        if decoder.counted() && index >= decoder.frames() {
+            break;
+        }
+        frames.push(frame);
+    }
+    (!frames.is_empty()).then_some(frames)
+}
+
+#[cfg(all(test, feature = "webm-stickers"))]
+#[test]
+fn saved_gifs_and_mp4_have_moving_previews() {
+    for bytes in [crate::GIF, include_bytes!("../fixtures/motion.mp4").as_slice()] {
+        let frames = picker_frames(bytes.to_vec()).unwrap();
+        assert!(frames.len() > 1);
+        assert!(frames.iter().any(|frame| frame.pixels != frames[0].pixels));
+        assert!(frames.iter().all(|frame| frame.size[0].max(frame.size[1]) == 64));
+    }
+}
+
 struct PickerState {
     tab: PickerTab,
     query: String,
@@ -8251,6 +8350,8 @@ struct PickerState {
     pending: HashSet<PickerTab>,
     thumbnails: HashMap<i64, TextureHandle>,
     pending_thumbnails: HashSet<i64>,
+    retry_thumbnail: HashMap<i64, Instant>,
+    loops: HashMap<i64, (Vec<Arc<ColorImage>>, usize)>,
     error: Option<String>,
     fixture_stickers: Vec<TextureHandle>,
     fixture_gif: Option<TextureHandle>,
@@ -8273,6 +8374,8 @@ impl PickerState {
             pending: HashSet::new(),
             thumbnails: HashMap::new(),
             pending_thumbnails: HashSet::new(),
+            retry_thumbnail: HashMap::new(),
+            loops: HashMap::new(),
             error: None,
             fixture_stickers: [
                 fixture_texture(ctx, "sticker sol", PICKER_STICKER),
@@ -8466,16 +8569,22 @@ impl PickerState {
                             .spacing(vec2(2.0, 2.0))
                             .show(ui, |ui| {
                                 for (index, emoji) in matches.iter().enumerate() {
-                                    if ui
-                                        .add_sized(
-                                            [39.0, 35.0],
-                                            egui::Button::new(
-                                                egui::RichText::new(emoji).size(21.0),
-                                            )
-                                            .corner_radius(7.0),
-                                        )
-                                        .clicked()
+                                    let (rect, response) = ui.allocate_exact_size(vec2(39.0, 35.0), egui::Sense::click());
+                                    let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                    let theme = crate::theme::current(ui.ctx());
+                                    if response.hovered() {
+                                        ui.painter().rect_filled(rect, 7, theme.colors.dialogs_bg_over);
+                                    }
+                                    if response.hovered() && connected
+                                        && let Some(frame) = crate::sticker_anim::hover_emoji(ui.ctx(), emoji)
                                     {
+                                        let area = Rect::from_center_size(rect.center(), vec2(30.0, 30.0));
+                                        egui::Image::new((frame.id(), area.size())).paint_at(ui, area);
+                                    } else {
+                                        ui.painter().text(rect.center(), Align2::CENTER_CENTER, emoji,
+                                            FontId::proportional(21.0), theme.colors.window_fg);
+                                    }
+                                    if response.clicked() {
                                         picked = Some(emoji.clone());
                                     }
                                     if (index + 1) % 8 == 0 {
@@ -8558,7 +8667,7 @@ impl PickerState {
                                         };
                                     picker_tile(
                                         ui,
-                                        texture.as_ref(),
+                                        |_| texture,
                                         placeholder,
                                         false,
                                         58.0,
@@ -8712,21 +8821,6 @@ impl PickerState {
     ) {
         ui.horizontal_wrapped(|ui| {
             for (index, asset) in assets.iter().enumerate() {
-                let mut texture = self.thumbnails.get(&asset.id).cloned();
-                if texture.is_none()
-                    && self.pending_thumbnails.insert(asset.id)
-                    && request.send(Request::PickerThumbnail(asset.clone())).is_err()
-                {
-                    self.pending_thumbnails.remove(&asset.id);
-                }
-                if tab == PickerTab::Stickers {
-                    texture = crate::sticker_anim::panel_frame(
-                        ui.ctx(),
-                        asset,
-                        PICKER_TILE_SIZE,
-                        texture,
-                    );
-                }
                 let label = if asset.label.is_empty() {
                     format!("{} {}", tab.label(), index + 1)
                 } else {
@@ -8734,7 +8828,40 @@ impl PickerState {
                 };
                 let response = picker_tile(
                     ui,
-                    texture.as_ref(),
+                    |ctx| {
+                        if let Some((frames, last)) = self.loops.get_mut(&asset.id) {
+                            let index = (ctx.input(|i| i.time) * 10.0) as usize % frames.len();
+                            if *last != index {
+                                let frame = egui::ImageData::Color(frames[index].clone());
+                                if let Some(handle) = self.thumbnails.get_mut(&asset.id) {
+                                    handle.set(frame, TextureOptions::LINEAR);
+                                } else {
+                                    self.thumbnails.insert(asset.id, ctx.load_texture("GIF", frame, TextureOptions::LINEAR));
+                                }
+                                *last = index;
+                            }
+                            if frames.len() > 1 {
+                                ctx.request_repaint_after(Duration::from_millis(100));
+                            }
+                        }
+                        let mut texture = self.thumbnails.get(&asset.id).cloned();
+                        if texture.is_none()
+                            && self.retry_thumbnail.get(&asset.id).is_none_or(|time| Instant::now() >= *time)
+                            && self.pending_thumbnails.insert(asset.id)
+                            && request.send(Request::PickerThumbnail(asset.clone(), tab == PickerTab::Gifs)).is_err()
+                        {
+                            self.pending_thumbnails.remove(&asset.id);
+                        }
+                        if tab == PickerTab::Stickers {
+                            texture = crate::sticker_anim::panel_frame(
+                                ctx,
+                                asset,
+                                PICKER_TILE_SIZE,
+                                texture,
+                            );
+                        }
+                        texture
+                    },
                     if tab == PickerTab::Stickers { "✨" } else { "GIF" },
                     connected
                         && *sending != Some(peer)
@@ -8963,6 +9090,8 @@ pub struct CacheChat {
     layout_message_text_size: crate::layout::MessageTextSize,
     layout_large_emoji: bool,
     reply_highlight: Option<(MediaKey, Instant)>,
+    /// Live messages that arrived this session, animating their entrance.
+    entry_anim: HashMap<MediaKey, Instant>,
     pending_jump: Option<MediaKey>,
     scroll_to_message: Option<MediaKey>,
     pinned: Pinned,
@@ -9252,6 +9381,8 @@ pub struct CacheChat {
     phone_login_fixture: bool,
     phone_country_iso: String,
     phone_country_search: String,
+    api_id_input: String,
+    api_hash_input: String,
     phone_number: String,
     phone_code: String,
     phone_code_length: Option<usize>,
@@ -9853,6 +9984,7 @@ impl CacheChat {
             layout_message_text_size: crate::layout::MessageTextSize::Normal,
             layout_large_emoji: false,
             reply_highlight: None,
+            entry_anim: HashMap::new(),
             pending_jump: None,
             scroll_to_message: None,
             pinned: Pinned::default(),
@@ -10185,6 +10317,8 @@ impl CacheChat {
             phone_login_fixture: login_fixture,
             phone_country_iso,
             phone_country_search: String::new(),
+            api_id_input: String::new(),
+            api_hash_input: String::new(),
             phone_number: if login_fixture {
                 "202 555 0147".into()
             } else {
@@ -13118,6 +13252,8 @@ impl CacheChat {
     }
 
     fn clear_locked_view(&mut self, ctx: &egui::Context) {
+        #[cfg(target_os = "linux")]
+        crate::chat_playback::clear_gifs();
         self.dialogs.clear();
         self.filtered.clear();
         self.search.clear();
@@ -13252,6 +13388,10 @@ impl CacheChat {
             self.pending_clip = None;
             self.failed_clip = None;
             self.playing = None;
+            self.pending_audio = None;
+            self.audio_playing = None;
+            self.failed_audio = None;
+            self.music_queue.clear();
         }
         self.clear_passcode_input(ctx);
         self.clear_passcode_management_inputs(ctx);
@@ -13904,8 +14044,17 @@ impl CacheChat {
                         }
                     }
                 }
+                Update::PickerAnimation(id, frames) => {
+                    self.picker.pending_thumbnails.remove(&id);
+                    self.picker.retry_thumbnail.remove(&id);
+                    self.picker.loops.insert(id, (frames.into_iter().map(Arc::new).collect(), usize::MAX));
+                }
                 Update::PickerThumbnail(id, image) => {
                     self.picker.pending_thumbnails.remove(&id);
+                    if image.is_none() && !self.picker.thumbnails.contains_key(&id) {
+                        self.picker.retry_thumbnail.insert(id, Instant::now() + Duration::from_secs(30));
+                        ctx.request_repaint_after(Duration::from_secs(30));
+                    }
                     if let Some(image) = image {
                         self.picker.thumbnails.insert(
                             id,
@@ -13934,9 +14083,10 @@ impl CacheChat {
                 }
                 #[cfg(target_os = "linux")]
                 Update::AudioFile(key, result) => {
-                    if let Some((pending, start)) = self.pending_audio.take()
+                    if let Some((pending, start)) = self.pending_audio
                         && pending == key
                     {
+                        self.pending_audio = None;
                         let ready = result.is_ok()
                             && crate::chat_playback::audio_file_path(
                                 self.local_cache_root.as_deref(),
@@ -14741,6 +14891,14 @@ impl CacheChat {
                         .history_latest_id
                         .is_none_or(|latest_id| message_id > latest_id)
                     && !self.new_message_ids.contains(&message_id);
+                if self.peer == Some(peer_id)
+                    && self.history_established
+                    && self
+                        .history_latest_id
+                        .is_none_or(|latest_id| message_id > latest_id)
+                {
+                    self.entry_anim.insert((peer_id, message_id), Instant::now());
+                }
                 if is_new_incoming {
                     self.new_message_ids.insert(message_id);
                     self.new_message_count = self.new_message_ids.len();
@@ -15273,20 +15431,7 @@ impl CacheChat {
         if !row.playable || !matches!(row.kind.as_str(), "voice" | "audio") {
             return None;
         }
-        let path = oxigram_core::chats::cached_message_file(
-            self.local_cache_root.as_deref()?,
-            row.peer_id,
-            row.id,
-        )?;
-        path.extension()
-            .and_then(|extension| extension.to_str())
-            .filter(|extension| {
-                matches!(
-                    extension.to_ascii_lowercase().as_str(),
-                    "ogg" | "mp3" | "m4a" | "wav"
-                )
-            })?;
-        Some(path)
+        crate::chat_playback::audio_file_path(self.local_cache_root.as_deref(), (row.peer_id, row.id))
     }
 
     #[cfg(target_os = "linux")]
@@ -15299,11 +15444,10 @@ impl CacheChat {
             .map(|(_, player)| player);
         let fallback = f64::from(row.duration.max(0));
         crate::bubble::AudioDisplay {
-            available: (self.cached_audio_path(row).is_some()
-                || (self.connected
-                    && row.playable
-                    && matches!(row.kind.as_str(), "voice" | "audio")))
-                && self.failed_audio != Some(key),
+            available: self.failed_audio != Some(key)
+                && row.playable
+                && matches!(row.kind.as_str(), "voice" | "audio")
+                && (self.connected || player.is_some() || self.cached_audio_path(row).is_some()),
             playing: player.is_some_and(|player| !player.is_paused()),
             position: player.map_or(0.0, crate::chat_playback::Playback::position),
             duration: player
@@ -15872,14 +16016,6 @@ impl CacheChat {
                 let _ = self.request.send(Request::BotCommands(peer));
             }
         }
-        let sources = autocomplete_sources(
-            peer,
-            &self.dialogs,
-            &self.history,
-            &self.group_members,
-            &self.bot_commands,
-            self.autocomplete_fixture,
-        );
         let draft_before = if editing {
             self.editing_draft.clone()
         } else if let Some(draft) = self.closed_edit_drafts.get(&peer) {
@@ -15890,9 +16026,22 @@ impl CacheChat {
         let token_before = (!editing)
             .then(|| autocomplete_token(&draft_before.text, draft_before.selection))
             .flatten();
-        let suggestions_before = token_before
+        let mut suggestions_before = token_before
             .as_ref()
-            .map(|token| matching_suggestions(&sources, token))
+            .map(|token| {
+                matching_suggestions(
+                    &autocomplete_sources(
+                        token.kind,
+                        peer,
+                        &self.dialogs,
+                        &self.history,
+                        &self.group_members,
+                        &self.bot_commands,
+                        self.autocomplete_fixture,
+                    ),
+                    token,
+                )
+            })
             .unwrap_or_default();
         let signature_before = token_before
             .as_ref()
@@ -16442,7 +16591,22 @@ impl CacheChat {
                         self.autocomplete_dismissed = Some(signature.clone());
                     } else if self.autocomplete_dismissed.as_deref() != Some(signature.as_str()) {
                         self.autocomplete_dismissed = None;
-                        let suggestions = matching_suggestions(&sources, &token);
+                        let suggestions = if token_before.as_ref() == Some(&token) {
+                            std::mem::take(&mut suggestions_before)
+                        } else {
+                            matching_suggestions(
+                                &autocomplete_sources(
+                                    token.kind,
+                                    peer,
+                                    &self.dialogs,
+                                    &self.history,
+                                    &self.group_members,
+                                    &self.bot_commands,
+                                    self.autocomplete_fixture,
+                                ),
+                                &token,
+                            )
+                        };
                         if !suggestions.is_empty() {
                             self.autocomplete_index %= suggestions.len();
                             if autocomplete_key == Some(1) {
@@ -17040,14 +17204,6 @@ impl CacheChat {
                 let _ = self.request.send(Request::BotCommands(peer));
             }
         }
-        let sources = autocomplete_sources(
-            peer,
-            &self.dialogs,
-            &self.history,
-            &self.group_members,
-            &self.bot_commands,
-            self.autocomplete_fixture,
-        );
         let draft_before = if editing {
             self.editing_draft.clone()
         } else if let Some(draft) = self.closed_edit_drafts.get(&peer) {
@@ -17058,9 +17214,22 @@ impl CacheChat {
         let token_before = (!editing)
             .then(|| autocomplete_token(&draft_before.text, draft_before.selection))
             .flatten();
-        let suggestions_before = token_before
+        let mut suggestions_before = token_before
             .as_ref()
-            .map(|token| matching_suggestions(&sources, token))
+            .map(|token| {
+                matching_suggestions(
+                    &autocomplete_sources(
+                        token.kind,
+                        peer,
+                        &self.dialogs,
+                        &self.history,
+                        &self.group_members,
+                        &self.bot_commands,
+                        self.autocomplete_fixture,
+                    ),
+                    token,
+                )
+            })
             .unwrap_or_default();
         let signature_before = token_before
             .as_ref()
@@ -17653,7 +17822,22 @@ impl CacheChat {
                     self.autocomplete_dismissed = Some(signature.clone());
                 } else if self.autocomplete_dismissed.as_deref() != Some(signature.as_str()) {
                     self.autocomplete_dismissed = None;
-                    let suggestions = matching_suggestions(&sources, &token);
+                    let suggestions = if token_before.as_ref() == Some(&token) {
+                        std::mem::take(&mut suggestions_before)
+                    } else {
+                        matching_suggestions(
+                            &autocomplete_sources(
+                                token.kind,
+                                peer,
+                                &self.dialogs,
+                                &self.history,
+                                &self.group_members,
+                                &self.bot_commands,
+                                self.autocomplete_fixture,
+                            ),
+                            &token,
+                        )
+                    };
                     if !suggestions.is_empty() {
                         self.autocomplete_index %= suggestions.len();
                         if autocomplete_key == Some(1) {
@@ -23469,7 +23653,17 @@ impl CacheChat {
     /// the hamburger button (`width: ~212px`, `border-radius: 16px`, rows `32px`
     /// with `12px` hover pill).
     fn navigation_drawer_v2(&mut self, ctx: &egui::Context) {
+        // Web A: menus fade and scale in over ~150ms, and fade out on close.
+        let anim = crate::motion::menu_progress(
+            ctx,
+            egui::Id::new("main-navigation-v2-anim"),
+            self.drawer_open,
+        );
+        if !self.drawer_open && anim <= 0.0 {
+            return;
+        }
         if !self.drawer_open {
+            self.draw_navigation_drawer_v2(ctx, anim);
             return;
         }
         if self.connected
@@ -23483,7 +23677,10 @@ impl CacheChat {
             self.drawer_open = false;
             return;
         }
+        self.draw_navigation_drawer_v2(ctx, anim);
+    }
 
+    fn draw_navigation_drawer_v2(&mut self, ctx: &egui::Context, anim: f32) {
         let current_theme = crate::theme::current(ctx);
         let colors = current_theme.colors;
         let menu_style = current_theme.photo_menu;
@@ -23509,7 +23706,8 @@ impl CacheChat {
         let menu_radius = v2.menu_radius.round() as u8;
         let dropdown_pos = pos2(
             viewport.left() + v2.page_padding + 8.0,
-            viewport.top() + v2.page_padding + v2.sidebar_header_height,
+            viewport.top() + v2.page_padding + v2.sidebar_header_height
+                - (1.0 - anim) * 8.0,
         );
 
         let v2_row = |ui: &mut Ui,
@@ -23595,6 +23793,7 @@ impl CacheChat {
             .fixed_pos(dropdown_pos)
             .constrain(true)
             .show(ctx, |area| {
+                area.set_opacity(anim);
                 egui::Frame::new()
                     .fill(colors.menu_bg)
                     .corner_radius(egui::CornerRadius::same(menu_radius))
@@ -25304,6 +25503,16 @@ impl CacheChat {
                         } else if hovered {
                             p.rect_filled(rect, row_radius, colors.dialogs_bg_over);
                         }
+                        crate::motion::ripple(
+                            &p,
+                            &response,
+                            rect,
+                            if active {
+                                colors.dialogs_bg_over
+                            } else {
+                                colors.window_active_text_fg
+                            },
+                        );
 
                         // 54×54 circular avatar.
                         let avatar_size = v2_metrics.avatar_dialog;
@@ -27354,6 +27563,20 @@ impl CacheChat {
         if let Some(activity) = self.connection_activity {
             self.connection_status_bar(ui, activity);
         }
+        // Switching chats fades the conversation in rather than cutting.
+        let ctx = ui.ctx().clone();
+        let now = ctx.input(|input| input.time);
+        let slot = egui::Id::new("chat-enter-anim");
+        let (last_peer, started) = ctx
+            .data(|d| d.get_temp::<(Option<i64>, f64)>(slot))
+            .unwrap_or((self.peer, f64::NEG_INFINITY));
+        let started = if last_peer != self.peer { now } else { started };
+        ctx.data_mut(|d| d.insert_temp(slot, (self.peer, started)));
+        let t = ((now - started) as f32 / 0.18).clamp(0.0, 1.0);
+        if t < 1.0 {
+            ctx.request_repaint();
+            ui.set_opacity(0.35 + 0.65 * crate::motion::ease(t));
+        }
         self.conversation(ui, show_back, can_open_info);
     }
 
@@ -27436,7 +27659,13 @@ impl CacheChat {
     }
 
     fn jump_to_latest_v2(&mut self, ctx: &egui::Context, history_rect: Rect) {
-        if self.at_bottom || self.history.is_empty() {
+        let wanted = !(self.at_bottom || self.history.is_empty());
+        let anim = crate::motion::menu_progress(
+            ctx,
+            egui::Id::new(("go-down-anim", self.peer)),
+            wanted,
+        );
+        if !wanted && anim <= 0.0 {
             ctx.data_mut(|data| data.remove::<Rect>(v2_go_down_rect_id(self.peer)));
             return;
         }
@@ -27467,7 +27696,7 @@ impl CacheChat {
         }
         let position = pos2(
             (right_edge - diameter).max(history_rect.left() + 8.0),
-            (bottom_edge - diameter).max(history_rect.top() + 8.0),
+            (bottom_edge - diameter).max(history_rect.top() + 8.0) + (1.0 - anim) * 12.0,
         );
         let count = self.new_message_count;
         let clicked = egui::Area::new(egui::Id::unique(("history-jump-to-latest", self.peer)))
@@ -27476,6 +27705,10 @@ impl CacheChat {
             .fade_in(false)
             .fixed_pos(position)
             .show(ctx, |ui| {
+                ui.set_opacity(anim);
+                if !wanted {
+                    ui.disable();
+                }
                 let (rect, response) =
                     ui.allocate_exact_size(vec2(diameter, diameter), egui::Sense::click());
                 ctx.data_mut(|data| data.insert_temp(v2_go_down_rect_id(self.peer), rect));
@@ -27522,7 +27755,7 @@ impl CacheChat {
                     .clicked()
             })
             .inner;
-        if clicked {
+        if clicked && wanted {
             self.new_message_count = 0;
             self.new_message_ids.clear();
             self.force_latest = true;
@@ -30328,10 +30561,24 @@ impl CacheChat {
                         .or(image);
                     image
                 };
+                let entry = match self.entry_anim.get(&(row.peer_id, row.id)).copied() {
+                    Some(at) => {
+                        let t = at.elapsed().as_secs_f32() / crate::motion::MODAL_SECS;
+                        if t >= 1.0 {
+                            self.entry_anim.remove(&(row.peer_id, row.id));
+                            1.0
+                        } else {
+                            ui.ctx().request_repaint();
+                            crate::motion::ease(t)
+                        }
+                    }
+                    None => 1.0,
+                };
+                ui.set_opacity(entry);
                 let output = bubble.paint(
                     ui,
                     rect,
-                    rect.top() + self.offsets[layout_index],
+                    rect.top() + self.offsets[layout_index] + (1.0 - entry) * 14.0,
                     row,
                     image,
                     sender_avatar,
@@ -30345,6 +30592,7 @@ impl CacheChat {
                     !self.selection.is_empty(),
                     self.selection.contains(&row.id),
                 );
+                ui.set_opacity(1.0);
                 let mut targets = if grouped_end > layout_index + 1 {
                     let caption_index = bubble
                         .album_caption_index()
@@ -30439,21 +30687,26 @@ impl CacheChat {
                 let bubble_response = self.selection.is_empty().then(|| {
                     ui.interact(bounds, ui.scope_id().with(key), egui::Sense::click())
                 });
-                if self
-                    .reply_highlight
-                    .is_some_and(|(highlighted, expires)| {
-                        highlighted == key && expires > Instant::now()
+                if let Some(fade) = self.reply_highlight.and_then(|(highlighted, expires)| {
+                    let left = expires.saturating_duration_since(Instant::now());
+                    (highlighted == key && !left.is_zero()).then(|| {
+                        // Hold, then ease out over the last 600ms like Web A's flash.
+                        crate::motion::ease((left.as_secs_f32() / 0.6).min(1.0))
                     })
-                {
+                }) {
+                    ui.ctx().request_repaint();
                     ui.painter().rect_filled(
                         bounds,
                         10,
-                        colors.window_active_text_fg.gamma_multiply(0.12),
+                        colors.window_active_text_fg.gamma_multiply(0.12 * fade),
                     );
                     ui.painter().rect_stroke(
                         bounds,
                         10,
-                        egui::Stroke::new(1.5, colors.window_active_text_fg.gamma_multiply(0.75)),
+                        egui::Stroke::new(
+                            1.5,
+                            colors.window_active_text_fg.gamma_multiply(0.75 * fade),
+                        ),
                         egui::StrokeKind::Inside,
                     );
                 }
@@ -30528,6 +30781,10 @@ impl CacheChat {
                     })
                 {
                     self.revealed_spoilers.insert(key);
+                    let now = ui.ctx().input(|input| input.time);
+                    ui.ctx().data_mut(|d| {
+                        d.insert_temp(crate::bubble::spoiler_reveal_id(key.0, key.1), now)
+                    });
                     self.layout.clear();
                     break 'targets;
                 }
@@ -31381,6 +31638,36 @@ impl CacheChat {
                                 );
                                 ui.add_space(5.0);
                                 ui.heading("Telegram");
+                                if self.phone_login_stage == Some(PhoneLoginStage::NeedsKeys) {
+                                    ui.add_space(12.0);
+                                    ui.label("Configure your Telegram API keys on this device.");
+                                    ui.hyperlink_to("Get keys from my.telegram.org", "https://my.telegram.org/apps");
+                                    ui.add_space(18.0);
+                                    ui.add(egui::TextEdit::singleline(&mut self.api_id_input)
+                                        .hint_text("API ID").char_limit(10));
+                                    ui.add_space(10.0);
+                                    ui.add(egui::TextEdit::singleline(&mut self.api_hash_input)
+                                        .hint_text("API hash").password(true).char_limit(32));
+                                    ui.add_space(12.0);
+                                    if let Some(error) = &self.phone_error {
+                                        ui.colored_label(theme.colors.attention_button_fg, error);
+                                    }
+                                    if ui.add_enabled(!self.login_request_pending,
+                                        egui::Button::new("Save and continue")).clicked()
+                                    {
+                                        let id = self.api_id_input.trim().parse::<i32>().unwrap_or_default();
+                                        if id <= 0 || self.api_hash_input.len() != 32
+                                            || !self.api_hash_input.bytes().all(|c| c.is_ascii_hexdigit())
+                                        {
+                                            self.phone_error = Some("Enter a positive API ID and a 32-digit hexadecimal hash.".into());
+                                        } else {
+                                            let hash = PasscodeSecret(std::mem::take(&mut self.api_hash_input));
+                                            self.login_request_pending = self.request.send(Request::SaveApiKeys(id, hash)).is_ok();
+                                            self.phone_error = (!self.login_request_pending).then(|| "Sign-in unavailable.".into());
+                                        }
+                                    }
+                                    return;
+                                }
                                 ui.add_space(3.0);
                                 ui.label(
                                     egui::RichText::new("Sign in with your phone number")
@@ -31532,15 +31819,6 @@ impl CacheChat {
                                         if let Some(error) = &self.phone_error {
                                             ui.add_space(8.0);
                                             ui.colored_label(theme.colors.attention_button_fg, error);
-                                        }
-                                        if self.phone_login_stage
-                                            == Some(PhoneLoginStage::NeedsKeys)
-                                        {
-                                            ui.add_space(8.0);
-                                            ui.colored_label(
-                                                theme.colors.attention_button_fg,
-                                                "API keys are not configured for this profile.",
-                                            );
                                         }
                                         if self.login_request_pending {
                                             ui.add_space(12.0);
@@ -32259,6 +32537,7 @@ impl eframe::App for CacheChat {
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         let ctx = ui.ctx();
+        crate::sticker_anim::retire_idle();
         self.receive(ctx);
         // The tray badge and tooltip share the list's unread total.
         let unread: u64 = self.dialogs.iter().map(|row| row.unread.max(0) as u64).sum();
@@ -33416,6 +33695,18 @@ mod tests {
     }
 
     #[test]
+    fn mentions_distinguish_members_by_id() {
+        let member = |id, username: &str| online::GroupMember {
+            id, name: "Ana".into(), username: username.into(), rank: String::new(),
+            administrator: false, creator: false,
+        };
+        let members = HashMap::from([(42, vec![member(1, "ana1"), member(2, "ana2"), member(1, "ana1")])]);
+        let entries = autocomplete_sources(AutocompleteKind::Mention, 42, &[], &[], &members, &HashMap::new(), false);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[1].insertion, "@ana2");
+    }
+
+    #[test]
     fn mention_autocomplete_matches_name_words_and_username() {
         use super::{mention_insertion, mention_matches};
         assert!(mention_matches("@Rafael Lima", "@rlima", "lim"));
@@ -34082,11 +34373,12 @@ mod tests {
             ..Default::default()
         };
         for _ in 0..2 {
-            ctx.run_ui(raw_input.clone(), |ui| {
+            let mut output = ctx.run_ui(raw_input.clone(), |ui| {
                 egui::CentralPanel::default()
                     .frame(egui::Frame::NONE)
                     .show(ui, |ui| app.conversation(ui, false, true));
             });
+            output.textures_delta.clear();
         }
         assert!(ctx.data(|d| d.get_temp::<Rect>(v2_topbar_rect_id(None))).is_none());
     }
@@ -34173,16 +34465,20 @@ mod tests {
         // Force scrolled-up state with unread count and render go-down button directly.
         app.at_bottom = false;
         app.new_message_count = 3;
-        let mut output = ctx.run_ui(raw_input.clone(), |ui| {
-            app.jump_to_latest_control(
-                ui.ctx(),
-                Rect::from_min_max(
-                    pos2(history_rect.left(), pinned.bottom()),
-                    pos2(history_rect.right(), composer.top() - 8.0),
-                ),
-            );
-        });
-        output.textures_delta.clear();
+        // Advance egui's simulated 60 Hz clock through the entrance transition.
+        let frames = (crate::motion::MENU_SECS * 60.0).ceil() as usize + 2;
+        for _ in 0..frames {
+            let mut output = ctx.run_ui(raw_input.clone(), |ui| {
+                app.jump_to_latest_control(
+                    ui.ctx(),
+                    Rect::from_min_max(
+                        pos2(history_rect.left(), pinned.bottom()),
+                        pos2(history_rect.right(), composer.top() - 8.0),
+                    ),
+                );
+            });
+            output.textures_delta.clear();
+        }
 
         let go_down = ctx
             .data(|d| d.get_temp::<Rect>(v2_go_down_rect_id(Some(peer))))

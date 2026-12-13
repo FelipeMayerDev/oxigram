@@ -1791,6 +1791,20 @@ pub fn attachment_label(row: &MessageRow) -> Option<String> {
     Some(base.to_owned())
 }
 
+fn single_emoji(text: &str) -> bool {
+    use unicode_segmentation::UnicodeSegmentation;
+    text.graphemes(true).take(2).count() == 1 && rich_text::is_emoji_only(text)
+}
+
+#[test]
+fn single_emoji_recognizes_joined_sequences() {
+    assert!(single_emoji("❤️"));
+    assert!(single_emoji("👩‍💻"));
+    assert!(single_emoji("👍🏽"));
+    assert!(!single_emoji("😂😂"));
+    assert!(!single_emoji("oi 😂"));
+}
+
 impl Bubble {
     pub fn measure(
         ui: &Ui,
@@ -1946,6 +1960,12 @@ impl Bubble {
             && !attached_top;
         let avatar = group && (!row.outgoing || left_align_out) && tail && !row.sender_name.is_empty();
 
+        // Wrap all link content using the same cap as the final media bubble.
+        let limit = if is_v2 && row.web.is_some() && row.image_w > 0 && row.image_h > 0 {
+            limit.min(V2_MEDIA_MAX_W + pad_x * 2.0)
+        } else {
+            limit
+        };
         let inner = (limit - pad_x * 2.0).max(80.0);
         let foreground = if row.outgoing { colors.history_text_out_fg } else { colors.window_fg };
         let date_color = if row.outgoing { colors.msg_out_date_fg } else { colors.msg_in_date_fg };
@@ -2048,7 +2068,7 @@ impl Bubble {
         let mut marks = Vec::new();
         let mut search_marks = Vec::new();
         // The floating caption box over a large preview insets the text.
-        let body_inner = if preview_large {
+        let body_inner = if preview_large && !is_v2 {
             (inner - PREVIEW_FLOAT_PAD_X * 2.0).max(80.0)
         } else {
             inner
@@ -2285,8 +2305,11 @@ impl Bubble {
         let comments_w = comments.as_ref().map_or(0.0, |comments| comments.size().x + 14.0);
         let meta_total_w = meta.size().x + ticks_w + comments_w + views_w;
 
-        let standalone_media = has_media
-            && body.is_none()
+        let standalone_emoji = is_v2 && row.kind == "text" && !has_media
+            && !has_spoiler && marks.is_empty() && links.is_empty()
+            && row.web.is_none() && row.poll.is_none() && special_media_card.is_none()
+            && single_emoji(&row.text);
+        let standalone_media = ((has_media && body.is_none()) || standalone_emoji)
             && reply_name.is_none()
             && sender.is_none()
             && preview.is_empty()
@@ -2359,7 +2382,9 @@ impl Bubble {
         let width = if let Some(card) = &poll_card {
             (card.width + pad_x * 2.0).min(limit).ceil()
         } else if standalone_media {
-            if is_sticker {
+            if standalone_emoji {
+                (if large_emoji { 128.0_f32 } else { 96.0_f32 }).min(limit)
+            } else if is_sticker {
                 220.0_f32.min(limit).floor()
             } else if row.kind == "round" {
                 ROUND_VIDEO_SIDE.min(limit).floor()
@@ -2424,7 +2449,7 @@ impl Bubble {
                 // Large layout: the photo fills the bubble width at its own
                 // ratio, kept tall enough to hold the floating caption box.
                 let ratio = row.image_h as f32 / row.image_w as f32;
-                let caption_h = body.as_ref().map_or(0.0, |b| {
+                let caption_h = body.as_ref().filter(|_| !is_v2).map_or(0.0, |b| {
                     b.size().y + PREVIEW_FLOAT_PAD_Y * 2.0 + PREVIEW_FLOAT_MARGIN * 2.0
                 });
                 (width * ratio)
@@ -2469,7 +2494,9 @@ impl Bubble {
             rows_count as f32 * 26.0 + 4.0
         };
 
-        let height = if standalone_media {
+        let height = if standalone_media && standalone_emoji {
+            width + 18.0
+        } else if standalone_media {
             media
         } else {
             let mut h = pad_y * 2.0;
@@ -2505,6 +2532,9 @@ impl Bubble {
                     // Photo block, a gap, then the site/title/description
                     // lines; the caption box rides inside the photo height.
                     h += media + 8.0 + lines_h + 8.0;
+                    if is_v2 && body.is_some() {
+                        h += 6.0;
+                    }
                 } else {
                     h += lines_h + 12.0;
                 }
@@ -3096,7 +3126,20 @@ impl Bubble {
         let mut retry_rect = None;
         let mut poll_vote = None;
 
-        if self.standalone_media {
+        if self.standalone_media && self.body.is_some() && self.album.is_none() {
+            let area = Rect::from_min_size(rect.min, vec2(rect.width(), rect.width()));
+            let clicked = ui.interact(area, ui.id().with(("single-emoji", row.peer_id, row.id)),
+                egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).clicked();
+            if let Some(texture) = crate::sticker_anim::single_frame(
+                ui.ctx(), row, self.emoji.first().map(|span| span.document_id), area.width(), clicked,
+            ) {
+                egui::Image::new((texture.id(), area.size())).paint_at(ui, area);
+            } else {
+                p.text(area.center(), Align2::CENTER_CENTER, &row.text,
+                    egui::FontId::proportional(area.width() * 0.65), colors.window_fg);
+            }
+            (comments_chip, retry_rect) = self.paint_media_time_pill(ui, rect, row, read_outbox, theme);
+        } else if self.standalone_media {
             media_rect = Some(rect);
             if row.kind == "sticker" {
                 // Animated (tgs) stickers play here; the static preview is
@@ -3335,7 +3378,7 @@ impl Bubble {
             // bubble-coloured box. Preview rows never carry cards, so this
             // runs right where the caption paints.
             let mut float_box = None;
-            if is_preview && self.preview_large {
+            if is_preview && self.preview_large && !is_v2 {
                 let media_area =
                     Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), self.media));
                 let preview_at_top = self.sender.is_none()
@@ -3442,6 +3485,21 @@ impl Bubble {
                                 Stroke::NONE,
                             ));
                             p.ctx().request_repaint();
+                        }
+                        // Just revealed: the cover dissolves instead of vanishing.
+                        "spoiler" => {
+                            let id = spoiler_reveal_id(row.peer_id, row.id);
+                            let now = p.ctx().input(|input| input.time);
+                            if let Some(at) = p.ctx().data(|d| d.get_temp::<f64>(id)) {
+                                let t = ((now - at) as f32 / 0.5).clamp(0.0, 1.0);
+                                if t < 1.0 {
+                                    let area = rect.shrink2(vec2(-1.0, 1.5));
+                                    p.rect_filled(area, 3, spoiler_bg.gamma_multiply(1.0 - crate::motion::ease(t)));
+                                    p.ctx().request_repaint();
+                                } else {
+                                    p.ctx().data_mut(|d| d.remove::<f64>(id));
+                                }
+                            }
                         }
                         _ => {}
                     }
@@ -3705,7 +3763,16 @@ impl Bubble {
 
             if is_preview {
                 if self.preview_large {
-                    // Site/title/description below the photo (tdesktop).
+                    // V2 keeps the URL in the normal text flow above the image.
+                    if is_v2 {
+                        if self.body.is_some() {
+                            y += 6.0;
+                        }
+                        let area = Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), self.media));
+                        paint_media_box(ui, area, row, image, CornerRadius::same(4), theme);
+                        media_rect = Some(area);
+                        y += self.media + 8.0;
+                    }
                     for line in &self.preview {
                         p.galley(pos2(inner_x, y), line.clone(), colors.window_fg);
                         y += line.size().y + 2.0;
@@ -4858,4 +4925,9 @@ mod tests {
                 && r.corner_radius == CornerRadius::same(13)
         }));
     }
+}
+
+/// Temp-data key holding the time a message's spoiler was revealed.
+pub fn spoiler_reveal_id(peer: i64, id: i32) -> egui::Id {
+    egui::Id::new(("spoiler-reveal", peer, id))
 }

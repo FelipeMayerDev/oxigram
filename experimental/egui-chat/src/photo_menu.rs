@@ -161,9 +161,19 @@ pub fn show(response: &Response, options: Options<'_>, force_open: bool) -> Opti
         popup
     };
     let v2 = theme::is_visual_v2(&response.ctx);
+    // The reaction bar is a sibling popup. Its clicks belong to this menu,
+    // including the toggle which changes the bar's bounds on release.
+    let in_reactions = v2 && !options.reactions.is_empty()
+        && response.ctx.pointer_interact_pos()
+            .and_then(|pos| response.ctx.layer_id_at(pos))
+            .is_some_and(|layer| layer.id == response.id.with("v2-reactions-pill"));
     let menu_popup = popup
         .width(style.width)
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .close_behavior(if in_reactions {
+            egui::PopupCloseBehavior::IgnoreClicks
+        } else {
+            egui::PopupCloseBehavior::CloseOnClickOutside
+        })
         .frame(popup_frame(&response.ctx))
         .show(|ui| {
             ui.set_min_width(style.width - 2.0 * f32::from(style.padding));
@@ -706,7 +716,7 @@ fn v2_reactions_pill(
             egui::ScrollArea::vertical()
                 .max_height(220.0)
                 .show(ui, |ui| {
-                    for row in allowed.chunks(columns) {
+                    for row in allowed[visible..].chunks(columns) {
                         ui.horizontal(|ui| {
                             for emoji in row {
                                 if let Some(picked) =
@@ -1096,7 +1106,18 @@ mod tests {
 
     #[test]
     fn right_click_opens_the_photo_menu_and_selects_a_message() {
+        check_message_menu(false);
+    }
+
+    #[test]
+    fn expanding_and_collapsing_reactions_keeps_the_message_menu_open() {
+        check_message_menu(true);
+    }
+
+    fn check_message_menu(v2: bool) {
         let ctx = egui::Context::default();
+        theme::set_visual_v2(&ctx, v2);
+        let reactions: Vec<String> = (1..=10).map(|n| n.to_string()).collect();
         themed_menu_font(&ctx);
         let photo = Rect::from_min_size(pos2(80.0, 60.0), vec2(200.0, 120.0));
         let mut selected = false;
@@ -1130,7 +1151,7 @@ mod tests {
                                 delete: true,
                                 delete_everyone: true,
                                 expand_reactions: false,
-                                reactions: &[],
+                                reactions: if v2 { &reactions } else { &[] },
                                 mine: &[],
                                 seen: None,
                             },
@@ -1156,6 +1177,21 @@ mod tests {
             click(cursor, egui::PointerButton::Secondary, true),
         ]);
         frame(vec![click(cursor, egui::PointerButton::Secondary, false)]);
+        if v2 {
+            for (arrow, expanded) in [("⌄", false), ("⌃", true)] {
+                frame(vec![]);
+                let popup = frame(vec![]);
+                let labels = |text| popup.shapes.iter()
+                    .filter_map(|shape| find_label(&shape.shape, text)).collect::<Vec<_>>();
+                assert_eq!(labels("1").len(), 1);
+                assert_eq!(!labels("10").is_empty(), expanded);
+                let point = labels(arrow)[0];
+                frame(vec![egui::Event::PointerMoved(point)]);
+                frame(vec![click(point, egui::PointerButton::Primary, true)]);
+                frame(vec![click(point, egui::PointerButton::Primary, false)]);
+            }
+            frame(vec![]);
+        }
         let popup = frame(vec![]);
         let label = |name| {
             popup

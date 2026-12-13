@@ -1208,7 +1208,7 @@ pub async fn custom_emoji(tg: &Telegram, id: &str) -> Result<String, UiError> {
 /// downloading it on first use.
 pub async fn custom_emoji_file(tg: &Telegram, document_id: i64) -> Result<String, UiError> {
     let path_of = |ext: &str| tg.cache_dir.join("emoji").join(format!("{document_id}.{ext}"));
-    if let Some(path) = ["tgs", "webp"].into_iter().map(path_of).find(|path| path.is_file()) {
+    if let Some(path) = ["tgs", "webm", "webp"].into_iter().map(path_of).find(|path| path.is_file()) {
         return Ok(path_string(path));
     }
 
@@ -1227,7 +1227,7 @@ pub async fn custom_emoji_file(tg: &Telegram, document_id: i64) -> Result<String
             tl::enums::Document::Empty(_) => None,
         })
         .ok_or_else(no_picture)?;
-    let source = if document.mime_type == "application/x-tgsticker" {
+    let source = if matches!(document.mime_type.as_str(), "application/x-tgsticker" | "video/webm") {
         // The animation is the document itself; a thumbnail would only be
         // its preview frame.
         media::ImageSource {
@@ -1241,7 +1241,7 @@ pub async fn custom_emoji_file(tg: &Telegram, document_id: i64) -> Result<String
             dc_id: Some(document.dc_id),
             width: 100,
             height: 100,
-            ext: "tgs",
+            ext: if document.mime_type == "video/webm" { "webm" } else { "tgs" },
         }
     } else {
         media::custom_emoji(document).ok_or_else(no_picture)?

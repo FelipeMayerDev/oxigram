@@ -207,7 +207,14 @@ mod imp {
                     fail(format, codec);
                     return Err("webm_decode: the stream has no dimensions".into());
                 }
-                let (out_w, out_h) = (width.max(2) as usize, height.max(2) as usize);
+                // A zero height requests a proportional preview inside a square.
+                let (out_w, out_h) = if height == 0 {
+                    let scale = width as f64 / src_w.max(src_h) as f64;
+                    (((src_w as f64 * scale).round() as usize).max(2),
+                     ((src_h as f64 * scale).round() as usize).max(2))
+                } else {
+                    (width.max(2) as usize, height.max(2) as usize)
+                };
                 // The scaler is built lazily on the first decoded frame: the
                 // libvpx decoder decides yuva420p vs yuv420p per alpha
                 // content, which the probe with the default decoder cannot
@@ -220,8 +227,8 @@ mod imp {
                 // fall back to the container duration in microseconds.
                 let rate = frame_rate(probed);
                 let seconds = if (*probed).duration > 0 && (*probed).time_base.den > 0 {
-                    (*probed).duration as f64 * (*probed).time_base.den as f64
-                        / (*probed).time_base.num as f64
+                    (*probed).duration as f64 * (*probed).time_base.num as f64
+                        / (*probed).time_base.den as f64
                 } else if (*format).duration > 0 {
                     // AV_TIME_BASE is 1e6.
                     (*format).duration as f64 / 1.0e6
@@ -356,7 +363,7 @@ mod imp {
                     }
                 }
                 let (w, h) = (self.width, self.height);
-                let mut rgba = vec![0u8; w * h * 4];
+                let mut rgba = vec![0u8; w * h * 4 + 64];
                 let src: [*const u8; 8] = (*frame).data.map(|p| p as *const u8);
                 let mut dst = [ptr::null_mut::<u8>(); 8];
                 dst[0] = rgba.as_mut_ptr();
@@ -371,6 +378,7 @@ mod imp {
                     dst.as_ptr(),
                     strides.as_ptr(),
                 );
+                rgba.truncate(w * h * 4);
                 sys::av_frame_unref(self.frame);
                 self.next += 1;
                 // egui textures hold premultiplied alpha; swscale produced

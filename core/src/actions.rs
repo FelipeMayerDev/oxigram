@@ -854,6 +854,28 @@ pub fn preview_sticker(id: i64, label: &str) -> ComposerMedia {
     }
 }
 
+/// Unicode emoji mapped to Telegram's standard animated sticker documents.
+pub async fn animated_emoji_pack(tg: &Telegram) -> Result<Vec<(String, ComposerMedia)>, UiError> {
+    let handles = tg.handles().await?;
+    let result = handles.client.invoke(&tl::functions::messages::GetStickerSet {
+        stickerset: tl::enums::InputStickerSet::AnimatedEmoji,
+        hash: 0,
+    }).await?;
+    let tl::enums::messages::StickerSet::Set(set) = result else {
+        return Ok(Vec::new());
+    };
+    let mut documents: std::collections::HashMap<_, _> =
+        composer_media_documents(set.documents, &mut std::collections::HashSet::new())
+            .into_iter().map(|media| (media.id, media)).collect();
+    let mut entries = Vec::new();
+    for tl::enums::StickerPack::Pack(pack) in set.packs {
+        if let Some(media) = pack.documents.iter().find_map(|id| documents.remove(id)) {
+            entries.push((pack.emoticon, media));
+        }
+    }
+    Ok(entries)
+}
+
 pub async fn composer_media(tg: &Telegram, stickers: bool) -> Result<Vec<ComposerMedia>, UiError> {
     let handles = tg.handles().await?;
     let client = &handles.client;
@@ -1061,6 +1083,40 @@ pub async fn composer_thumbnail(tg: &Telegram, media: &ComposerMedia) -> Result<
         }
     }
     Ok(path.to_string_lossy().into_owned())
+}
+
+/// Cache a bounded saved animation when a still thumbnail is insufficient.
+pub async fn composer_gif_file(tg: &Telegram, media: &ComposerMedia) -> Result<std::path::PathBuf, UiError> {
+    let ext = match media.raw.mime_type.as_str() {
+        "video/mp4" => "mp4",
+        "image/gif" => "gif",
+        "video/webm" => "webm",
+        _ => return Err(UiError::new("MEDIA_EMPTY", "unsupported animation")),
+    };
+    let path = tg.cache_dir.join("picker").join(format!("{}.{}", media.id, ext));
+    if !path.is_file() {
+        if !(1..=6 * 1024 * 1024).contains(&media.raw.size) {
+            return Err(UiError::new("MEDIA_EMPTY", "animation exceeds preview budget"));
+        }
+        let handles = tg.handles().await?;
+        let source = crate::media::ImageSource {
+            location: tl::types::InputDocumentFileLocation {
+                id: media.id,
+                access_hash: media.raw.access_hash,
+                file_reference: media.raw.file_reference.clone(),
+                thumb_size: String::new(),
+            }.into(),
+            dc_id: Some(media.raw.dc_id),
+            width: 0,
+            height: 0,
+            ext,
+        };
+        let _permit = tg.downloads.acquire().await.map_err(UiError::internal)?;
+        if !path.is_file() {
+            crate::media::fetch(&handles.client, &source, &path).await?;
+        }
+    }
+    Ok(path)
 }
 
 /// Path of the full animated-sticker (Lottie `.tgs`) file behind a picker

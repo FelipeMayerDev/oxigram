@@ -9,10 +9,53 @@ use eframe::egui::{
 use image::{AnimationDecoder, ImageDecoder};
 use oxigram_core::store::chats::MessageRow;
 
-use crate::{appearance, color_image, icons, theme, upload, video};
+use crate::{appearance, color_image, icons, theme, video};
+
+use std::sync::{Arc, Mutex};
+
+type GifFrames = Arc<[(Arc<ColorImage>, Duration)]>;
+const GIF_BUDGET: usize = 24 * 1024 * 1024;
+
+#[derive(PartialEq)]
+struct GifKey(PathBuf, u64, std::time::SystemTime);
+
+#[derive(Default)]
+struct GifCache {
+    entries: std::collections::VecDeque<(GifKey, GifFrames, usize)>,
+    bytes: usize,
+    generation: u64,
+}
+
+static GIF_CACHE: std::sync::LazyLock<Mutex<GifCache>> = std::sync::LazyLock::new(Default::default);
+
+pub fn clear_gifs() {
+    let mut cache = GIF_CACHE.lock().unwrap();
+    *cache = GifCache { generation: cache.generation.wrapping_add(1), ..Default::default() };
+}
+
+impl GifCache {
+    fn get(&mut self, key: &GifKey) -> Option<GifFrames> {
+        let index = self.entries.iter().position(|entry| &entry.0 == key)?;
+        let entry = self.entries.remove(index)?;
+        let frames = entry.1.clone();
+        self.entries.push_front(entry);
+        Some(frames)
+    }
+
+    fn insert(&mut self, key: GifKey, frames: GifFrames, bytes: usize) {
+        if bytes > GIF_BUDGET || self.get(&key).is_some() {
+            return;
+        }
+        while self.bytes + bytes > GIF_BUDGET || self.entries.len() >= 8 {
+            self.bytes -= self.entries.pop_back().unwrap().2;
+        }
+        self.bytes += bytes;
+        self.entries.push_front((key, frames, bytes));
+    }
+}
 
 pub enum Clip {
-    Gif(Vec<(ColorImage, Duration)>),
+    Gif(GifFrames),
     Video(PathBuf),
 }
 
@@ -25,6 +68,16 @@ pub fn prepare(path: PathBuf) -> Result<Clip, String> {
         return Ok(Clip::Video(path));
     }
     let file = std::fs::File::open(&path).map_err(|error| error.to_string())?;
+    let key = file.metadata().ok().and_then(|meta| {
+        Some(GifKey(path, meta.len(), meta.modified().ok()?))
+    });
+    let generation = {
+        let mut cache = GIF_CACHE.lock().unwrap();
+        if let Some(hit) = key.as_ref().and_then(|key| cache.get(key)) {
+            return Ok(Clip::Gif(hit));
+        }
+        cache.generation
+    };
     let mut decoder = image::codecs::gif::GifDecoder::new(std::io::BufReader::new(file))
         .map_err(|error| error.to_string())?;
     let mut limits = image::Limits::default();
@@ -43,13 +96,20 @@ pub fn prepare(path: PathBuf) -> Result<Clip, String> {
             .thumbnail(480, 350)
             .into_rgba8();
         bytes += image.as_raw().len();
-        if bytes > 24 * 1024 * 1024 {
+        if bytes > GIF_BUDGET {
             break;
         }
-        frames.push((color_image(image), elapsed));
+        frames.push((Arc::new(color_image(image)), elapsed));
     }
     if frames.is_empty() {
         return Err("GIF sem quadros utilizáveis".into());
+    }
+    let frames: GifFrames = frames.into();
+    if let Some(key) = key {
+        let mut cache = GIF_CACHE.lock().unwrap();
+        if cache.generation == generation {
+            cache.insert(key, frames.clone(), bytes);
+        }
     }
     Ok(Clip::Gif(frames))
 }
@@ -126,16 +186,10 @@ pub fn split_track_metadata(track: &str, file_name: &str) -> (String, String) {
 
 /// Local cached audio file for `(peer, id)`, reusing the core cache layout.
 pub fn audio_file_path(cache_root: Option<&Path>, key: (i64, i32)) -> Option<PathBuf> {
-    let path = oxigram_core::chats::cached_message_file(cache_root?, key.0, key.1)?;
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .filter(|extension| {
-            matches!(
-                extension.to_ascii_lowercase().as_str(),
-                "ogg" | "mp3" | "m4a" | "wav"
-            )
-        })?;
-    Some(path)
+    let dir = cache_root?.join("files");
+    ["ogg", "mp3", "m4a", "wav"].into_iter()
+        .map(|ext| dir.join(format!("{}_{}.{ext}", key.0, key.1)))
+        .find(|path| path.is_file())
 }
 
 /// tdesktop-style playback queue over a chat's audio documents, in the order
@@ -1023,7 +1077,7 @@ pub fn finish_audio_fixture(
 
 enum Source {
     Gif {
-        frames: Vec<(ColorImage, Duration)>,
+        frames: GifFrames,
         next: Instant,
         index: usize,
     },
@@ -1215,7 +1269,7 @@ impl Playback {
                 *next = now + *delay;
                 *index = (*index + 1) % frames.len();
                 ctx.request_repaint_after(*delay);
-                Some(image.clone())
+                Some(egui::ImageData::Color(image.clone()))
             }
             Source::Video(player) => {
                 let frame = player.frame();
@@ -1227,7 +1281,7 @@ impl Playback {
                     ColorImage::from_rgba_unmultiplied(
                         [frame.width as usize, frame.height as usize],
                         &frame.rgba,
-                    )
+                    ).into()
                 })
             }
             Source::Audio(player) => {
@@ -1241,7 +1295,11 @@ impl Playback {
             }
         };
         if let Some(image) = image {
-            upload(ctx, &mut self.texture, "mídia da conversa", image);
+            if let Some(texture) = &mut self.texture {
+                texture.set(image, TextureOptions::LINEAR);
+            } else {
+                self.texture = Some(ctx.load_texture("mídia da conversa", image, TextureOptions::LINEAR));
+            }
         }
         Ok(())
     }
@@ -1358,13 +1416,43 @@ mod tests {
     }
 
     #[test]
+    fn gif_cache_evicts_least_recently_used_by_bytes() {
+        let mut cache = super::GifCache::default();
+        let key = |id| super::GifKey("test.gif".into(), id, std::time::UNIX_EPOCH);
+        for id in [1, 2] {
+            cache.insert(key(id), vec![].into(), super::GIF_BUDGET / 2);
+        }
+        assert!(cache.get(&key(1)).is_some());
+        cache.insert(key(3), vec![].into(), 1);
+        assert!(cache.get(&key(2)).is_none());
+        assert!(cache.get(&key(1)).is_some());
+        assert!(cache.bytes <= super::GIF_BUDGET);
+    }
+
+    #[test]
+    fn audio_lookup_ignores_non_audio_files() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("files");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join("1_2.mp4"), []).unwrap();
+        assert!(super::audio_file_path(Some(root.path()), (1, 2)).is_none());
+        let voice = dir.join("1_2.ogg");
+        std::fs::write(&voice, []).unwrap();
+        assert_eq!(super::audio_file_path(Some(root.path()), (1, 2)), Some(voice));
+    }
+
+    #[test]
     fn prepares_real_gif_frames_for_muted_playback() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("motion.gif");
         std::fs::write(&path, crate::GIF).unwrap();
-        let Clip::Gif(frames) = prepare(path).unwrap() else {
+        let Clip::Gif(frames) = prepare(path.clone()).unwrap() else {
             panic!("expected decoded GIF frames");
         };
+        let Clip::Gif(reopened) = prepare(path.clone()).unwrap() else { panic!() };
+        assert!(std::sync::Arc::ptr_eq(&frames, &reopened));
+        std::fs::write(&path, b"changed").unwrap();
+        assert!(prepare(path).is_err());
         assert!(frames.len() > 1);
         assert!(frames.iter().all(|(image, delay)| {
             image.size[0] <= 480 && image.size[1] <= 350 && *delay >= Duration::from_millis(20)

@@ -1,3 +1,5 @@
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
@@ -10,6 +12,7 @@ use image::AnimationDecoder;
 mod appearance;
 mod about_dialog;
 mod bubble;
+mod motion;
 mod cache_chat;
 mod composer_format;
 mod confirmation_dialog;
@@ -134,13 +137,16 @@ fn main() -> eframe::Result {
     let about_fixture = std::env::args().any(|arg| arg == "--fixture-about");
     let scheduled_message_fixture =
         std::env::args().any(|arg| arg == "--fixture-scheduled-message");
-    let live = !std::env::args().any(|arg| arg.starts_with("--fixture-"))
+    // Packaged binaries open the real client on double-click. Explicit
+    // arguments retain the fixture, benchmark and classic launch modes.
+    let packaged = option_env!("OXIGRAM_PACKAGE").is_some() && std::env::args_os().len() == 1;
+    let live = packaged || !std::env::args().any(|arg| arg.starts_with("--fixture-"))
         && std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");
     let pinned_fixture = std::env::args().any(|arg| arg == "--fixture-pinned");
     let settings_fixture = std::env::args().any(|arg| arg == "--fixture-settings");
     let light_theme_fixture = std::env::args().any(|arg| arg == "--fixture-light-theme");
-    let visual_v2_flag = std::env::args().any(|arg| arg == "--visual-v2");
+    let visual_v2_flag = packaged || std::env::args().any(|arg| arg == "--visual-v2");
     let visual_v2_fixture = std::env::args().any(|arg| arg == "--fixture-visual-v2");
     let settings_sections_fixture = std::env::args()
         .any(|arg| arg == "--fixture-settings-sections");

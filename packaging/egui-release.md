@@ -1,0 +1,26 @@
+# Oxigram Visual V2
+
+These commands package the egui client from the repository root. The existing native release workflow targets the separate Slint client.
+
+## Linux x64
+
+Build on Arch Linux with the project's media development dependencies, GTK 3, Ayatana AppIndicator, GStreamer base, good and bad plugins, and appimagetool. The packaging script copies the runtime libraries, media plugins and license notices into a new directory under `target/v<version>`. It verifies the AppImage runtime against a pinned SHA-256 digest.
+
+```sh
+OXIGRAM_PACKAGE=1 cargo build --release --locked --manifest-path experimental/egui-chat/Cargo.toml
+APPIMAGETOOL="$HOME/.local/bin/appimagetool-x86_64.AppImage" packaging/egui-appimage.sh
+```
+
+## Windows x64
+
+Use cargo-zigbuild with Zig 0.14.1 and the Rust x86_64-pc-windows-gnu target. Linux media backends and the Unix-only Lottie renderer are unavailable in this build.
+
+```sh
+OXIGRAM_PACKAGE=1 cargo zigbuild --release --locked --no-default-features --target x86_64-pc-windows-gnu --manifest-path experimental/egui-chat/Cargo.toml
+```
+
+Distribute `experimental/egui-chat/target/x86_64-pc-windows-gnu/release/oxigram-egui-chat.exe` as a standalone executable. Package builds start the live Visual V2 client when launched without arguments. Explicit arguments still select the development modes.
+
+## Verification
+
+Run `cargo test --locked --manifest-path experimental/egui-chat/Cargo.toml`. Test first launch with an empty profile. Never include account files or API keys. Compute SHA-256 checksums from the final uploads and verify the release points at the same commit as the build.

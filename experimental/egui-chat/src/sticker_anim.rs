@@ -92,6 +92,7 @@ enum Key {
     Panel(i64),
     Emoji(i64),
     Fixture(u8),
+    Single(i64, i32, i64),
 }
 
 /// What the UI thread knows about one animating sticker.
@@ -125,7 +126,7 @@ struct Worker {
 /// One rendered frame waiting for the UI thread.
 struct Frame {
     number: usize,
-    image: ColorImage,
+    image: Arc<ColorImage>,
     render_ms: f64,
 }
 
@@ -135,7 +136,7 @@ struct Frame {
 /// the worker thread only, so there is no locking.
 struct FrameCache {
     max_frames: usize,
-    entries: VecDeque<(usize, ColorImage)>,
+    entries: VecDeque<(usize, Arc<ColorImage>)>,
     bytes: usize,
 }
 
@@ -148,14 +149,15 @@ impl FrameCache {
         }
     }
 
-    fn get(&mut self, number: usize) -> Option<ColorImage> {
+    fn get(&mut self, number: usize) -> Option<Arc<ColorImage>> {
         let at = self.entries.iter().position(|(key, _)| *key == number)?;
         let (_, image) = self.entries.remove(at).unwrap();
         self.entries.push_back((number, image.clone()));
         Some(image)
     }
 
-    fn put(&mut self, number: usize, image: ColorImage) {
+    fn put(&mut self, number: usize, image: impl Into<Arc<ColorImage>>) {
+        let image = image.into();
         let frame_bytes = image.pixels.len() * 4;
         // Bigger than the whole budget: not worth ever keeping.
         if frame_bytes > FRAME_CACHE_BYTES {
@@ -231,6 +233,9 @@ struct Manager {
     telegram: Option<Arc<Telegram>>,
     io: Option<tokio::runtime::Handle>,
     players: HashMap<Key, Player>,
+    standard: HashMap<String, Arc<ComposerMedia>>,
+    pack_pending: bool,
+    retry_pack: Option<Instant>,
 }
 
 static MANAGER: OnceLock<Mutex<Manager>> = OnceLock::new();
@@ -250,6 +255,9 @@ fn manager() -> &'static Mutex<Manager> {
             telegram: None,
             io: None,
             players: HashMap::new(),
+            standard: HashMap::new(),
+            pack_pending: false,
+            retry_pack: None,
         })
     })
 }
@@ -348,6 +356,75 @@ pub fn emoji_frame(ctx: &Context, document_id: i64, side: f32) -> Option<Texture
     frame(ctx, Key::Emoji(document_id), source, side)
 }
 
+fn standard_emoji(ctx: &Context, text: &str) -> Option<Arc<ComposerMedia>> {
+    let mut state = manager().lock().unwrap();
+    if !state.standard.is_empty() {
+        return state.standard.get(&text.replace('\u{fe0f}', "")).cloned();
+    }
+    if state.pack_pending || state.retry_pack.is_some_and(|at| Instant::now() < at) {
+        return None;
+    }
+    let telegram = state.telegram.clone()?;
+    let io = state.io.clone()?;
+    state.pack_pending = true;
+    let ctx = ctx.clone();
+    io.spawn(async move {
+        let entries = oxigram_core::actions::animated_emoji_pack(&telegram).await;
+        let mut state = manager().lock().unwrap();
+        state.pack_pending = false;
+        state.retry_pack = Some(Instant::now() + Duration::from_secs(30));
+        if let Ok(entries) = entries {
+            for (emoji, document) in entries {
+                state.standard.insert(emoji.replace('\u{fe0f}', ""), Arc::new(document));
+            }
+        }
+        drop(state);
+        ctx.request_repaint();
+    });
+    None
+}
+
+pub fn hover_emoji(ctx: &Context, text: &str) -> Option<TextureHandle> {
+    let media = standard_emoji(ctx, text)?;
+    panel_frame(ctx, &media, 30.0, None)
+}
+
+pub fn single_frame(ctx: &Context, row: &MessageRow, custom: Option<i64>, side: f32, replay: bool) -> Option<TextureHandle> {
+    let (id, source) = if let Some(id) = custom {
+        (id, Source::Emoji(id))
+    } else {
+        let media = standard_emoji(ctx, &row.text)?;
+        (media.id, Source::Panel(media.id, media))
+    };
+    let key = Key::Single(row.peer_id, row.id, id);
+    if replay {
+        let mut state = manager().lock().unwrap();
+        if let Some(player) = state.players.get_mut(&key)
+            && !player.fetching
+        {
+            if let Some(worker) = player.worker.take() {
+                worker.stop.store(true, Ordering::Relaxed);
+            }
+            player.rendered_at = (0, 0);
+            player.demoted_until = None;
+            player.failed = false;
+        }
+    }
+    frame(ctx, key, source, side)
+}
+
+fn finished_once(key: Key, elapsed: f64, fps: f64, total: usize) -> bool {
+    matches!(key, Key::Single(..)) && elapsed * fps >= total.max(1) as f64
+}
+
+#[test]
+fn only_standalone_emoji_stop_at_the_end() {
+    let key = Key::Single(1, 2, 3);
+    assert!(!finished_once(key, 0.99, 60.0, 60));
+    assert!(finished_once(key, 1.0, 60.0, 60));
+    assert!(!finished_once(Key::Panel(3), 2.0, 60.0, 60));
+}
+
 fn is_tgs(file_name: &str) -> bool {
     std::path::Path::new(file_name)
         .extension()
@@ -420,6 +497,11 @@ fn frame(ctx: &Context, key: Key, source: Source, side: f32) -> Option<TextureHa
 
 /// Retires stickers nobody painted lately and keeps the actively rendering
 /// set at or under [`ACTIVE_LIMIT`] (idle ones first).
+// Keep retiring invisible players even when the last panel or chat closed.
+pub fn retire_idle() {
+    sweep(&mut manager().lock().unwrap(), Instant::now());
+}
+
 fn sweep(manager: &mut Manager, now: Instant) {
     let stale: Vec<Key> = manager
         .players
@@ -476,7 +558,7 @@ fn start_if_needed(
         }
         player.demoted_until = None;
     }
-    if player.worker.is_some() {
+    if player.worker.is_some() || player.texture.is_some() {
         if player.rendered_at == wanted {
             return;
         }
@@ -605,11 +687,12 @@ fn collect(
     };
     {
         let mut ring = worker.frames.lock().unwrap();
-        while let Some(frame) = ring.pop_front() {
+        if let Some(frame) = ring.pop_back() {
+            ring.clear();
             let started = Instant::now();
             let handle = ctx.load_texture(
                 format!("sticker anim {:?} #{}", player.key, frame.number),
-                frame.image,
+                egui::ImageData::Color(frame.image),
                 TextureOptions::LINEAR,
             );
             let upload = started.elapsed().as_secs_f64() * 1000.0;
@@ -619,10 +702,26 @@ fn collect(
             *repaint_after = Some(Duration::from_secs_f64(1.0 / FPS_CAP));
         }
     }
-    if worker.done.load(Ordering::Relaxed) {
+    if worker.done.load(Ordering::Acquire) {
         player.worker = None;
     }
     *texture = player.texture.as_ref().map(|(texture, _)| texture.clone());
+}
+
+// Sample the source timeline at a bounded rate without stretching its duration.
+fn playback_sample(elapsed: f64, fps: f64, total: usize) -> (usize, f64) {
+    let rate = fps.min(FPS_CAP);
+    let tick = (elapsed * rate).floor();
+    let number = (tick * (fps / rate)) as usize % total.max(1);
+    (number, (tick + 1.0) / rate)
+}
+
+#[test]
+fn playback_preserves_source_duration() {
+    assert_eq!(playback_sample(0.5, 60.0, 60), (30, 16.0 / 30.0));
+    assert_eq!(playback_sample(1.0, 60.0, 60).0, 0);
+    assert_eq!(playback_sample(0.51, 24.0, 24), (12, 13.0 / 24.0));
+    assert_eq!(playback_sample(0.5, 50.0, 50).0, 25);
 }
 
 /// Renders frames on its own thread until stopped. `Animation` is `!Send`,
@@ -659,7 +758,7 @@ fn run_worker(
                     }
                     ring.push_back(Frame {
                         number: 0,
-                        image,
+                        image: Arc::new(image),
                         render_ms: 0.0,
                     });
                     drop(ring);
@@ -678,7 +777,7 @@ fn run_worker(
     }
     #[cfg(unix)]
     {
-        let fps = head_framerate(&json).unwrap_or(FPS_CAP).min(FPS_CAP);
+        let fps = head_framerate(&json).unwrap_or(FPS_CAP);
         let mut animation = match rlottie::Animation::from_data(json, "sticker", "") {
             Some(animation) => animation,
             None => return fail(key, "rlottie could not parse the sticker"),
@@ -695,7 +794,12 @@ fn run_worker(
             && manager().lock().unwrap().players.contains_key(&key)
         {
             let elapsed = started.elapsed().as_secs_f64();
-            let number = ((elapsed * fps) as usize) % total;
+            if last.is_some() && finished_once(key, elapsed, fps, total) {
+                worker.done.store(true, Ordering::Release);
+                ctx.request_repaint();
+                break;
+            }
+            let (number, deadline) = playback_sample(elapsed, fps, total);
             if last != Some(number) {
                 // Loop passes replay from the LRU once a frame is cached; only
                 // misses pay a rlottie render.
@@ -707,6 +811,7 @@ fn run_worker(
                     animation.render(number, &mut surface);
                     let image = to_color_image(&surface, size);
                     let render_ms = started_frame.elapsed().as_secs_f64() * 1000.0;
+                    let image = Arc::new(image);
                     cache.put(number, image.clone());
                     (image, render_ms)
                 };
@@ -721,9 +826,8 @@ fn run_worker(
             }
             // Sleep to the next declared frame boundary, waking early enough to
             // check `stop`.
-            let next = started + Duration::from_secs_f64((elapsed * fps + 1.0) / fps);
-            let now = Instant::now();
-            let wait = if next > now { next - now } else { Duration::ZERO };
+            let next = Duration::try_from_secs_f64(deadline).unwrap_or(Duration::MAX);
+            let wait = next.saturating_sub(started.elapsed());
             std::thread::sleep(wait.min(Duration::from_millis(20)).max(Duration::from_millis(2)));
         }
     }
@@ -747,7 +851,7 @@ fn run_webm_worker(
         Err(error) => return fail(key, &error),
     };
     let fps = if decoder.fps() > 0.0 {
-        decoder.fps().min(FPS_CAP)
+        decoder.fps()
     } else {
         FPS_CAP
     };
@@ -758,7 +862,12 @@ fn run_webm_worker(
         && manager().lock().unwrap().players.contains_key(&key)
     {
         let elapsed = started.elapsed().as_secs_f64();
-        let number = ((elapsed * fps) as usize) % decoder.frames();
+        if last.is_some() && finished_once(key, elapsed, fps, decoder.frames()) {
+            worker.done.store(true, Ordering::Release);
+            ctx.request_repaint();
+            break;
+        }
+        let (number, deadline) = playback_sample(elapsed, fps, decoder.frames());
         if last != Some(number) {
             let (image, render_ms) = if let Some(image) = cache.get(number) {
                 PERF.cache_hits.fetch_add(1, Ordering::Relaxed);
@@ -772,6 +881,7 @@ fn run_webm_worker(
                     Err(error) => return fail(key, &error),
                 };
                 let render_ms = started_frame.elapsed().as_secs_f64() * 1000.0;
+                let image = Arc::new(image);
                 cache.put(number, image.clone());
                 (image, render_ms)
             };
@@ -786,9 +896,8 @@ fn run_webm_worker(
         }
         // Sleep to the next frame boundary, waking early enough to check
         // `stop` (identical pacing to the Lottie loop).
-        let next = started + Duration::from_secs_f64((elapsed * fps + 1.0) / fps);
-        let now = Instant::now();
-        let wait = if next > now { next - now } else { Duration::ZERO };
+        let next = Duration::try_from_secs_f64(deadline).unwrap_or(Duration::MAX);
+        let wait = next.saturating_sub(started.elapsed());
         std::thread::sleep(wait.min(Duration::from_millis(20)).max(Duration::from_millis(2)));
     }
 }
@@ -919,7 +1028,7 @@ mod tests {
             frames: Mutex::new((0..FRAME_RING + 2)
                 .map(|number| Frame {
                     number,
-                    image: ColorImage::new([4, 4], vec![Color32::WHITE; 16]),
+                    image: ColorImage::new([4, 4], vec![Color32::WHITE; 16]).into(),
                     render_ms: 1.0,
                 })
                 .collect()),
@@ -938,7 +1047,7 @@ mod tests {
         let mut texture = None;
         let mut repaint = None;
         collect(&ctx, &mut player, &mut texture, &mut repaint);
-        // The whole ring uploads in one pass and the newest frame wins.
+        // Only the newest frame needs uploading.
         assert_eq!(player.texture.as_ref().unwrap().1, FRAME_RING + 1);
         assert!(texture.is_some());
         // The wake-up matches the cap, not the sticker's 60 fps.
@@ -954,7 +1063,7 @@ mod tests {
             frames: Mutex::new((0..2)
                 .map(|number| Frame {
                     number,
-                    image: ColorImage::new([4, 4], vec![Color32::WHITE; 16]),
+                    image: ColorImage::new([4, 4], vec![Color32::WHITE; 16]).into(),
                     render_ms: 1.0,
                 })
                 .collect()),
@@ -978,6 +1087,9 @@ mod tests {
         assert!(player.worker.is_none());
         assert!(player.texture.is_some());
         assert!(texture.is_some());
+        player.source = Source::Fixture(PathBuf::new());
+        start_if_needed(&mut player, (32, 32), ctx, None, None);
+        assert!(player.worker.is_none());
     }
 
     #[test]
@@ -1069,7 +1181,8 @@ mod tests {
         }
         assert_eq!(cache.len(), FRAME_CACHE_FRAMES);
         // Touching frame 0 makes it the most recent, so 1 evicts first.
-        assert!(cache.get(0).is_some());
+        let first = cache.get(0).unwrap();
+        assert!(Arc::ptr_eq(&first, &cache.get(0).unwrap()));
         cache.put(FRAME_CACHE_FRAMES, frame_at(0));
         assert!(cache.get(0).is_some(), "recently used frame must survive");
         assert!(cache.get(1).is_none(), "untouched frame must evict first");

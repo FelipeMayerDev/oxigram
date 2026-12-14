@@ -1,4 +1,4 @@
-use std::sync::OnceLock;
+use std::sync::{OnceLock, RwLock};
 
 use chrono::{DateTime, Datelike, Local, NaiveDate};
 use eframe::egui::{
@@ -46,7 +46,6 @@ impl FormatLocale {
         }
     }
 
-    #[cfg(test)]
     fn from_tag(tag: &str) -> Self {
         let normalized = tag
             .split(['.', '@'])
@@ -72,9 +71,48 @@ impl FormatLocale {
     }
 }
 
-/// The app UI is pt-BR: 24h clock and Portuguese labels whatever LANG says.
+static FORMAT_LOCALE: OnceLock<RwLock<FormatLocale>> = OnceLock::new();
+
+/// Sets the optional UI locale. An empty setting follows the system locale.
+pub fn set_language(language: &str) {
+    let locale = format_locale_for_setting(language);
+    if let Ok(mut current) = FORMAT_LOCALE
+        .get_or_init(|| RwLock::new(locale))
+        .write()
+    {
+        *current = locale;
+    }
+}
+
+fn format_locale_for_setting(language: &str) -> FormatLocale {
+    if language.is_empty() {
+        FormatLocale::from_tag(&system_language())
+    } else {
+        FormatLocale::from_tag(language)
+    }
+}
+
+fn system_language() -> String {
+    ["LC_ALL", "LC_TIME", "LC_MESSAGES", "LANG"]
+        .into_iter()
+        .find_map(|key| std::env::var(key).ok().filter(|value| !value.trim().is_empty()))
+        .or_else(sys_locale::get_locale)
+        .unwrap_or_else(|| "pt-BR".to_owned())
+}
+
+pub fn language_is_english(setting: &str) -> bool {
+    if setting.is_empty() {
+        format_locale().english
+    } else {
+        setting.eq_ignore_ascii_case("en") || setting.to_ascii_lowercase().starts_with("en-")
+    }
+}
+
 fn format_locale() -> FormatLocale {
-    FormatLocale::portuguese()
+    let locale = FORMAT_LOCALE.get_or_init(|| {
+        RwLock::new(FormatLocale::from_tag(&system_language()))
+    });
+    locale.read().map_or_else(|_| FormatLocale::portuguese(), |value| *value)
 }
 
 fn translated_or_fallback(source: &str, portuguese: &str) -> String {
@@ -147,20 +185,34 @@ pub fn build_message_job_with_theme(
 }
 
 pub fn is_emoji_only(text: &str) -> bool {
-    let has_keycap = text.contains('\u{20e3}');
+    use unicode_segmentation::UnicodeSegmentation;
+
     let mut has_emoji = false;
-    for ch in text.chars() {
-        if ch.is_whitespace() || is_emoji_continuation(ch) {
+    for grapheme in text.graphemes(true) {
+        if grapheme.chars().all(char::is_whitespace) {
             continue;
         }
-        if is_emoji_base(ch) {
+
+        let mut chars = grapheme.chars();
+        if grapheme.contains('\u{20e3}') {
+            let keycap_base = chars.next().is_some_and(|ch| matches!(ch, '#' | '*' | '0'..='9'));
+            if !keycap_base || chars.any(|ch| !matches!(ch, '\u{fe0f}' | '\u{20e3}')) {
+                return false;
+            }
             has_emoji = true;
             continue;
         }
-        if has_keycap && matches!(ch, '#' | '*' | '0'..='9') {
-            continue;
+
+        for ch in grapheme.chars() {
+            if is_emoji_continuation(ch) {
+                continue;
+            }
+            if is_emoji_base(ch) {
+                has_emoji = true;
+                continue;
+            }
+            return false;
         }
-        return false;
     }
     has_emoji
 }
@@ -168,7 +220,7 @@ pub fn is_emoji_only(text: &str) -> bool {
 fn is_emoji_continuation(ch: char) -> bool {
     matches!(
         ch as u32,
-        0x200d | 0xfe0e..=0xfe0f | 0x1f3fb..=0x1f3ff | 0xe0020..=0xe007f
+        0x200d | 0x20e3 | 0xfe0e..=0xfe0f | 0x1f3fb..=0x1f3ff | 0xe0020..=0xe007f
     )
 }
 
@@ -737,12 +789,12 @@ pub fn folder_matches(dialog: &DialogRow, folder: &Folder) -> bool {
         return false;
     }
     match dialog.kind.as_str() {
+        "user" if dialog.bot => folder.bots,
+        "user" if dialog.contact => folder.contacts,
+        "user" => folder.non_contacts,
         "group" => folder.groups,
         "channel" => folder.channels,
-        "saved" => folder.contacts || folder.non_contacts,
-        _ if dialog.bot => folder.bots,
-        _ if dialog.contact => folder.contacts,
-        _ => folder.non_contacts,
+        _ => false,
     }
 }
 
@@ -804,6 +856,16 @@ mod tests {
         assert_eq!(album_label(&["photo", "video"]), "Álbum");
     }
 
+    #[test]
+    fn emoji_only_recognizes_keycap_sequences() {
+        for emoji in ["1️⃣", "#️⃣", "*️⃣"] {
+            assert!(is_emoji_only(emoji), "{emoji}");
+        }
+        assert!(!is_emoji_only("1#"));
+        assert!(!is_emoji_only("12 1️⃣"));
+        assert!(!is_emoji_only("1️⃣2"));
+    }
+
     use crate::theme::DEFAULT_THEME;
 
     #[test]
@@ -829,6 +891,16 @@ mod tests {
         for tag in ["pt_BR.UTF-8", "de_DE", "ru_RU", "en_GB"] {
             assert!(!FormatLocale::from_tag(tag).twelve_hour_clock, "{tag}");
         }
+    }
+
+    #[test]
+    fn selected_language_overrides_the_system_locale_for_formatting() {
+        let english = format_locale_for_setting("en");
+        let portuguese = format_locale_for_setting("pt-BR");
+        assert!(english.english);
+        assert!(!english.decimal_comma);
+        assert!(!portuguese.english);
+        assert!(portuguese.decimal_comma);
     }
 
     #[test]

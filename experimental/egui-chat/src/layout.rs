@@ -195,6 +195,9 @@ impl Columns {
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Preferences {
+    /// Empty follows the system locale; supported explicit choices are `en` and `pt-BR`.
+    #[serde(default)]
+    pub language: String,
     pub info_open: bool,
     pub message_text_size: MessageTextSize,
     pub large_emoji: bool,
@@ -209,6 +212,9 @@ pub struct Preferences {
     /// false preserves Classic v1 (`tdesktop` 7.3.2 layout and palette).
     #[serde(default)]
     pub visual_v2: bool,
+    /// Send with Enter instead of Ctrl+Enter in the message composer.
+    #[serde(default = "default_send_on_enter")]
+    pub send_on_enter: bool,
     /// Most recently used emoji from the composer picker, newest first.
     /// tdesktop keeps the recents list at roughly 18 entries.
     pub emoji_recents: Vec<String>,
@@ -241,6 +247,7 @@ pub struct Preferences {
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            language: String::new(),
             info_open: false,
             message_text_size: MessageTextSize::Normal,
             large_emoji: false,
@@ -248,6 +255,7 @@ impl Default for Preferences {
             wallpaper_index: 0,
             night_mode: true,
             visual_v2: false,
+            send_on_enter: true,
             emoji_recents: Vec::new(),
             emoji_skin_tone: 0,
             interface_scale: None,
@@ -278,6 +286,8 @@ mod tests {
         assert!(parsed.info_open);
         assert!(parsed.night_mode);
         assert!(!parsed.visual_v2);
+        assert!(parsed.send_on_enter);
+        assert!(parsed.language.is_empty());
     }
 
     #[test]
@@ -289,5 +299,27 @@ mod tests {
         let json = serde_json::to_string(&prefs).unwrap();
         let restored: Preferences = serde_json::from_str(&json).unwrap();
         assert!(restored.visual_v2);
+    }
+
+    #[test]
+    fn preferences_round_trip_enter_to_send_choice() {
+        let prefs = Preferences {
+            send_on_enter: true,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&prefs).unwrap();
+        let restored: Preferences = serde_json::from_str(&json).unwrap();
+        assert!(restored.send_on_enter);
+    }
+
+    #[test]
+    fn preferences_round_trip_selected_language() {
+        let prefs = Preferences {
+            language: "pt-BR".to_owned(),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&prefs).unwrap();
+        let restored: Preferences = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.language, "pt-BR");
     }
 }

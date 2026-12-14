@@ -30,6 +30,9 @@ const MAX_POLL_ANSWER_LEN: usize = 100;
 const MAX_POLL_ANSWERS: usize = 12;
 /// Telegram's fixed ID of the Archive folder.
 const ARCHIVE_FOLDER: i32 = 1;
+/// Telegram Desktop only asks the participant list for chats whose complete
+/// member list fits in one small list. Grammers fetches up to 200 per page.
+const DESKTOP_CHAT_SIZE_MAX: usize = 200;
 
 #[derive(Serialize)]
 pub struct DialogPage {
@@ -63,6 +66,10 @@ pub struct BlockedUser {
 #[serde(rename_all = "camelCase")]
 pub struct PeerSummary {
     pub kind: String,
+    /// Megagroups use the channel transport type, but Telegram groups settings
+    /// still govern their notifications.
+    #[serde(default)]
+    pub is_group: bool,
     pub title: String,
     pub photo_id: Option<String>,
     pub verified: bool,
@@ -303,8 +310,10 @@ fn scheduled_row(raw: &tl::types::Message, peer_id: i64) -> MessageRow {
         date: i64::from(raw.date),
         text,
         kind: kind.to_owned(),
+        sticker_emoji: String::new(),
         special_media: None,
         outgoing: raw.out,
+        protected: raw.noforwards,
         edited: false,
         send_state: cache::SendState::Sent,
         image_w: 0,
@@ -497,6 +506,7 @@ pub async fn send_message(
     };
 
     let send_as = resolve_send_as(&handles, &peer, send_as_id).await?;
+    let entities = resolve_input_mention_entities(&handles.session, entities).await?;
     let random_id = random_message_id()?;
     let updates = handles
         .client
@@ -546,6 +556,48 @@ pub async fn send_message(
         .flatten()
         .ok_or_else(|| UiError::new("SEND_FAILED", "Telegram did not return the sent message"))?;
     save_sent_message(&handles, peer_id, reply_to, sent)
+}
+
+/// The regular `Client::send_message` resolves `MentionName` to an
+/// `InputMessageEntityMentionName` internally. `send_as` uses a raw TL call,
+/// so resolve each mentioned user from the session and do the same conversion.
+async fn resolve_input_mention_entities(
+    session: &crate::store::session::SqliteSession,
+    mut entities: Vec<tl::enums::MessageEntity>,
+) -> Result<Vec<tl::enums::MessageEntity>, UiError> {
+    use tl::enums::MessageEntity as Entity;
+
+    for entity in &mut entities {
+        let Entity::MentionName(mention) = entity else {
+            continue;
+        };
+        let (offset, length, user_id) = (mention.offset, mention.length, mention.user_id);
+        let auth = session
+            .peer(PeerId::user_unchecked(user_id))
+            .await
+            .map_err(UiError::internal)?
+            .and_then(|peer| peer.auth())
+            .unwrap_or_default();
+        *entity = input_mention_name_entity(offset, length, user_id, auth.hash());
+    }
+    Ok(entities)
+}
+
+fn input_mention_name_entity(
+    offset: i32,
+    length: i32,
+    user_id: i64,
+    access_hash: i64,
+) -> tl::enums::MessageEntity {
+    tl::types::InputMessageEntityMentionName {
+        offset,
+        length,
+        user_id: tl::enums::InputUser::User(tl::types::InputUser {
+            user_id,
+            access_hash,
+        }),
+    }
+    .into()
 }
 
 /// Sends a regular Telegram poll through `messages.sendMedia` with
@@ -734,9 +786,14 @@ pub async fn poll_vote(
             tl::enums::PollAnswer::InputPollAnswer(_) => None,
         })
         .collect::<Vec<_>>();
+    validate_poll_vote_options(
+        options,
+        answers.len(),
+        poll.raw.multiple_choice,
+        poll.raw.revoting_disabled,
+    )?;
     let picked = options
         .iter()
-        .filter(|index| **index < answers.len())
         .map(|index| answers[*index].clone())
         .collect::<Vec<_>>();
     handles
@@ -760,6 +817,40 @@ pub async fn poll_vote(
     Ok(message_row(&fresh, peer_id))
 }
 
+fn validate_poll_vote_options(
+    options: &[usize],
+    answer_count: usize,
+    multiple_choice: bool,
+    revoting_disabled: bool,
+) -> Result<(), UiError> {
+    if options.iter().any(|index| *index >= answer_count) {
+        return Err(UiError::new(
+            "POLL_OPTION_INVALID",
+            "poll answer is not available",
+        ));
+    }
+    let unique_options = options.iter().copied().collect::<std::collections::HashSet<_>>();
+    if unique_options.len() != options.len() {
+        return Err(UiError::new(
+            "POLL_OPTION_DUPLICATE",
+            "poll answers must be unique",
+        ));
+    }
+    if !multiple_choice && options.len() > 1 {
+        return Err(UiError::new(
+            "POLL_OPTIONS_INVALID",
+            "this poll accepts only one answer",
+        ));
+    }
+    if options.is_empty() && revoting_disabled {
+        return Err(UiError::new(
+            "POLL_REVOTING_DISABLED",
+            "this poll does not allow retracting a vote",
+        ));
+    }
+    Ok(())
+}
+
 fn scheduled_message_row(
     id: i32,
     peer_id: i64,
@@ -779,8 +870,10 @@ fn scheduled_message_row(
         date,
         text: text.to_owned(),
         kind: "text".into(),
+        sticker_emoji: String::new(),
         special_media: None,
         outgoing: true,
+        protected: false,
         edited: false,
         send_state: cache::SendState::Sent,
         image_w: 0,
@@ -1542,6 +1635,9 @@ fn no_file() -> UiError {
 pub struct PeerInfo {
     pub id: i64,
     pub kind: String,
+    /// Megagroups use Telegram's channel transport but have a member list.
+    #[serde(default)]
+    pub is_group: bool,
     pub title: String,
     pub photo_id: Option<String>,
     pub username: Option<String>,
@@ -1558,6 +1654,10 @@ pub struct PeerInfo {
     pub invite_link: Option<String>,
     pub muted: bool,
     pub can_manage: bool,
+    /// Whether Telegram's cached rights allow the current account to pin
+    /// messages. None means the peer type did not expose enough data.
+    #[serde(default)]
+    pub can_pin_messages: Option<bool>,
     pub verified: bool,
     /// Shared media, files and links in the chat, non-zero counts only.
     pub media: Vec<MediaCount>,
@@ -1619,6 +1719,20 @@ pub async fn bot_commands(tg: &Telegram, peer_id: i64) -> Result<Vec<(String, St
 }
 
 pub async fn peer_info(tg: &Telegram, peer_id: i64) -> Result<PeerInfo, UiError> {
+    peer_info_impl(tg, peer_id, false).await
+}
+
+/// Desktop-parity profile details. Group online counts come from the visible
+/// participant list rather than Telegram's approximate `getOnlines` counter.
+pub async fn desktop_peer_info(tg: &Telegram, peer_id: i64) -> Result<PeerInfo, UiError> {
+    peer_info_impl(tg, peer_id, true).await
+}
+
+async fn peer_info_impl(
+    tg: &Telegram,
+    peer_id: i64,
+    desktop_presence: bool,
+) -> Result<PeerInfo, UiError> {
     let handles = tg.handles().await?;
     let peer_ref = resolve_peer(&handles, peer_id).await?;
     let peer = handles.client.resolve_peer(peer_ref).await?;
@@ -1692,7 +1806,9 @@ pub async fn peer_info(tg: &Telegram, peer_id: i64) -> Result<PeerInfo, UiError>
     };
 
     if peer_ref.id.kind() != PeerKind::User {
-        extra.online = onlines(&handles, &peer_ref).await;
+        if !desktop_presence {
+            extra.online = onlines(&handles, &peer_ref).await;
+        }
     }
 
     // Counters are a nicety: a failure leaves the sections out.
@@ -1719,6 +1835,7 @@ pub async fn peer_info(tg: &Telegram, peer_id: i64) -> Result<PeerInfo, UiError>
     Ok(PeerInfo {
         id: peer_id,
         kind: summary.kind,
+        is_group: summary.is_group,
         title: summary.title,
         photo_id: summary.photo_id,
         username: peer.username().map(str::to_owned),
@@ -1739,9 +1856,149 @@ pub async fn peer_info(tg: &Telegram, peer_id: i64) -> Result<PeerInfo, UiError>
             Peer::Channel(channel) => channel.raw.creator || channel.raw.admin_rights.is_some(),
             _ => false,
         },
+        can_pin_messages: peer_pin_messages_permission(&peer, unix_now()),
         verified: summary.verified,
         media,
     })
+}
+
+fn peer_pin_messages_permission(peer: &Peer, now: i64) -> Option<bool> {
+    use tl::enums::Chat as ChatType;
+
+    let permission = |creator: bool,
+                      admin_rights: Option<&tl::enums::ChatAdminRights>,
+                      current: Option<&tl::enums::ChatBannedRights>,
+                      defaults: Option<&tl::enums::ChatBannedRights>| {
+        if creator {
+            Some(true)
+        } else if let Some(rights) = admin_rights {
+            Some(matches!(rights, tl::enums::ChatAdminRights::Rights(rights) if rights.pin_messages))
+        } else {
+            Some(member_can_pin_messages(current, defaults, now))
+        }
+    };
+
+    match peer {
+        Peer::Group(group) => match &group.raw {
+            ChatType::Chat(raw) => Some(if raw.creator {
+                true
+            } else if let Some(rights) = &raw.admin_rights {
+                matches!(rights, tl::enums::ChatAdminRights::Rights(rights) if rights.pin_messages)
+            } else {
+                member_can_pin_messages(None, raw.default_banned_rights.as_ref(), now)
+            }),
+            ChatType::Channel(raw) => permission(
+                raw.creator,
+                raw.admin_rights.as_ref(),
+                raw.banned_rights.as_ref(),
+                raw.default_banned_rights.as_ref(),
+            ),
+            ChatType::Forbidden(_) | ChatType::ChannelForbidden(_) => None,
+            _ => None,
+        },
+        // Broadcast channels keep the existing posting-rights gate; this
+        // capability is only used to refine group and supergroup pinning.
+        Peer::Channel(_) => None,
+        Peer::Community(community) => permission(
+            community.raw.creator,
+            community.raw.admin_rights.as_ref(),
+            None,
+            community.raw.default_banned_rights.as_ref(),
+        ),
+        Peer::User(_) => None,
+    }
+}
+
+fn member_can_pin_messages(
+    current: Option<&tl::enums::ChatBannedRights>,
+    defaults: Option<&tl::enums::ChatBannedRights>,
+    now: i64,
+) -> bool {
+    !has_banned_right(current, now, |rights| rights.pin_messages)
+        && !has_banned_right(defaults, now, |rights| rights.pin_messages)
+}
+
+/// Online member count shown by Telegram Desktop in a small group or
+/// megagroup. `None` means the member list is unavailable/too large, or that
+/// its only online member is the account itself.
+pub async fn desktop_group_onlines(
+    tg: &Telegram,
+    peer_id: i64,
+) -> Result<Option<i32>, UiError> {
+    let handles = tg.handles().await?;
+    let peer_ref = resolve_peer(&handles, peer_id).await?;
+    let peer = handles.client.resolve_peer(peer_ref).await?;
+
+    match &peer {
+        Peer::Group(group) => match &group.raw {
+            tl::enums::Chat::Chat(chat)
+                if !chat.left && !chat.deactivated && chat.migrated_to.is_none() => {}
+            tl::enums::Chat::Channel(channel) if channel.megagroup => {}
+            _ => return Ok(None),
+        },
+        Peer::Channel(channel) if channel.raw.megagroup && !channel.raw.broadcast => {}
+        _ => return Ok(None),
+    }
+
+    if peer_ref.id.kind() == PeerKind::Channel {
+        let request = tl::functions::channels::GetFullChannel {
+            channel: (&peer_ref).into(),
+        };
+        let Ok(tl::enums::messages::ChatFull::Full(full)) = handles.client.invoke(&request).await else {
+            return Ok(None);
+        };
+        let tl::enums::ChatFull::ChannelFull(full) = full.full_chat else {
+            return Ok(None);
+        };
+        if !full.can_view_participants
+            || full
+                .participants_count
+                .is_none_or(|count| count as usize > DESKTOP_CHAT_SIZE_MAX)
+        {
+            return Ok(None);
+        }
+    }
+
+    let mut participants = handles.client.iter_participants(peer_ref);
+    let total = match participants.total().await {
+        Ok(total) => total,
+        Err(_) => return Ok(None),
+    };
+    if total == 0 || total > DESKTOP_CHAT_SIZE_MAX {
+        return Ok(None);
+    }
+
+    let now = unix_timestamp();
+    let mut online = 0_i32;
+    let mut self_online = false;
+    let mut fetched = 0;
+    loop {
+        let participant = match participants.next().await {
+            Ok(Some(participant)) => participant,
+            Ok(None) => break,
+            Err(_) => return Ok(None),
+        };
+        fetched += 1;
+        if let tl::enums::UserStatus::Online(status) = participant.user.status()
+            && presence_is_active(status.expires, now)
+        {
+            online += 1;
+            self_online |= participant.user.is_self();
+        }
+    }
+    if fetched != total {
+        return Ok(None);
+    }
+
+    Ok(desktop_online_display_count(online, self_online))
+}
+
+fn presence_is_active(expires: i32, now: i64) -> bool {
+    i64::from(expires) > now
+}
+
+fn desktop_online_display_count(online: i32, self_online: bool) -> Option<i32> {
+    (online > 0 && !(online == 1 && self_online)).then_some(online)
 }
 
 /// Profile details that only some kinds of chat have.
@@ -1775,6 +2032,30 @@ fn no_picture() -> UiError {
 
 fn path_string(path: PathBuf) -> String {
     path.to_string_lossy().into_owned()
+}
+
+#[cfg(test)]
+mod desktop_presence_tests {
+    use super::{desktop_online_display_count, presence_is_active};
+
+    #[test]
+    fn desktop_count_hides_empty_and_self_only() {
+        assert_eq!(desktop_online_display_count(0, false), None);
+        assert_eq!(desktop_online_display_count(1, true), None);
+    }
+
+    #[test]
+    fn desktop_count_includes_self_when_another_member_is_online() {
+        assert_eq!(desktop_online_display_count(2, true), Some(2));
+        assert_eq!(desktop_online_display_count(1, false), Some(1));
+    }
+
+    #[test]
+    fn only_unexpired_online_statuses_are_active() {
+        assert!(presence_is_active(101, 100));
+        assert!(!presence_is_active(100, 100));
+        assert!(!presence_is_active(99, 100));
+    }
 }
 
 /// Turns a dialog ID from the frontend back into something requests can
@@ -1811,16 +2092,21 @@ pub fn display_name(peer: &Peer) -> String {
 }
 
 pub fn peer_summary(peer: Option<&Peer>) -> PeerSummary {
-    let (kind, photo_id) = match peer {
+    let (kind, photo_id, is_group) = match peer {
         // The chat with oneself is "Saved Messages"; the frontend names it.
-        Some(Peer::User(user)) if user.is_self() => ("saved", None),
-        Some(Peer::User(user)) => ("user", user.photo().map(|photo| photo.photo_id)),
-        Some(Peer::Group(group)) => ("group", group.photo().map(|photo| photo.photo_id)),
-        Some(Peer::Channel(channel)) => ("channel", channel.photo().map(|photo| photo.photo_id)),
-        _ => ("group", None),
+        Some(Peer::User(user)) if user.is_self() => ("saved", None, false),
+        Some(Peer::User(user)) => ("user", user.photo().map(|photo| photo.photo_id), false),
+        Some(Peer::Group(group)) => ("group", group.photo().map(|photo| photo.photo_id), true),
+        Some(Peer::Channel(channel)) => (
+            "channel",
+            channel.photo().map(|photo| photo.photo_id),
+            !channel.raw.broadcast,
+        ),
+        _ => ("group", None, true),
     };
     PeerSummary {
         kind: kind.to_owned(),
+        is_group,
         title: match (kind, peer) {
             ("saved", _) | (_, None) => String::new(),
             (_, Some(peer)) => display_name(peer),
@@ -1884,12 +2170,7 @@ fn dialog_row(dialog: &Dialog) -> DialogRow {
         Peer::User(user) if !user.is_self() && !user.is_bot() => Some(presence(user.status())),
         _ => None,
     };
-    let can_post = match dialog.peer() {
-        Peer::Channel(channel) if !channel.raw.megagroup => {
-            channel.admin_rights().is_some_and(|rights| rights.post_messages)
-        }
-        _ => true,
-    };
+    let (can_post, can_send_text, can_send_media) = dialog_send_permissions(dialog.peer(), unix_now());
     let summary = peer_summary(Some(dialog.peer()));
     let is_saved = summary.kind == "saved";
     let last = dialog.last_message.as_ref();
@@ -1926,7 +2207,101 @@ fn dialog_row(dialog: &Dialog) -> DialogRow {
         bot,
         presence,
         can_post,
+        can_send_text,
+        can_send_media,
     }
+}
+
+/// Telegram can ban plain text while still allowing media. Keep the general
+/// `can_post` capability separate so existing clients don't hide attachments.
+fn dialog_send_permissions(peer: &Peer, now: i64) -> (bool, bool, bool) {
+    use tl::enums::Chat as ChatType;
+
+    let (current, defaults, privileged) = match peer {
+        Peer::Channel(channel) => {
+            let can_post = channel.raw.creator
+                || channel.admin_rights().is_some_and(|rights| rights.post_messages);
+            return (can_post, can_post, can_post);
+        }
+        Peer::Group(group) => match &group.raw {
+            ChatType::Chat(chat) => (
+                None,
+                chat.default_banned_rights.as_ref(),
+                chat.creator || chat.admin_rights.is_some(),
+            ),
+            ChatType::Channel(channel) => (
+                channel.banned_rights.as_ref(),
+                channel.default_banned_rights.as_ref(),
+                channel.creator || channel.admin_rights.is_some(),
+            ),
+            ChatType::Forbidden(_) | ChatType::ChannelForbidden(_) => return (false, false, false),
+            _ => return (true, true, true),
+        },
+        Peer::Community(community) => (
+            None,
+            community.raw.default_banned_rights.as_ref(),
+            community.raw.creator || community.raw.admin_rights.is_some(),
+        ),
+        Peer::User(_) => return (true, true, true),
+    };
+    send_permissions_from_banned_rights(current, defaults, privileged, now)
+}
+
+fn send_permissions_from_banned_rights(
+    current: Option<&tl::enums::ChatBannedRights>,
+    defaults: Option<&tl::enums::ChatBannedRights>,
+    privileged: bool,
+    now: i64,
+) -> (bool, bool, bool) {
+    if privileged {
+        return (true, true, true);
+    }
+
+    let banned = |flag: fn(&tl::types::ChatBannedRights) -> bool| {
+        has_banned_right(current, now, flag) || has_banned_right(defaults, now, flag)
+    };
+    let blocked_all = banned(|rights| rights.send_messages);
+    let can_send_text = !blocked_all && !banned(|rights| rights.send_plain);
+    let can_send_media = !blocked_all
+        && !banned(|rights| rights.send_media)
+        && [
+            banned(|rights| rights.send_photos),
+            banned(|rights| rights.send_videos),
+            banned(|rights| rights.send_roundvideos),
+            banned(|rights| rights.send_audios),
+            banned(|rights| rights.send_voices),
+            banned(|rights| rights.send_docs),
+            banned(|rights| rights.send_stickers),
+            banned(|rights| rights.send_gifs),
+            banned(|rights| rights.send_polls),
+        ]
+        .into_iter()
+        .any(|blocked| !blocked);
+    (can_send_text || can_send_media, can_send_text, can_send_media)
+}
+
+fn has_banned_right(
+    rights: Option<&tl::enums::ChatBannedRights>,
+    now: i64,
+    flag: fn(&tl::types::ChatBannedRights) -> bool,
+) -> bool {
+    match rights {
+        Some(tl::enums::ChatBannedRights::Rights(rights)) => {
+            banned_rights_active(rights.until_date, now) && flag(rights)
+        }
+        None => false,
+    }
+}
+
+fn banned_rights_active(until_date: i32, now: i64) -> bool {
+    until_date == 0 || i64::from(until_date) > now
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
 }
 
 /// A chat folder, with the rules official clients use to fill it.
@@ -2623,9 +2998,9 @@ pub async fn peer_presence(tg: &Telegram, peer_id: i64) -> Result<Option<Presenc
 pub fn message_row(message: &Message, peer_id: i64) -> MessageRow {
     let info = media::describe(message);
     let (image_w, image_h) = info
-        .image
-        .as_ref()
-        .map_or((0, 0), |image| (image.width, image.height));
+        .dimensions
+        .or_else(|| info.image.as_ref().map(|image| (image.width, image.height)))
+        .unwrap_or((0, 0));
     MessageRow {
         id: message.id(),
         peer_id,
@@ -2646,8 +3021,10 @@ pub fn message_row(message: &Message, peer_id: i64) -> MessageRow {
         date: message.date().as_second(),
         text: service::text(message).unwrap_or_else(|| message.text().to_owned()),
         kind: info.kind.to_owned(),
+        sticker_emoji: media::sticker_emoji(message),
         special_media: special_media_details(message),
         outgoing: message.outgoing(),
+        protected: matches!(&message.raw, tl::enums::Message::Message(raw) if raw.noforwards),
         // Telegram also stamps an edit date for changes it marks hidden
         // (reactions, for one); official clients do not say "edited" then.
         edited: message.edit_date().is_some() && !message.edit_hide(),
@@ -2961,5 +3338,152 @@ mod reactions_tests {
         raw.recent_reactions = None;
         let peers = reaction_peers(Some(&reactions), &[], &[]);
         assert!(peers.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod mention_tests {
+    use super::{input_mention_name_entity, tl};
+
+    #[test]
+    fn send_as_mention_resolves_to_input_entity_with_the_user_access_hash() {
+        let entity = input_mention_name_entity(4, 3, 123, 456);
+        let tl::enums::MessageEntity::InputMessageEntityMentionName(entity) = entity else {
+            panic!("expected InputMessageEntityMentionName");
+        };
+        assert_eq!((entity.offset, entity.length), (4, 3));
+        assert!(matches!(
+            &entity.user_id,
+            tl::enums::InputUser::User(user)
+                if user.user_id == 123 && user.access_hash == 456
+        ));
+    }
+}
+
+#[cfg(test)]
+mod dialog_permission_tests {
+    use super::{member_can_pin_messages, send_permissions_from_banned_rights, tl};
+
+    fn rights(
+        send_messages: bool,
+        send_plain: bool,
+        send_media: bool,
+        pin_messages: bool,
+        until_date: i32,
+    ) -> tl::enums::ChatBannedRights {
+        tl::types::ChatBannedRights {
+            view_messages: false,
+            send_messages,
+            send_media,
+            send_stickers: false,
+            send_gifs: false,
+            send_games: false,
+            send_inline: false,
+            embed_links: false,
+            send_polls: false,
+            change_info: false,
+            invite_users: false,
+            pin_messages,
+            manage_topics: false,
+            send_photos: false,
+            send_videos: false,
+            send_roundvideos: false,
+            send_audios: false,
+            send_voices: false,
+            send_docs: false,
+            send_plain,
+            edit_rank: false,
+            send_reactions: false,
+            manage_linked_peers: false,
+            until_date,
+        }
+        .into()
+    }
+
+    #[test]
+    fn group_pin_permission_respects_current_and_default_bans() {
+        let default_ban = rights(false, false, false, true, 200);
+        assert!(!member_can_pin_messages(None, Some(&default_ban), 100));
+
+        let expired_ban = rights(false, false, false, true, 99);
+        assert!(member_can_pin_messages(Some(&expired_ban), None, 100));
+
+        let current_ban = rights(false, false, false, true, 200);
+        assert!(!member_can_pin_messages(Some(&current_ban), None, 100));
+    }
+
+    #[test]
+    fn plain_text_ban_keeps_media_available_and_expires() {
+        let ban = rights(false, true, false, false, 2_000);
+        assert_eq!(
+            send_permissions_from_banned_rights(Some(&ban), None, false, 1_000),
+            (true, false, true),
+        );
+        assert_eq!(
+            send_permissions_from_banned_rights(Some(&ban), None, false, 2_000),
+            (true, true, true),
+        );
+
+        let permanent = rights(false, true, false, false, 0);
+        assert_eq!(
+            send_permissions_from_banned_rights(None, Some(&permanent), false, 1_000),
+            (true, false, true),
+        );
+    }
+
+    #[test]
+    fn global_send_ban_blocks_text_and_media_but_admin_bypasses_it() {
+        let ban = rights(true, false, false, false, 2_000);
+        assert_eq!(
+            send_permissions_from_banned_rights(Some(&ban), None, false, 1_000),
+            (false, false, false),
+        );
+        assert_eq!(
+            send_permissions_from_banned_rights(Some(&ban), None, true, 1_000),
+            (true, true, true),
+        );
+    }
+
+    #[test]
+    fn media_ban_does_not_disable_plain_text() {
+        let ban = rights(false, false, true, false, 2_000);
+        assert_eq!(
+            send_permissions_from_banned_rights(Some(&ban), None, false, 1_000),
+            (true, true, false),
+        );
+    }
+}
+
+#[cfg(test)]
+mod poll_vote_validation_tests {
+    use super::validate_poll_vote_options;
+
+    #[test]
+    fn rejects_invalid_duplicate_and_multiple_answers_on_single_choice_polls() {
+        assert_eq!(
+            validate_poll_vote_options(&[3], 3, true, false).unwrap_err().code,
+            "POLL_OPTION_INVALID"
+        );
+        assert_eq!(
+            validate_poll_vote_options(&[1, 1], 3, true, false).unwrap_err().code,
+            "POLL_OPTION_DUPLICATE"
+        );
+        assert_eq!(
+            validate_poll_vote_options(&[0, 1], 3, false, false)
+                .unwrap_err()
+                .code,
+            "POLL_OPTIONS_INVALID"
+        );
+    }
+
+    #[test]
+    fn empty_vote_is_allowed_only_when_revoting_is_enabled() {
+        assert!(validate_poll_vote_options(&[], 3, true, false).is_ok());
+        assert_eq!(
+            validate_poll_vote_options(&[], 3, true, true)
+                .unwrap_err()
+                .code,
+            "POLL_REVOTING_DISABLED"
+        );
     }
 }

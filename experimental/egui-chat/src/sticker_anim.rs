@@ -12,8 +12,9 @@
 //!    blocks on a render, and a per-sticker LRU keeps up to 64 decoded
 //!    frames or 16 MiB (whichever fills first) so loop passes replay from
 //!    the cache instead of re-rendering.
-//! 3. At most [`ACTIVE_LIMIT`] stickers animate at once; the rest — and any
-//!    sticker whose fetch, parse or render fails — keep the static preview.
+//! 3. At most [`ACTIVE_LIMIT`] stickers animate at once. A one-slot round
+//!    robin promotes visible waiters without bursts of worker creation; any
+//!    sticker whose fetch, parse or render fails keeps the static preview.
 //!    The first failure is logged once, then things fail quietly.
 //!
 //! Custom emoji ride the same machinery ([`emoji_frame`]): one document id,
@@ -44,6 +45,10 @@ use oxigram_core::tg::Telegram;
 
 /// Stickers animating at the same time; beyond this the static preview stays.
 const ACTIVE_LIMIT: usize = 6;
+/// A visible sticker gets a worker slot for this long before the scheduler
+/// offers it to the next visible waiter.
+const ACTIVE_SLICE: Duration = Duration::from_secs(1);
+const VISIBLE_GRACE: Duration = Duration::from_millis(250);
 /// Playback never exceeds 30 fps even when the sticker declares more.
 const FPS_CAP: f64 = 30.0;
 /// Rendered frames awaiting upload per sticker; the oldest is dropped first.
@@ -62,9 +67,6 @@ const FRAME_CACHE_BYTES: usize = 16 * 1024 * 1024;
 const FRAME_CACHE_FRAMES_INLINE: usize = 256;
 /// A sticker nobody has painted for this long stops animating.
 const IDLE_SHUTDOWN: Duration = Duration::from_secs(10);
-/// A sticker demoted by the active limit waits this long for another slot,
-/// so two always-visible stickers do not thrash over one.
-const DEMOTION_COOLDOWN: Duration = Duration::from_secs(3);
 /// Longest side we ever render at, in physical pixels.
 const MAX_RENDER_SIDE: u32 = 512;
 /// Longest side of a history sticker in points (`bubble.rs` clamps to 220).
@@ -105,6 +107,10 @@ struct Player {
     failed: bool,
     /// Set while a demoted sticker waits for an active slot.
     demoted_until: Option<Instant>,
+    /// Time it entered the visible waiting queue, for stable round-robin order.
+    waiting_since: Option<Instant>,
+    /// Start time of the current worker lease, for fair slot rotation.
+    active_since: Option<Instant>,
     /// Worker side, present while a worker thread renders.
     worker: Option<Arc<Worker>>,
     /// Last uploaded frame texture and its number.
@@ -236,6 +242,7 @@ struct Manager {
     standard: HashMap<String, Arc<ComposerMedia>>,
     pack_pending: bool,
     retry_pack: Option<Instant>,
+    last_rotation: Instant,
 }
 
 static MANAGER: OnceLock<Mutex<Manager>> = OnceLock::new();
@@ -258,6 +265,7 @@ fn manager() -> &'static Mutex<Manager> {
             standard: HashMap::new(),
             pack_pending: false,
             retry_pack: None,
+            last_rotation: Instant::now(),
         })
     })
 }
@@ -454,7 +462,6 @@ fn frame(ctx: &Context, key: Key, source: Source, side: f32) -> Option<TextureHa
     let mut animating = false;
     {
         let mut manager = manager().lock().unwrap();
-        sweep(&mut manager, now);
         if let Some(player) = manager.players.get_mut(&key) {
             player.last_seen = now;
         } else {
@@ -466,6 +473,8 @@ fn frame(ctx: &Context, key: Key, source: Source, side: f32) -> Option<TextureHa
                     fetching: false,
                     failed: false,
                     demoted_until: None,
+                    waiting_since: Some(now),
+                    active_since: None,
                     worker: None,
                     texture: None,
                     rendered_at: (0, 0),
@@ -473,11 +482,24 @@ fn frame(ctx: &Context, key: Key, source: Source, side: f32) -> Option<TextureHa
                 },
             );
         }
+        let admitted = sweep(&mut manager, now);
         let telegram = manager.telegram.clone();
         let io = manager.io.clone();
+        let occupied_slots = manager
+            .players
+            .values()
+            .filter(|player| player.worker.is_some() || player.fetching)
+            .count();
         let player = manager.players.get_mut(&key).unwrap();
         if !player.failed {
-            start_if_needed(player, wanted, ctx.clone(), telegram, io);
+            if occupied_slots < ACTIVE_LIMIT
+                && (player.worker.is_some()
+                    || player.fetching
+                    || player.waiting_since.is_none()
+                    || admitted == Some(key))
+            {
+                start_if_needed(player, wanted, ctx.clone(), telegram, io);
+            }
             collect(ctx, player, &mut texture, &mut repaint_after);
             animating = player.worker.is_some();
         }
@@ -495,14 +517,14 @@ fn frame(ctx: &Context, key: Key, source: Source, side: f32) -> Option<TextureHa
     texture
 }
 
-/// Retires stickers nobody painted lately and keeps the actively rendering
-/// set at or under [`ACTIVE_LIMIT`] (idle ones first).
+/// Retires idle stickers, enforces the worker budget and rotates one slot to
+/// the oldest visible waiter at a time.
 // Keep retiring invisible players even when the last panel or chat closed.
 pub fn retire_idle() {
     sweep(&mut manager().lock().unwrap(), Instant::now());
 }
 
-fn sweep(manager: &mut Manager, now: Instant) {
+fn sweep(manager: &mut Manager, now: Instant) -> Option<Key> {
     let stale: Vec<Key> = manager
         .players
         .iter()
@@ -520,23 +542,64 @@ fn sweep(manager: &mut Manager, now: Instant) {
         .players
         .iter()
         .filter(|(_, player)| player.worker.is_some())
-        .map(|(key, player)| (*key, player.last_seen))
+        .map(|(key, player)| (*key, player.active_since.unwrap_or(player.last_seen)))
         .collect();
-    if active.len() <= ACTIVE_LIMIT {
-        return;
+    active.sort_by_key(|(_, since)| *since);
+    while active.len() > ACTIVE_LIMIT {
+        let (key, _) = active.remove(0);
+        demote(manager, key, now);
     }
-    active.sort_by_key(|(_, seen)| *seen);
-    let demote = active.len() - ACTIVE_LIMIT;
-    for (key, _) in active.into_iter().take(demote) {
-        let Some(player) = manager.players.get_mut(&key) else {
-            continue;
-        };
-        if let Some(worker) = player.worker.take() {
-            worker.stop.store(true, Ordering::Relaxed);
+    let waiter = manager
+        .players
+        .iter()
+        .filter(|(_, player)| {
+            player.worker.is_none()
+                && !player.fetching
+                && !player.failed
+                && player.waiting_since.is_some()
+                && player.demoted_until.is_none_or(|until| now >= until)
+                && now.duration_since(player.last_seen) <= VISIBLE_GRACE
+        })
+        .min_by_key(|(_, player)| player.waiting_since)
+        .map(|(key, _)| *key);
+    let occupied = manager
+        .players
+        .values()
+        .filter(|player| player.worker.is_some() || player.fetching)
+        .count();
+    if occupied < ACTIVE_LIMIT {
+        if occupied + 1 == ACTIVE_LIMIT {
+            manager.last_rotation = now;
         }
-        player.texture = None;
-        player.demoted_until = Some(now + DEMOTION_COOLDOWN);
+        return waiter;
     }
+    if occupied != ACTIVE_LIMIT || now.duration_since(manager.last_rotation) < ACTIVE_SLICE {
+        return None;
+    }
+    let Some(waiter) = waiter else { return None };
+    let Some((oldest, _)) = active.first().copied() else {
+        return None;
+    };
+    demote(manager, oldest, now);
+    manager.last_rotation = now;
+    // A new row may be the waiter on this same frame, so its next call gets
+    // the free slot immediately; the old row waits one slice before re-entry.
+    if let Some(player) = manager.players.get_mut(&waiter) {
+        player.waiting_since.get_or_insert(now);
+    }
+    Some(waiter)
+}
+
+fn demote(manager: &mut Manager, key: Key, now: Instant) {
+    let Some(player) = manager.players.get_mut(&key) else {
+        return;
+    };
+    if let Some(worker) = player.worker.take() {
+        worker.stop.store(true, Ordering::Relaxed);
+    }
+    player.active_since = None;
+    player.waiting_since = Some(now);
+    player.demoted_until = Some(now + ACTIVE_SLICE);
 }
 
 /// Kicks off the fetch (or the worker straight away for fixtures), respawns
@@ -558,7 +621,8 @@ fn start_if_needed(
         }
         player.demoted_until = None;
     }
-    if player.worker.is_some() || player.texture.is_some() {
+    let settled_texture = player.texture.is_some() && player.waiting_since.is_none();
+    if player.worker.is_some() || settled_texture {
         if player.rendered_at == wanted {
             return;
         }
@@ -569,6 +633,8 @@ fn start_if_needed(
         if let Some(worker) = player.worker.take() {
             worker.stop.store(true, Ordering::Relaxed);
         }
+        player.active_since = None;
+        player.waiting_since.get_or_insert_with(Instant::now);
     }
     player.rendered_at = wanted;
     let key = player.key;
@@ -586,10 +652,19 @@ fn start_if_needed(
                 done: AtomicBool::new(false),
                 frames: Mutex::new(VecDeque::with_capacity(FRAME_RING)),
             });
+            player.waiting_since = None;
+            player.demoted_until = None;
             player.worker = Some(worker.clone());
-            let _ = std::thread::Builder::new()
+            player.active_since = Some(Instant::now());
+            let spawned = std::thread::Builder::new()
                 .name(format!("sticker-anim-{key:?}"))
                 .spawn(move || run_worker(key, path, wanted, ctx, worker, max_frames));
+            if let Err(error) = spawned {
+                log_once(&format!(
+                    "sticker_anim: {key:?} worker spawn failed: {error}; staying on the static preview"
+                ));
+                mark_failed(player);
+            }
             return;
         }
         Source::Message(peer, id) => (Some((*peer, *id)), None, None),
@@ -605,6 +680,9 @@ fn start_if_needed(
         return;
     };
     player.fetching = true;
+    player.waiting_since = None;
+    player.demoted_until = None;
+    player.active_since = None;
     let (message, panel, emoji) = task;
     io.spawn(async move {
         let outcome = if let Some((peer, id)) = message {
@@ -647,11 +725,17 @@ fn spawn_worker(key: Key, path: PathBuf, size: (u32, u32), ctx: Context, max_fra
         return;
     };
     player.fetching = false;
+    player.waiting_since = None;
+    player.demoted_until = None;
+    player.active_since = Some(Instant::now());
     player.worker = Some(worker.clone());
     drop(manager);
-    let _ = std::thread::Builder::new()
+    if let Err(error) = std::thread::Builder::new()
         .name(format!("sticker-anim-{key:?}"))
-        .spawn(move || run_worker(key, path, size, ctx, worker, max_frames));
+        .spawn(move || run_worker(key, path, size, ctx, worker, max_frames))
+    {
+        fail(key, &format!("worker spawn failed: {error}"));
+    }
 }
 
 fn fail(key: Key, message: &str) {
@@ -660,10 +744,18 @@ fn fail(key: Key, message: &str) {
     ));
     let mut manager = manager().lock().unwrap();
     if let Some(player) = manager.players.get_mut(&key) {
-        player.fetching = false;
-        player.failed = true;
-        player.worker = None;
+        mark_failed(player);
     }
+}
+
+/// Leaves the player on its preview and releases any scheduler slot after a
+/// fetch, decode, render, or worker-start failure.
+fn mark_failed(player: &mut Player) {
+    player.fetching = false;
+    player.failed = true;
+    player.worker = None;
+    player.active_since = None;
+    player.waiting_since = None;
 }
 
 fn log_once(message: &str) {
@@ -704,6 +796,8 @@ fn collect(
     }
     if worker.done.load(Ordering::Acquire) {
         player.worker = None;
+        player.active_since = None;
+        player.waiting_since = None;
     }
     *texture = player.texture.as_ref().map(|(texture, _)| texture.clone());
 }
@@ -977,6 +1071,106 @@ mod tests {
     use super::*;
     use egui::Color32;
 
+    #[test]
+    fn visible_waiters_take_one_worker_slot_in_stable_round_robin_order() {
+        let now = Instant::now();
+        let make_player = |key: Key, active_since, waiting_since| Player {
+            key,
+            source: Source::Fixture(PathBuf::new()),
+            fetching: false,
+            failed: false,
+            demoted_until: None,
+            waiting_since,
+            active_since,
+            worker: active_since.map(|_| {
+                Arc::new(Worker {
+                    stop: AtomicBool::new(false),
+                    done: AtomicBool::new(false),
+                    frames: Mutex::new(VecDeque::new()),
+                })
+            }),
+            texture: None,
+            rendered_at: (64, 64),
+            last_seen: now,
+        };
+        let mut players = HashMap::new();
+        for offset in 0..ACTIVE_LIMIT {
+            players.insert(
+                Key::Fixture(offset as u8),
+                make_player(
+                    Key::Fixture(offset as u8),
+                    Some(now - Duration::from_millis((ACTIVE_LIMIT - offset) as u64)),
+                    None,
+                ),
+            );
+        }
+        players.insert(
+            Key::Fixture(20),
+            make_player(
+                Key::Fixture(20),
+                None,
+                Some(now - Duration::from_secs(2)),
+            ),
+        );
+        players.insert(
+            Key::Fixture(21),
+            make_player(
+                Key::Fixture(21),
+                None,
+                Some(now - Duration::from_secs(1)),
+            ),
+        );
+        let mut manager = Manager {
+            telegram: None,
+            io: None,
+            players,
+            standard: HashMap::new(),
+            pack_pending: false,
+            retry_pack: None,
+            last_rotation: now - ACTIVE_SLICE,
+        };
+
+        assert_eq!(sweep(&mut manager, now), Some(Key::Fixture(20)));
+        assert!(manager.players[&Key::Fixture(0)].worker.is_none());
+        assert!(manager.players[&Key::Fixture(20)].worker.is_none());
+        manager.players.get_mut(&Key::Fixture(20)).unwrap().worker = Some(Arc::new(Worker {
+            stop: AtomicBool::new(false),
+            done: AtomicBool::new(false),
+            frames: Mutex::new(VecDeque::new()),
+        }));
+        {
+            let promoted = manager.players.get_mut(&Key::Fixture(20)).unwrap();
+            promoted.active_since = Some(now);
+            promoted.waiting_since = None;
+        }
+
+        let later = now + ACTIVE_SLICE;
+        for player in manager.players.values_mut() {
+            player.last_seen = later;
+        }
+        assert_eq!(sweep(&mut manager, later), Some(Key::Fixture(21)));
+        assert!(manager.players[&Key::Fixture(1)].worker.is_none());
+        assert!(manager.players[&Key::Fixture(20)].worker.is_some());
+        manager.players.get_mut(&Key::Fixture(21)).unwrap().worker = Some(Arc::new(Worker {
+            stop: AtomicBool::new(false),
+            done: AtomicBool::new(false),
+            frames: Mutex::new(VecDeque::new()),
+        }));
+        {
+            let promoted = manager.players.get_mut(&Key::Fixture(21)).unwrap();
+            promoted.active_since = Some(later);
+            promoted.waiting_since = None;
+        }
+        assert_eq!(
+            manager
+                .players
+                .values()
+                .filter(|player| player.worker.is_some())
+                .count(),
+            ACTIVE_LIMIT
+        );
+    }
+
     const LOTTIE: &str = r##"{
       "v": "5.7.4", "fr": 60, "ip": 0, "op": 120, "w": 256, "h": 256, "nm": "t",
       "layers": [
@@ -1039,6 +1233,8 @@ mod tests {
             fetching: false,
             failed: false,
             demoted_until: None,
+            waiting_since: None,
+            active_since: Some(Instant::now()),
             worker: Some(worker),
             texture: None,
             rendered_at: (64, 64),
@@ -1074,6 +1270,8 @@ mod tests {
             fetching: false,
             failed: false,
             demoted_until: None,
+            waiting_since: None,
+            active_since: Some(Instant::now()),
             worker: Some(worker),
             texture: None,
             rendered_at: (32, 32),
@@ -1090,6 +1288,36 @@ mod tests {
         player.source = Source::Fixture(PathBuf::new());
         start_if_needed(&mut player, (32, 32), ctx, None, None);
         assert!(player.worker.is_none());
+    }
+
+    #[test]
+    fn worker_start_failure_releases_the_active_slot_and_keeps_preview_state() {
+        let now = Instant::now();
+        let mut player = Player {
+            key: Key::Fixture(0),
+            source: Source::Fixture(PathBuf::new()),
+            fetching: false,
+            failed: false,
+            demoted_until: None,
+            waiting_since: None,
+            active_since: Some(now),
+            worker: Some(Arc::new(Worker {
+                stop: AtomicBool::new(false),
+                done: AtomicBool::new(false),
+                frames: Mutex::new(VecDeque::new()),
+            })),
+            texture: None,
+            rendered_at: (64, 64),
+            last_seen: now,
+        };
+
+        mark_failed(&mut player);
+
+        assert!(player.failed);
+        assert!(!player.fetching);
+        assert!(player.worker.is_none());
+        assert!(player.active_since.is_none());
+        assert!(player.waiting_since.is_none());
     }
 
     #[test]

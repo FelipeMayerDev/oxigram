@@ -28,6 +28,10 @@ fn user_interface_scale_id() -> Id {
     Id::unique("oxigram-user-interface-scale")
 }
 
+fn classic_night_theme_id() -> Id {
+    Id::unique("oxigram-classic-night-theme")
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Theme {
@@ -641,6 +645,9 @@ pub struct PhotoMenuStyle {
     pub text: Color32,
     #[serde(deserialize_with = "color")]
     pub muted: Color32,
+    /// Base tint for message-menu action glyphs; distinct from muted helper text.
+    #[serde(deserialize_with = "color")]
+    pub icon: Color32,
     #[serde(deserialize_with = "color")]
     pub accent: Color32,
     #[serde(deserialize_with = "color")]
@@ -648,6 +655,8 @@ pub struct PhotoMenuStyle {
     #[serde(deserialize_with = "color")]
     pub reactions_fill: Color32,
     pub width: f32,
+    /// Compact width used by the classic V1 message context menu.
+    pub compact_width: f32,
     pub row_height: f32,
     pub reaction_size: f32,
     pub corner_radius: u8,
@@ -907,10 +916,12 @@ pub const DEFAULT_THEME: Theme = Theme {
         hover: Color32::from_rgb(0x20, 0x2B, 0x36),
         text: Color32::from_rgb(0xF5, 0xF5, 0xF5),
         muted: Color32::from_rgb(0x6C, 0x78, 0x83),
+        icon: Color32::from_rgb(0xB9, 0xC4, 0xCE),
         accent: Color32::from_rgb(0x6A, 0xB3, 0xF3),
         danger: Color32::from_rgb(0xEC, 0x39, 0x42),
         reactions_fill: Color32::from_rgb(0x24, 0x2F, 0x3D),
         width: 248.0,
+        compact_width: 218.0,
         row_height: 34.0,
         reaction_size: 29.0,
         corner_radius: 10,
@@ -1092,10 +1103,12 @@ pub const LIGHT_THEME: Theme = Theme {
         hover: Color32::from_rgb(0xF1, 0xF1, 0xF1),
         text: Color32::from_rgb(0x00, 0x00, 0x00),
         muted: Color32::from_rgb(0x99, 0x99, 0x99),
+        icon: Color32::from_rgb(0x80, 0x88, 0x90),
         accent: Color32::from_rgb(0x3D, 0x8E, 0xE7),
         danger: Color32::from_rgb(0xD1, 0x4E, 0x4E),
         reactions_fill: Color32::from_rgb(0xF2, 0xF4, 0xF5),
         width: 248.0,
+        compact_width: 218.0,
         row_height: 34.0,
         reaction_size: 29.0,
         corner_radius: 10,
@@ -1193,6 +1206,28 @@ pub fn resolve_theme(night: bool, visual_v2: bool) -> Theme {
     }
 }
 
+/// Replaces Classic's night-only colors with the light palette while keeping
+/// dimensions and timing customizations from `theme.json`.
+fn apply_light_palette(theme: &mut Theme) {
+    theme.colors = LIGHT_THEME.colors;
+    theme.tooltip.background = LIGHT_THEME.tooltip.background;
+    theme.tooltip.border = LIGHT_THEME.tooltip.border;
+
+    theme.photo_menu.background = LIGHT_THEME.photo_menu.background;
+    theme.photo_menu.border = LIGHT_THEME.photo_menu.border;
+    theme.photo_menu.hover = LIGHT_THEME.photo_menu.hover;
+    theme.photo_menu.text = LIGHT_THEME.photo_menu.text;
+    theme.photo_menu.muted = LIGHT_THEME.photo_menu.muted;
+    theme.photo_menu.accent = LIGHT_THEME.photo_menu.accent;
+    theme.photo_menu.danger = LIGHT_THEME.photo_menu.danger;
+    theme.photo_menu.reactions_fill = LIGHT_THEME.photo_menu.reactions_fill;
+
+    theme.sidebar_icons.archive_avatar = LIGHT_THEME.sidebar_icons.archive_avatar;
+    theme.sidebar_icons.saved_avatar_top = LIGHT_THEME.sidebar_icons.saved_avatar_top;
+    theme.sidebar_icons.saved_avatar_bottom = LIGHT_THEME.sidebar_icons.saved_avatar_bottom;
+    theme.sidebar_icons.glyph = LIGHT_THEME.sidebar_icons.glyph;
+}
+
 /// Hot-swaps between Classic v1 (`false`) and Visual v2 (`true`), preserving
 /// the active night/day mode and user interface scale preference.
 pub fn set_visual_v2(ctx: &Context, enabled: bool) {
@@ -1209,9 +1244,33 @@ pub fn set_visual_v2(ctx: &Context, enabled: bool) {
 
 /// Hot-swaps the palette between the night and day themes. Both `visual_v2`
 /// and the user interface scale preference are carried over.
-pub fn set_night(ctx: &Context, night: bool) {
-    ctx.data_mut(|data| data.insert_temp(night_mode_id(), night));
-    let mut theme = resolve_theme(night, is_visual_v2(ctx));
+pub fn set_night(ctx: &Context, night_mode: bool) {
+    let visual_v2 = is_visual_v2(ctx);
+    let previous = current(ctx);
+    if !visual_v2 && night(ctx) {
+        ctx.data_mut(|data| data.insert_temp(classic_night_theme_id(), previous));
+    }
+    ctx.data_mut(|data| data.insert_temp(night_mode_id(), night_mode));
+    let mut theme = resolve_theme(night_mode, visual_v2);
+    if !visual_v2 {
+        if night_mode {
+            if let Some(classic_night) =
+                ctx.data(|data| data.get_temp::<Theme>(classic_night_theme_id()))
+            {
+                theme = classic_night;
+            }
+        } else {
+            // `theme.json` customizes Classic's night tokens. Carry its shared
+            // geometry and typography through the light palette, then restore
+            // the full custom theme when night mode is enabled again.
+            theme.metrics = previous.metrics;
+            theme.typography = previous.typography;
+            theme.tooltip = previous.tooltip;
+            theme.photo_menu = previous.photo_menu;
+            theme.sidebar_icons = previous.sidebar_icons;
+            apply_light_palette(&mut theme);
+        }
+    }
     if let Some(scale) = ctx.data(|data| data.get_temp::<u32>(user_interface_scale_id())) {
         theme.metrics.interface_scale = scale;
     }
@@ -1304,6 +1363,11 @@ impl Watcher {
         self.observed = Some(observed);
         match theme {
             Ok(mut theme) => {
+                // Keep a copy of the file's complete Classic theme so a later
+                // light-to-night toggle can restore its custom night palette.
+                ctx.data_mut(|data| {
+                    data.insert_temp(classic_night_theme_id(), theme);
+                });
                 if let Some(scale) =
                     ctx.data(|data| data.get_temp::<u32>(user_interface_scale_id()))
                 {
@@ -1314,10 +1378,7 @@ impl Watcher {
                 // matching const. Color edits in the file only apply while
                 // night mode is on.
                 if !night(ctx) {
-                    theme.colors = LIGHT_THEME.colors;
-                    theme.tooltip = LIGHT_THEME.tooltip;
-                    theme.photo_menu = LIGHT_THEME.photo_menu;
-                    theme.sidebar_icons = LIGHT_THEME.sidebar_icons;
+                    apply_light_palette(&mut theme);
                 }
                 ctx.data_mut(|data| {
                     data.insert_temp(Id::NULL, theme);
@@ -1338,6 +1399,7 @@ impl Theme {
         let metrics = self.metrics;
         for (name, value) in [
             ("photo_menu.width", photo_menu.width),
+            ("photo_menu.compact_width", photo_menu.compact_width),
             ("photo_menu.row_height", photo_menu.row_height),
             ("photo_menu.reaction_size", photo_menu.reaction_size),
             (
@@ -1390,8 +1452,11 @@ impl Theme {
                 "metrics.interface_scale deve usar uma escala suportada entre 75 e 300%.".into(),
             );
         }
-        if photo_menu.padding < 0 || photo_menu.width <= f32::from(photo_menu.padding) * 2.0 {
-            return Err("photo_menu.padding deve caber na largura do menu.".into());
+        if photo_menu.padding < 0
+            || photo_menu.width <= f32::from(photo_menu.padding) * 2.0
+            || photo_menu.compact_width <= f32::from(photo_menu.padding) * 2.0
+        {
+            return Err("photo_menu.padding deve caber nas larguras do menu.".into());
         }
         Ok(self)
     }
@@ -1446,11 +1511,68 @@ mod tests {
     }
 
     #[test]
+    fn watcher_keeps_light_palette_and_restores_custom_night_theme() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("theme.json");
+        std::fs::write(
+            &path,
+            serde_json::json!({
+                "colors": {"windowBg": "#0c2238"},
+                "metrics": {"dialog_row_height": 61.0},
+                "typography": {"message": 19.0},
+                "tooltip": {
+                    "background": "#010203", "border": "#040506",
+                    "corner_radius": 8, "delay_ms": 900
+                },
+                "photo_menu": {
+                    "background": "#112233", "width": 277.0, "row_height": 48.0
+                },
+                "sidebar_icons": {"glyph": "#111111", "special_avatar_radius": 26.0}
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let ctx = Context::default();
+        set_night(&ctx, false);
+        let mut watcher = Watcher {
+            path,
+            next_check: Instant::now(),
+            observed: None,
+        };
+        watcher.poll(&ctx);
+
+        let light = current(&ctx);
+        assert!(!night(&ctx));
+        assert_eq!(light.colors.window_bg, LIGHT_THEME.colors.window_bg);
+        assert_eq!(light.metrics.dialog_row_height, 61.0);
+        assert_eq!(light.typography.message, 19.0);
+        assert_eq!(light.tooltip.background, LIGHT_THEME.tooltip.background);
+        assert_eq!(light.tooltip.delay_ms, 900);
+        assert_eq!(light.photo_menu.background, LIGHT_THEME.photo_menu.background);
+        assert_eq!(light.photo_menu.width, 277.0);
+        assert_eq!(light.sidebar_icons.glyph, LIGHT_THEME.sidebar_icons.glyph);
+        assert_eq!(light.sidebar_icons.special_avatar_radius, 26.0);
+
+        set_night(&ctx, true);
+        let dark = current(&ctx);
+        assert!(night(&ctx));
+        assert_eq!(dark.colors.window_bg, Color32::from_rgb(12, 34, 56));
+        assert_eq!(dark.metrics.dialog_row_height, 61.0);
+        assert_eq!(dark.typography.message, 19.0);
+        assert_eq!(dark.tooltip.background, Color32::from_rgb(1, 2, 3));
+        assert_eq!(dark.photo_menu.background, Color32::from_rgb(17, 34, 51));
+        assert_eq!(dark.sidebar_icons.glyph, Color32::from_rgb(17, 17, 17));
+    }
+
+    #[test]
     fn partial_theme_json_fills_tdesktop_defaults() {
         let parsed: Theme = serde_json::from_str(r#"{"metrics":{"interface_scale":75}}"#).unwrap();
         assert_eq!(parsed.metrics.interface_scale, 75);
         assert_eq!(parsed.metrics.top_bar_height, 54.0);
         assert_eq!(parsed.colors.window_bg, Color32::from_rgb(0x17, 0x21, 0x2B));
+        assert_eq!(parsed.photo_menu.compact_width, 218.0);
+        assert_eq!(parsed.photo_menu.icon, DEFAULT_THEME.photo_menu.icon);
     }
 
     #[test]
@@ -1578,5 +1700,27 @@ mod tests {
             crate::visual_v2::WEB_V2_NIGHT_THEME.colors.window_bg
         );
         assert_eq!(current(&ctx).metrics.interface_scale, 175);
+    }
+
+    #[test]
+    fn night_toggle_preserves_custom_classic_theme_tokens() {
+        let ctx = Context::default();
+        let mut custom = DEFAULT_THEME;
+        custom.colors.window_bg = Color32::from_rgb(12, 34, 56);
+        custom.metrics.dialog_row_height = 61.0;
+        custom.typography.message = 19.0;
+        update(&ctx, |theme| *theme = custom);
+
+        set_night(&ctx, false);
+        let light = current(&ctx);
+        assert_eq!(light.colors.window_bg, LIGHT_THEME.colors.window_bg);
+        assert_eq!(light.metrics.dialog_row_height, 61.0);
+        assert_eq!(light.typography.message, 19.0);
+
+        set_night(&ctx, true);
+        let restored = current(&ctx);
+        assert_eq!(restored.colors.window_bg, Color32::from_rgb(12, 34, 56));
+        assert_eq!(restored.metrics.dialog_row_height, 61.0);
+        assert_eq!(restored.typography.message, 19.0);
     }
 }

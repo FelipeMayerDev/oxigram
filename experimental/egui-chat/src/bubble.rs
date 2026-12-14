@@ -30,6 +30,7 @@ const V2_DATE_PILL_CENTER_Y: f32 = 19.0;
 const V2_DATE_PILL_SLOT_HEIGHT: f32 = 44.0;
 const V1_DATE_PILL_CENTER_Y: f32 = 16.0;
 const V1_DATE_PILL_SLOT_HEIGHT: f32 = 38.0;
+const V1_STICKER_STACK_BREAKPOINT: f32 = 420.0;
 
 /// Returns the centered chat bubble column (`max-width: 696px`) when Visual v2 is active,
 /// or the full `history` rect untouched in Classic v1.
@@ -67,6 +68,12 @@ pub fn date_pill_center_offset(visual_v2: bool) -> f32 {
 /// Caption-less albums lose the bubble frame in Visual v2 only.
 fn album_frameless(is_v2: bool, caption_free: bool) -> bool {
     is_v2 && caption_free
+}
+
+fn album_caption_index(rows: &[MessageRow], start: usize, end: usize) -> usize {
+    (start..end)
+        .find(|index| !rows[*index].text.is_empty())
+        .unwrap_or(start)
 }
 
 fn bubble_corners(
@@ -214,6 +221,17 @@ fn reply_box_style(
     }
 }
 
+fn v1_sticker_reply_box_style() -> ReplyBoxStyle {
+    ReplyBoxStyle {
+        radius: 5,
+        bar_width: 2.5,
+        bar_radius: CornerRadius::same(2),
+        bg: Color32::from_rgba_unmultiplied(0x17, 0x21, 0x2B, 230),
+        bar_color: Color32::WHITE,
+        text_color: Color32::WHITE,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct DatePillGeometry {
     size: egui::Vec2,
@@ -253,6 +271,48 @@ fn date_pill_geometry(
 fn media_time_pill_rect(area: Rect, meta: egui::Vec2, ticks_w: f32, views_w: f32, comments_w: f32) -> Rect {
     let size = vec2(meta.x + ticks_w + views_w + comments_w + 14.0, (meta.y + 5.0).max(20.0));
     Rect::from_min_size(area.right_bottom() - size - vec2(6.0, 6.0), size)
+}
+
+/// Reserve the transparent sticker canvas at one side and leave room for
+/// auxiliary content such as a reply quote, sender name, or reactions.
+fn v1_bare_sticker_width(content_width: f32, limit: f32) -> f32 {
+    (content_width + 236.0).max(220.0).min(limit).ceil()
+}
+
+fn v1_bare_sticker_height(sender: f32, reply: f32, media: f32, reactions: f32) -> f32 {
+    sender
+        + reply
+        + if reply > 0.0 { 10.0 } else { 0.0 }
+        + media
+        + if media > 0.0 { 4.0 } else { 0.0 }
+        + reactions
+}
+
+fn v1_sticker_reply_text_width(
+    quote_width: f32,
+    has_thumb: bool,
+    sticker_thumb: bool,
+) -> (f32, bool) {
+    let with_thumb = (quote_width - 16.0 - if has_thumb { 48.0 } else { 0.0 }).max(40.0);
+    if sticker_thumb && with_thumb < 72.0 {
+        ((quote_width - 16.0).max(40.0), false)
+    } else {
+        (with_thumb, has_thumb)
+    }
+}
+
+fn reaction_rows(reactions: &[(String, String, f32, bool)], available_width: f32) -> usize {
+    let mut x = 0.0;
+    let mut rows = 1usize;
+    for (_, _, width, _) in reactions {
+        if x > 0.0 && x + width > available_width {
+            rows += 1;
+            x = *width + 5.0;
+        } else {
+            x += *width + 5.0;
+        }
+    }
+    rows
 }
 
 /// Width reserved for the Web A tick icon (16.5 px double check) plus its gap.
@@ -419,11 +479,24 @@ const PREVIEW_MEDIA_MIN_H: f32 = 120.0;
 const V2_MEDIA_MAX_W: f32 = 420.0;
 const V2_MEDIA_MAX_H: f32 = 480.0;
 const V2_MEDIA_MIN_W: f32 = 120.0;
+const V1_MEDIA_MAX_H: f32 = 360.0;
 
 /// Width of a standalone v2 media bubble: fit `ratio` (w/h) in 420x480.
 fn v2_media_width(ratio: f32, limit: f32) -> f32 {
     let w = V2_MEDIA_MAX_W.min(V2_MEDIA_MAX_H * ratio);
     w.max(V2_MEDIA_MIN_W).min(limit).floor()
+}
+
+/// Fit a classic photo or GIF inside its width and height limits without
+/// changing its source aspect ratio.
+fn v1_aspect_media_size(ratio: f32, max_width: f32, max_height: f32) -> egui::Vec2 {
+    let ratio = if ratio.is_finite() && ratio > 0.0 {
+        ratio
+    } else {
+        16.0 / 9.0
+    };
+    let width = max_width.min(max_height * ratio).max(0.0);
+    vec2(width, width / ratio)
 }
 const PREVIEW_MEDIA_MAX_H: f32 = 360.0;
 const PREVIEW_FLOAT_PAD_X: f32 = 10.0;
@@ -443,6 +516,8 @@ pub struct Bubble {
     reply_name: Option<Arc<Galley>>,
     reply_text: Option<Arc<Galley>>,
     reply_color: Color32,
+    reply_thumb_sticker: bool,
+    sticker_reply_stacked: bool,
     body: Option<Arc<Galley>>,
     document_card: Option<DocumentCard>,
     special_media_card: Option<SpecialMediaCard>,
@@ -469,6 +544,7 @@ pub struct Bubble {
     reactions: Vec<(String, String, f32, bool)>, // (emoji, display, pill_width, mine)
     meta: Arc<Galley>,
     pub media: f32,
+    media_width: f32,
     standalone_media: bool,
     /// Web A: caption-less single media inside a bubble with a reply/sender
     /// header carries its time as a pill over the media instead of a meta row.
@@ -486,6 +562,7 @@ pub struct Bubble {
     album: Option<AlbumLayout>,
     hidden: bool,
     visual_v2: bool,
+    large_emoji: bool,
 }
 
 #[derive(Clone)]
@@ -595,11 +672,7 @@ struct VoiceMessage {
     duration: i32,
     title: Option<Arc<Galley>>,
     waveform: Vec<u8>,
-    /// tdesktop's round voice style: the waveform rings the play button
-    /// (`kind == "voice"`); music and documents keep the rectangular card.
-    round: bool,
-    /// Full-length "m:ss / m:ss", used to size the round bubble.
-    duration_text: Option<Arc<Galley>>,
+    classic_voice: bool,
 }
 
 #[derive(Clone)]
@@ -1317,10 +1390,8 @@ impl VoiceMessage {
     fn width(&self) -> f32 {
         if self.title.is_some() {
             324.0
-        } else if let Some(text) = &self.duration_text {
-            // Round voice: waveform ring, then duration over the speed pick.
-            const RING: f32 = 48.0;
-            RING + 14.0 + text.size().x.max(46.0) + 12.0
+        } else if self.classic_voice {
+            324.0
         } else if self.waveform.is_empty() {
             192.0
         } else {
@@ -1388,7 +1459,7 @@ fn paint_voice_message(
 ) -> AudioRects {
     let painter = ui.painter();
     // Web A: 44 px round play button.
-    let button_size: f32 = if theme::is_visual_v2(ui.ctx()) { 44.0 } else { 34.0 };
+    let button_size: f32 = if voice.classic_voice { 46.0 } else if theme::is_visual_v2(ui.ctx()) { 44.0 } else { 34.0 };
     const BUTTON_GAP: f32 = 6.0;
     const BAR_WIDTH: f32 = 2.0;
     const BAR_GAP: f32 = 1.0;
@@ -1407,28 +1478,6 @@ fn paint_voice_message(
     } else {
         0.0
     };
-
-    if voice.round {
-        let round = paint_round_voice(
-            painter,
-            origin,
-            width,
-            height,
-            voice,
-            active,
-            inactive,
-            audio,
-            position,
-            duration,
-        );
-        return AudioRects {
-            play: round.0,
-            seek: round.1,
-            speed: round.2,
-            prev: None,
-            next: None,
-        };
-    }
 
     // Music and documents keep the rectangular card. Music (titled) puts the
     // cover slot first — the document thumbnail or a peer-coloured tile —
@@ -1635,13 +1684,17 @@ fn paint_voice_message(
     painter.galley(
         pos2(waveform_x, origin.y + 36.0),
         painter.layout_no_wrap(
-            format!("{} / {}", playback_time(position), playback_time(duration)),
+            if voice.classic_voice && !audio.playing && position == 0.0 {
+                playback_time(duration)
+            } else {
+                format!("{} / {}", playback_time(position), playback_time(duration))
+            },
             appearance::themed_font(painter.ctx(), appearance::STYLE_CAPTION),
             active,
         ),
         active,
     );
-    let speed_rect = audio.available.then(|| {
+    let speed_rect = (audio.available && (!voice.classic_voice || audio.playing || position > 0.0)).then(|| {
         Rect::from_min_size(pos2(origin.x + width - 46.0, origin.y + 32.0), vec2(46.0, 20.0))
     });
     AudioRects {
@@ -1651,96 +1704,6 @@ fn paint_voice_message(
         prev: None,
         next: None,
     }
-}
-
-/// tdesktop's round voice style: the waveform rings the play button, with
-/// the duration and the speed pick on the side (`msgWaveform*` colors).
-#[allow(clippy::too_many_arguments)]
-fn paint_round_voice(
-    painter: &egui::Painter,
-    origin: egui::Pos2,
-    width: f32,
-    height: f32,
-    voice: &VoiceMessage,
-    active: Color32,
-    inactive: Color32,
-    audio: AudioDisplay,
-    position: f64,
-    duration: f64,
-) -> (Option<Rect>, Option<Rect>, Option<Rect>) {
-    const RING: f32 = 48.0;
-    const BAR_WIDTH: f32 = 2.0;
-
-    let fraction = if duration > 0.0 {
-        (position / duration).clamp(0.0, 1.0) as f32
-    } else {
-        0.0
-    };
-    let center = pos2(origin.x + RING * 0.5, origin.y + height * 0.5);
-    let ring_rect = Rect::from_center_size(center, vec2(RING, RING));
-    let play_rect = audio.available.then_some(ring_rect);
-
-    // Waveform bars radiating around the ring, played portion in the active
-    // color; a missing waveform falls back to a uniform ring.
-    let ring_radius = RING * 0.5 - 2.0;
-    let inner_radius = RING * 0.5 - 13.0;
-    let count = (((std::f32::consts::TAU * ring_radius) / (BAR_WIDTH + 1.5)).floor() as usize).max(12);
-    let bars = if voice.waveform.is_empty() {
-        vec![12u8; count]
-    } else {
-        fit_waveform(&voice.waveform, count)
-    };
-    for (index, value) in bars.iter().enumerate() {
-        let angle = -std::f32::consts::FRAC_PI_2
-            + std::f32::consts::TAU * (index as f32 + 0.5) / bars.len() as f32;
-        let (sin, cos) = angle.sin_cos();
-        let played = (index as f32 + 0.5) / bars.len() as f32 <= fraction;
-        let color = if played { active } else { inactive };
-        let length = 2.5 + (f32::from(*value) / 31.0) * (ring_radius - inner_radius);
-        let from = center + vec2(cos, sin) * (ring_radius - length);
-        let to = center + vec2(cos, sin) * ring_radius;
-        painter.line_segment([from, to], Stroke::new(BAR_WIDTH, color));
-    }
-
-    // Play / pause glyph in the ring center (tdesktop draws no filled disc).
-    if audio.available {
-        if audio.playing {
-            for x in [-3.5, 2.5] {
-                painter.rect_filled(
-                    Rect::from_center_size(center + vec2(x, 0.0), vec2(3.0, 11.0)),
-                    1,
-                    active,
-                );
-            }
-        } else {
-            painter.add(Shape::convex_polygon(
-                vec![
-                    pos2(center.x - 3.0, center.y - 6.5),
-                    pos2(center.x - 3.0, center.y + 6.5),
-                    pos2(center.x + 7.5, center.y),
-                ],
-                active,
-                Stroke::NONE,
-            ));
-        }
-    }
-
-    // Duration over the speed pick, beside the ring.
-    let text_x = origin.x + RING + 14.0;
-    let column_width = (origin.x + width - text_x).max(46.0);
-    let text = format!("{} / {}", playback_time(position), playback_time(duration));
-    painter.text(
-        pos2(text_x, origin.y + 10.0),
-        Align2::LEFT_CENTER,
-        text,
-        appearance::themed_font(painter.ctx(), appearance::STYLE_CAPTION),
-        active,
-    );
-    let seek_rect = audio.available.then(|| ring_rect.expand2(vec2(6.0, 6.0)));
-    let speed_rect = audio.available.then(|| {
-        Rect::from_min_size(pos2(text_x, origin.y + height - 24.0), vec2(column_width, 20.0))
-    });
-    (play_rect, seek_rect, speed_rect)
 }
 
 fn playback_time(seconds: f64) -> String {
@@ -1915,6 +1878,8 @@ impl Bubble {
                 reply_name: None,
                 reply_text: None,
                 reply_color: colors.msg_in_reply_bar_color,
+                reply_thumb_sticker: false,
+                sticker_reply_stacked: false,
                 reply_thumb: false,
                 body: None,
                 document_card: None,
@@ -1934,6 +1899,7 @@ impl Bubble {
                 comments: None,
                 views: None,
                 media: 0.0,
+                media_width: 0.0,
                 standalone_media: false,
                 overlay_time: false,
                 day,
@@ -1949,6 +1915,7 @@ impl Bubble {
                 album: None,
                 hidden: false,
                 visual_v2: is_v2,
+                large_emoji,
             };
         }
         let attached_top = !unread_divider && previous.is_some_and(|p| joins(p, row));
@@ -1994,7 +1961,10 @@ impl Bubble {
             )
         });
 
-        let (reply_name, reply_text, reply_color, reply_thumb) = if let Some(reply_id) = row.reply_to_id {
+        let is_sticker = row.kind == "sticker";
+        let bare_sticker = !is_v2 && is_sticker && row.text.is_empty();
+        let sticker_reply_stacked = bare_sticker && limit < V1_STICKER_STACK_BREAKPOINT;
+        let (reply_name, reply_text, reply_color, reply_thumb, reply_thumb_sticker) = if let Some(reply_id) = row.reply_to_id {
             let target = rows
                 .binary_search_by_key(&reply_id, |r| r.id)
                 .ok()
@@ -2006,8 +1976,11 @@ impl Bubble {
             } else {
                 colors.msg_in_reply_bar_color
             };
-            let reply_thumb =
-                target.is_some_and(|t| t.image_w > 0 && t.image_h > 0 && t.kind != "sticker");
+            let reply_thumb_sticker = target.is_some_and(|t| t.kind == "sticker");
+            let reply_thumb = target.is_some_and(|t| {
+                (t.kind == "sticker" && !is_v2)
+                    || (t.kind != "sticker" && t.image_w > 0 && t.image_h > 0)
+            });
             let name = target
                 .map(|t| {
                     if t.sender_name.is_empty() {
@@ -2027,39 +2000,60 @@ impl Bubble {
                             .chars()
                             .take(64)
                             .collect::<String>()
+                    } else if t.kind == "sticker" && !t.sticker_emoji.is_empty() {
+                        format!("{} Sticker", t.sticker_emoji)
                     } else {
                         attachment_label(t).unwrap_or_else(|| "Mídia".into())
                     }
                 })
                 .unwrap_or_else(|| "Mensagem original".into());
-            let r_w = (inner - 14.0 - if reply_thumb { 48.0 } else { 0.0 }).max(40.0);
+            let (r_w, show_thumb) = if bare_sticker {
+                let quote_width = if sticker_reply_stacked {
+                    limit
+                } else {
+                    (limit - 236.0).max(40.0)
+                };
+                v1_sticker_reply_text_width(quote_width, reply_thumb, reply_thumb_sticker)
+            } else {
+                ((inner - 14.0 - if reply_thumb { 48.0 } else { 0.0 }).max(40.0), reply_thumb)
+            };
+            let name_font = appearance::themed_font(ui.ctx(), appearance::STYLE_REPLY_NAME);
+            let excerpt_font = appearance::themed_font(ui.ctx(), appearance::STYLE_REPLY_TEXT);
+            let name_color = if bare_sticker { Color32::WHITE } else { bar_color };
+            let name_galley = if bare_sticker {
+                card_line(ui, name, name_font, name_color, r_w)
+            } else {
+                layout_plain(name, name_font, name_color, r_w)
+            };
+            let excerpt_galley = if bare_sticker {
+                card_line(ui, &excerpt, excerpt_font, foreground, r_w)
+            } else {
+                layout_plain(&excerpt, excerpt_font, foreground, r_w)
+            };
             (
-                Some(layout_plain(
-                    name,
-                    appearance::themed_font(ui.ctx(), appearance::STYLE_REPLY_NAME),
-                    bar_color,
-                    r_w,
-                )),
-                Some(layout_plain(
-                    &excerpt,
-                    appearance::themed_font(ui.ctx(), appearance::STYLE_REPLY_TEXT),
-                    foreground,
-                    r_w,
-                )),
+                Some(name_galley),
+                Some(excerpt_galley),
                 bar_color,
-                reply_thumb,
+                show_thumb,
+                reply_thumb_sticker,
             )
         } else {
-            (None, None, colors.msg_in_reply_bar_color, false)
+            (None, None, colors.msg_in_reply_bar_color, false, false)
         };
 
-        let is_sticker = row.kind == "sticker";
         let has_media = is_sticker
             || (row.kind != "audio" && row.image_w > 0 && row.image_h > 0)
             || (row.playable && matches!(row.kind.as_str(), "gif" | "video" | "round"));
         // A link preview with a picture renders tdesktop's large layout: the
         // media fills the block and the message text floats over its top.
         let preview_large = row.web.is_some() && row.image_w > 0 && row.image_h > 0;
+        let classic_aspect_media = !is_v2
+            && has_media
+            && !preview_large
+            && matches!(row.kind.as_str(), "photo" | "gif");
+        let classic_media_at_top = classic_aspect_media
+            && sender.is_none()
+            && reply_name.is_none();
         let special_media_card = SpecialMediaCard::measure(ui, row, inner, theme);
 
         let mut links = Vec::new();
@@ -2178,23 +2172,6 @@ impl Bubble {
 
         let voice = matches!(row.kind.as_str(), "audio" | "voice");
         let voice_message = (voice && (row.duration > 0 || row.playable)).then(|| {
-            // Web A has no waveform ring: a filled 44 px button and bars.
-            let round = row.kind == "voice" && !is_v2;
-            let duration_text = round.then(|| {
-                ui.painter().layout_no_wrap(
-                    format!(
-                        "{} / {}",
-                        playback_time(0.0),
-                        playback_time(f64::from(row.duration.max(0)))
-                    ),
-                    appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
-                    if row.outgoing {
-                        colors.msg_waveform_out_active_fg
-                    } else {
-                        colors.msg_waveform_in_active_fg
-                    },
-                )
-            });
             VoiceMessage {
                 duration: row.duration,
                 title: (row.kind == "audio").then(|| {
@@ -2224,8 +2201,7 @@ impl Bubble {
                 } else {
                     Vec::new()
                 },
-                round,
-                duration_text,
+                classic_voice: row.kind == "voice" && !is_v2,
             }
         });
 
@@ -2305,7 +2281,8 @@ impl Bubble {
         let comments_w = comments.as_ref().map_or(0.0, |comments| comments.size().x + 14.0);
         let meta_total_w = meta.size().x + ticks_w + comments_w + views_w;
 
-        let standalone_emoji = is_v2 && row.kind == "text" && !has_media
+        let standalone_emoji = (is_v2 || large_emoji)
+            && row.kind == "text" && !has_media
             && !has_spoiler && marks.is_empty() && links.is_empty()
             && row.web.is_none() && row.poll.is_none() && special_media_card.is_none()
             && single_emoji(&row.text);
@@ -2315,7 +2292,7 @@ impl Bubble {
             && preview.is_empty()
             && reactions.is_empty();
 
-        let overlay_time = is_v2
+        let overlay_time = bare_sticker || is_v2
             && has_media
             && !standalone_media
             && !is_sticker
@@ -2355,7 +2332,7 @@ impl Bubble {
             _ => 0.0,
         };
         let reply_w = match (&reply_name, &reply_text) {
-            (Some(n), Some(t)) => n.size().x.max(t.size().x) + 16.0,
+            (Some(n), Some(t)) => n.size().x.max(t.size().x) + 16.0 + if reply_thumb && !is_v2 { 48.0 } else { 0.0 },
             _ => 0.0,
         };
         let reactions_line_w = if reactions.is_empty() {
@@ -2381,6 +2358,12 @@ impl Bubble {
 
         let width = if let Some(card) = &poll_card {
             (card.width + pad_x * 2.0).min(limit).ceil()
+        } else if bare_sticker && !standalone_media {
+            if sticker_reply_stacked {
+                content_max_w.max(220.0).min(limit).ceil()
+            } else {
+                v1_bare_sticker_width(content_max_w, limit)
+            }
         } else if standalone_media {
             if standalone_emoji {
                 (if large_emoji { 128.0_f32 } else { 96.0_f32 }).min(limit)
@@ -2388,6 +2371,13 @@ impl Bubble {
                 220.0_f32.min(limit).floor()
             } else if row.kind == "round" {
                 ROUND_VIDEO_SIDE.min(limit).floor()
+            } else if classic_aspect_media {
+                let ratio = if row.image_w > 0 && row.image_h > 0 {
+                    row.image_w as f32 / row.image_h as f32
+                } else {
+                    16.0 / 9.0
+                };
+                v1_aspect_media_size(ratio, limit, V1_MEDIA_MAX_H).x.floor()
             } else {
                 let ratio = if row.image_w > 0 && row.image_h > 0 {
                     row.image_w as f32 / row.image_h as f32
@@ -2401,6 +2391,17 @@ impl Bubble {
                     (target_h * ratio).clamp(180.0, limit).floor()
                 }
             }
+        } else if classic_aspect_media && has_media {
+            let ratio = if row.image_w > 0 && row.image_h > 0 {
+                row.image_w as f32 / row.image_h as f32
+            } else {
+                16.0 / 9.0
+            };
+            let media_size = v1_aspect_media_size(ratio, limit, V1_MEDIA_MAX_H);
+            media_size.x
+                .max(content_max_w + pad_x * 2.0)
+                .min(limit)
+                .ceil()
         } else if is_sticker {
             (content_max_w + pad_x * 2.0)
                 .max((220.0 + pad_x * 2.0).min(limit))
@@ -2432,19 +2433,33 @@ impl Bubble {
                 .ceil()
         };
 
+        let mut media_width = 0.0;
         let media = if has_media {
             if is_sticker {
-                (if standalone_media {
+                media_width = (if standalone_media {
                     width
+                } else if bare_sticker {
+                    220.0_f32.min(limit)
                 } else {
                     width - pad_x * 2.0
                 })
                 .min(220.0)
-                .max(80.0)
+                .max(80.0);
+                media_width
             } else if row.kind == "round" {
-                (if standalone_media { width } else { width - pad_x * 2.0 })
+                media_width = (if standalone_media { width } else { width - pad_x * 2.0 })
                     .min(ROUND_VIDEO_SIDE)
-                    .max(80.0)
+                    .max(80.0);
+                media_width
+            } else if classic_aspect_media {
+                let ratio = if row.image_w > 0 && row.image_h > 0 {
+                    row.image_w as f32 / row.image_h as f32
+                } else {
+                    16.0 / 9.0
+                };
+                let fit = v1_aspect_media_size(ratio, width, V1_MEDIA_MAX_H);
+                media_width = fit.x;
+                fit.y
             } else if preview_large {
                 // Large layout: the photo fills the bubble width at its own
                 // ratio, kept tall enough to hold the floating caption box.
@@ -2452,6 +2467,7 @@ impl Bubble {
                 let caption_h = body.as_ref().filter(|_| !is_v2).map_or(0.0, |b| {
                     b.size().y + PREVIEW_FLOAT_PAD_Y * 2.0 + PREVIEW_FLOAT_MARGIN * 2.0
                 });
+                media_width = width;
                 (width * ratio)
                     .clamp(PREVIEW_MEDIA_MIN_H, PREVIEW_MEDIA_MAX_H)
                     .max(caption_h)
@@ -2468,6 +2484,7 @@ impl Bubble {
                 } else {
                     (width - pad_x * 2.0).max(80.0)
                 };
+                media_width = media_w;
                 (media_w * ratio)
                     .clamp(80.0, if is_v2 { V2_MEDIA_MAX_H } else { 360.0 })
                     .round()
@@ -2480,26 +2497,24 @@ impl Bubble {
         let reactions_height = if reactions.is_empty() {
             0.0
         } else {
-            let avail = (width - pad_x * 2.0).max(60.0);
-            let mut x = 0.0;
-            let mut rows_count = 1usize;
-            for (_, _, pw, _) in &reactions {
-                if x > 0.0 && x + pw > avail {
-                    rows_count += 1;
-                    x = *pw + 5.0;
-                } else {
-                    x += *pw + 5.0;
-                }
-            }
-            rows_count as f32 * 26.0 + 4.0
+            let horizontal_padding = if bare_sticker { 0.0 } else { pad_x * 2.0 };
+            let avail = (width - horizontal_padding).max(60.0);
+            reaction_rows(&reactions, avail) as f32 * 26.0 + 4.0
         };
 
-        let height = if standalone_media && standalone_emoji {
+        let height = if bare_sticker && !standalone_media {
+            v1_bare_sticker_height(
+                sender.as_ref().map_or(0.0, |s| s.size().y + 3.0),
+                reply_height(reply_name.as_ref(), reply_text.as_ref(), reply_thumb),
+                media,
+                reactions_height,
+            )
+        } else if standalone_media && standalone_emoji {
             width + 18.0
         } else if standalone_media {
             media
         } else {
-            let mut h = pad_y * 2.0;
+            let mut h = pad_y + if classic_media_at_top { 0.0 } else { pad_y };
             if let Some(s) = &sender {
                 h += s.size().y + 3.0;
             }
@@ -2571,6 +2586,8 @@ impl Bubble {
             reply_name,
             reply_text,
             reply_color,
+            reply_thumb_sticker,
+            sticker_reply_stacked,
             reply_thumb,
             body,
             document_card,
@@ -2590,6 +2607,7 @@ impl Bubble {
             comments,
             views,
             media,
+            media_width,
             standalone_media,
             overlay_time,
             day,
@@ -2605,6 +2623,7 @@ impl Bubble {
             album: None,
             hidden: false,
             visual_v2: is_v2,
+            large_emoji,
         }
     }
 
@@ -2676,9 +2695,7 @@ impl Bubble {
             .fold(0.0_f32, f32::max);
         let bubble_width = (grid_width + pad_x * 2.0).min(limit);
         let first = &rows[start];
-        let caption_index = (start..end)
-            .find(|index| !rows[*index].text.is_empty())
-            .unwrap_or(start);
+        let caption_index = album_caption_index(rows, start, end);
         let mut bubble = Self::measure(
             ui,
             rows,
@@ -2710,6 +2727,9 @@ impl Bubble {
             );
             bubble.body = caption.body;
             bubble.links = caption.links;
+            bubble.marks = caption.marks;
+            bubble.emoji = caption.emoji;
+            bubble.spoiler_hidden = caption.spoiler_hidden;
             bubble.has_spoiler = caption.has_spoiler;
             bubble.search_marks = caption.search_marks;
         }
@@ -3175,17 +3195,27 @@ impl Bubble {
             }
             (comments_chip, retry_rect) = self.paint_media_time_pill(ui, rect, row, read_outbox, theme);
         } else {
-            if is_v2 {
+            let bare_sticker = !is_v2 && row.kind == "sticker" && self.body.is_none();
+            if is_v2 && !bare_sticker {
                 paint_v2_bubble_shadow(p, rect, corners, self.tail.then_some(!self.left_aligned));
             }
-            p.rect_filled(rect, corners, bubble_fill);
-            if self.tail && !is_v2 {
+            if !bare_sticker {
+                p.rect_filled(rect, corners, bubble_fill);
+            }
+            if self.tail && !is_v2 && !bare_sticker {
                 appearance::draw_bubble_tail(p, rect, !self.left_aligned, bubble_fill);
             }
 
-            let inner_x = x + self.pad_x;
-            let inner_w = rect.width() - self.pad_x * 2.0;
-            let mut y = top + self.pad_y;
+            let classic_aspect_media = !is_v2
+                && self.media > 0.0
+                && matches!(row.kind.as_str(), "photo" | "gif")
+                && !self.preview_large;
+            let classic_media_at_top = classic_aspect_media
+                && self.sender.is_none()
+                && self.reply_name.is_none();
+            let inner_x = x + if bare_sticker { 0.0 } else { self.pad_x };
+            let inner_w = rect.width() - if bare_sticker { 0.0 } else { self.pad_x * 2.0 };
+            let mut y = top + if bare_sticker || classic_media_at_top { 0.0 } else { self.pad_y };
 
             if let Some(sender) = &self.sender {
                 p.galley(pos2(inner_x, y), sender.clone(), colors.window_active_text_fg);
@@ -3199,51 +3229,82 @@ impl Bubble {
 
             if let (Some(rn), Some(rt)) = (&self.reply_name, &self.reply_text) {
                 let rh = reply_height(self.reply_name.as_ref(), self.reply_text.as_ref(), self.reply_thumb);
-                let area = Rect::from_min_size(pos2(inner_x, y), vec2(inner_w, rh));
-                let rstyle = reply_box_style(row.outgoing, self.reply_color, is_v2, colors);
+                let reply_width = if bare_sticker {
+                    if self.sticker_reply_stacked {
+                        inner_w
+                    } else {
+                        (inner_w - 236.0).max(40.0)
+                    }
+                } else {
+                    inner_w
+                };
+                let area = Rect::from_min_size(pos2(inner_x, y), vec2(reply_width, rh));
+                let rstyle = if bare_sticker {
+                    v1_sticker_reply_box_style()
+                } else {
+                    reply_box_style(row.outgoing, self.reply_color, is_v2, colors)
+                };
                 p.rect_filled(area, rstyle.radius, rstyle.bg);
                 p.rect_filled(
                     Rect::from_min_size(area.min, vec2(rstyle.bar_width, area.height())),
                     rstyle.bar_radius,
                     rstyle.bar_color,
                 );
-                let clip_rect = if is_v2 {
-                    Rect::from_min_max(
-                        pos2(area.left() + 5.0, area.top()),
-                        pos2(area.right() - if self.reply_thumb { 48.0 } else { 5.0 }, area.bottom()),
-                    )
-                } else {
-                    area.shrink2(vec2(5.0, if self.reply_thumb { 48.0 } else { 0.0 }))
-                };
+                // Desktop places the thumbnail before the quote, Web after it.
+                let thumb_left = self.reply_thumb && !is_v2;
+                let text_x = inner_x + if thumb_left { 54.0 } else { 8.0 };
+                let clip_rect = Rect::from_min_max(
+                    pos2(text_x - 3.0, area.top()),
+                    pos2(area.right() - if self.reply_thumb && is_v2 { 48.0 } else { 5.0 }, area.bottom()),
+                );
                 let clip = p.with_clip_rect(clip_rect);
-                clip.galley(pos2(inner_x + 8.0, y + 3.0), rn.clone(), rstyle.bar_color);
+                clip.galley(pos2(text_x, y + 3.0), rn.clone(), rstyle.bar_color);
                 clip.galley(
-                    pos2(inner_x + 8.0, y + 3.0 + rn.size().y + 1.0),
+                    pos2(text_x, y + 3.0 + rn.size().y + 1.0),
                     rt.clone(),
                     rstyle.text_color,
                 );
                 reply_rect = Some(area);
                 if self.reply_thumb {
                     let thumb = Rect::from_min_size(
-                        pos2(area.right() - 43.0, area.top() + (rh - 40.0) * 0.5),
+                        pos2(if thumb_left { area.left() + 8.0 } else { area.right() - 43.0 }, area.top() + (rh - 40.0) * 0.5),
                         vec2(40.0, 40.0),
                     );
                     p.rect_filled(thumb, 4, colors.history_bg);
                     if let Some(tex) = reply_image {
                         let size = tex.size_vec2();
-                        let scale = (thumb.width() / size.x).max(thumb.height() / size.y);
-                        egui::Image::new((tex.id(), thumb.size()))
-                            .uv(Rect::from_center_size(pos2(0.5, 0.5), thumb.size() / (size * scale)))
-                            .corner_radius(4)
-                            .paint_at(ui, thumb);
+                        if self.reply_thumb_sticker {
+                            let scale = (thumb.width() / size.x).min(thumb.height() / size.y);
+                            let image_size = size * scale;
+                            egui::Image::new((tex.id(), image_size))
+                                .paint_at(ui, Rect::from_center_size(thumb.center(), image_size));
+                        } else {
+                            let scale = (thumb.width() / size.x).max(thumb.height() / size.y);
+                            egui::Image::new((tex.id(), thumb.size()))
+                                .uv(Rect::from_center_size(pos2(0.5, 0.5), thumb.size() / (size * scale)))
+                                .corner_radius(4)
+                                .paint_at(ui, thumb);
+                        }
                     }
                 }
-                y += rh + 5.0;
+                y += rh + if bare_sticker { 10.0 } else { 5.0 };
             }
 
             let is_preview = !self.preview.is_empty();
             if self.media > 0.0 && (!is_preview || album_media.is_some()) {
-                let area = Rect::from_min_size(pos2(inner_x, y), vec2(inner_w, self.media));
+                let media_width = if classic_aspect_media {
+                    self.media_width
+                } else {
+                    self.media
+                };
+                let media_x = if classic_aspect_media {
+                    rect.left() + (rect.width() - media_width) * 0.5
+                } else if bare_sticker && row.outgoing {
+                    rect.right() - self.media
+                } else {
+                    inner_x
+                };
+                let area = Rect::from_min_size(pos2(media_x, y), vec2(media_width, self.media));
                 if let (Some((album_rows, album_images)), Some(album)) =
                     (album_media, self.album.as_ref())
                 {
@@ -3292,7 +3353,22 @@ impl Bubble {
                         && self.reply_name.is_none()
                         && self.body.is_some()
                         && y <= top + self.pad_y + 0.5;
-                    let (area, radius) = if flush {
+                    let (area, radius) = if classic_aspect_media
+                        && classic_media_at_top
+                        && media_width >= rect.width() - 0.5
+                    {
+                        (
+                            area,
+                            CornerRadius {
+                                nw: corners.nw,
+                                ne: corners.ne,
+                                sw: 0,
+                                se: 0,
+                            },
+                        )
+                    } else if classic_aspect_media {
+                        (area, CornerRadius::same(8))
+                    } else if flush {
                         (
                             Rect::from_min_max(rect.left_top(), pos2(rect.right(), area.bottom())),
                             CornerRadius { nw: corners.nw, ne: corners.ne, sw: 0, se: 0 },
@@ -3300,7 +3376,14 @@ impl Bubble {
                     } else {
                         (area, CornerRadius::same(8))
                     };
-                    paint_media_box(ui, area, row, animated.as_ref().or(image), radius, theme);
+                    paint_media_box(
+                        ui,
+                        area,
+                        row,
+                        animated.as_ref().or(image),
+                        if bare_sticker { CornerRadius::ZERO } else { radius },
+                        theme,
+                    );
                     media_rect = Some(area);
                     if self.overlay_time {
                         (comments_chip, retry_rect) =
@@ -3447,10 +3530,49 @@ impl Bubble {
                     p.rect_filled(rect.expand2(vec2(1.5, 1.5)), 3, bg);
                 }
                 let b_rect = Rect::from_min_size(origin, body.size());
-                p.galley(origin, body.clone(), colors.window_fg);
-                // Animated custom emoji replace their alt glyphs once a
-                // frame exists; until then the glyph is the fallback.
-                paint_custom_emoji(ui, &body, &self.emoji, origin, bubble_fill, &marks);
+                let animated_single_emoji = !is_v2
+                    && self.large_emoji
+                    && row.kind == "text"
+                    && !self.standalone_media
+                    && self.preview.is_empty()
+                    && self.poll_card.is_none()
+                    && self.special_media_card.is_none()
+                    && self.document_card.is_none()
+                    && !self.has_spoiler
+                    && self.marks.is_empty()
+                    && self.links.is_empty()
+                    && single_emoji(&row.text);
+                if animated_single_emoji {
+                    let side = body.size().x.min(body.size().y);
+                    let area = Rect::from_center_size(b_rect.center(), vec2(side, side));
+                    let clicked = ui
+                        .interact(
+                            area,
+                            ui.id().with(("single-emoji", row.peer_id, row.id)),
+                            egui::Sense::click(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked();
+                    if let Some(texture) = crate::sticker_anim::single_frame(
+                        ui.ctx(),
+                        row,
+                        self.emoji.first().map(|span| span.document_id),
+                        side,
+                        clicked,
+                    ) {
+                        egui::Image::new((texture.id(), area.size())).paint_at(ui, area);
+                    } else {
+                        p.galley(origin, body.clone(), colors.window_fg);
+                        // Animated custom emoji replace their alt glyphs once
+                        // a frame exists; until then the glyph is the fallback.
+                        paint_custom_emoji(ui, &body, &self.emoji, origin, bubble_fill, &marks);
+                    }
+                } else {
+                    p.galley(origin, body.clone(), colors.window_fg);
+                    // Animated custom emoji replace their alt glyphs once a
+                    // frame exists; until then the glyph is the fallback.
+                    paint_custom_emoji(ui, &body, &self.emoji, origin, bubble_fill, &marks);
+                }
                 body_rect = Some(b_rect);
                 for &(start, end, rect, kind) in &marks {
                     match kind {
@@ -3810,8 +3932,9 @@ impl Bubble {
             if !self.reactions.is_empty() {
                 let mut rx = inner_x;
                 let mut ry = y + 2.0;
+                let reaction_right = rect.right() - if bare_sticker { 0.0 } else { self.pad_x };
                 for (emoji, label, pw, mine) in &self.reactions {
-                    if rx > inner_x && rx + *pw > rect.right() - self.pad_x {
+                    if rx > inner_x && rx + *pw > reaction_right {
                         rx = inner_x;
                         ry += 26.0;
                     }
@@ -3993,9 +4116,30 @@ impl Bubble {
             _ => Vec::new(),
         };
 
-        let selection_checkbox = selecting.then(|| {
-            paint_selection_checkbox(p, rect, self.left_aligned, selected, is_v2, colors)
-        });
+        // Classic v1 selection controls ease in and out without changing the
+        // bubble or hit-target geometry. Keep the output rect alive for the
+        // duration of the exit fade; cache_chat only consumes it while selecting.
+        let selection_checkbox = if is_v2 {
+            selecting.then(|| {
+                paint_selection_checkbox(p, rect, self.left_aligned, selected, true, colors)
+            })
+        } else {
+            let visibility = crate::motion::progress(
+                ui.ctx(),
+                egui::Id::new(("v1-selection-checkbox-visible", row.peer_id, row.id)),
+                selecting,
+                crate::motion::MENU_SECS,
+            );
+            let checked = crate::motion::progress(
+                ui.ctx(),
+                egui::Id::new(("v1-selection-checkbox-checked", row.peer_id, row.id)),
+                selecting && selected,
+                crate::motion::MENU_SECS,
+            );
+            (visibility > 0.001).then(|| {
+                paint_selection_checkbox_animated(p, rect, checked, visibility, colors)
+            })
+        };
 
         PaintOutput {
             bounds: rect,
@@ -4079,6 +4223,77 @@ fn paint_selection_checkbox(
         );
     }
     rect
+}
+
+/// Classic v1 selection checkbox transition. The returned hit target stays at
+/// its final position and size while only the paint scales/fades, so animation
+/// never moves message rows or changes their interaction targets.
+fn paint_selection_checkbox_animated(
+    p: &egui::Painter,
+    bubble: Rect,
+    checked: f32,
+    visibility: f32,
+    colors: crate::theme::Palette,
+) -> Rect {
+    let rect = v1_selection_checkbox_rect(bubble);
+    let center = rect.center();
+    let scale = 0.78 + 0.22 * visibility;
+    let paint_rect = Rect::from_center_size(center, rect.size() * scale);
+
+    if checked < 1.0 {
+        let mut unchecked_painter = p.clone();
+        unchecked_painter.set_opacity(visibility * (1.0 - checked));
+        paint_selection_checkbox_state(&unchecked_painter, paint_rect, false, colors);
+    }
+    if checked > 0.0 {
+        let mut checked_painter = p.clone();
+        checked_painter.set_opacity(visibility * checked);
+        paint_selection_checkbox_state(&checked_painter, paint_rect, true, colors);
+    }
+    rect
+}
+
+fn v1_selection_checkbox_rect(bubble: Rect) -> Rect {
+    const SIZE: f32 = 22.0;
+    // Desktop keeps selection controls in the left gutter for both incoming
+    // and outgoing messages. The one pixel inset clears the group avatar while
+    // keeping the control outside the bubble's text padding.
+    let center = pos2(bubble.left() + 1.0, bubble.top() + 10.0);
+    Rect::from_center_size(center, vec2(SIZE, SIZE))
+}
+
+fn paint_selection_checkbox_state(
+    p: &egui::Painter,
+    rect: Rect,
+    selected: bool,
+    colors: crate::theme::Palette,
+) {
+    let radius = 6;
+    if selected {
+        p.rect_filled(rect, radius, colors.window_bg_active);
+        p.line_segment(
+            [
+                pos2(rect.left() + 5.5, rect.center().y + 1.0),
+                pos2(rect.center().x - 1.0, rect.bottom() - 7.0),
+            ],
+            Stroke::new(2.0, Color32::WHITE),
+        );
+        p.line_segment(
+            [
+                pos2(rect.center().x - 1.0, rect.bottom() - 7.0),
+                pos2(rect.right() - 5.0, rect.top() + 7.0),
+            ],
+            Stroke::new(2.0, Color32::WHITE),
+        );
+    } else {
+        p.rect_filled(rect, radius, Color32::from_black_alpha(110));
+        p.rect_stroke(
+            rect,
+            radius,
+            Stroke::new(1.5, colors.checkbox_fg),
+            egui::StrokeKind::Inside,
+        );
+    }
 }
 
 pub fn paint_date_pill(
@@ -4174,6 +4389,14 @@ fn paint_circle_image(p: &egui::Painter, area: Rect, tex: &TextureHandle) {
     p.add(Shape::mesh(mesh));
 }
 
+fn media_placeholder_color(row: &MessageRow, theme: Theme) -> Color32 {
+    if row.outgoing {
+        theme.colors.msg_out_bg
+    } else {
+        theme.colors.msg_in_bg
+    }
+}
+
 fn paint_media_box(
     ui: &Ui,
     area: Rect,
@@ -4183,10 +4406,11 @@ fn paint_media_box(
     theme: Theme,
 ) {
     let p = ui.painter();
+    let placeholder = media_placeholder_color(row, theme);
     if row.kind == "round" {
         let side = area.width().min(area.height());
         let circle = Rect::from_center_size(area.center(), vec2(side, side));
-        p.circle_filled(circle.center(), side * 0.5, theme.colors.history_bg);
+        p.circle_filled(circle.center(), side * 0.5, placeholder);
         if let Some(tex) = image {
             paint_circle_image(p, circle, tex);
         }
@@ -4204,7 +4428,7 @@ fn paint_media_box(
             egui::Image::new((tex.id(), image_size))
                 .paint_at(ui, Rect::from_center_size(sticker_area.center(), image_size));
         } else {
-            p.rect_filled(sticker_area, corners, theme.colors.history_bg);
+            p.rect_filled(sticker_area, corners, placeholder);
             let animated = std::path::Path::new(&row.file_name)
                 .extension()
                 .and_then(|extension| extension.to_str())
@@ -4225,7 +4449,7 @@ fn paint_media_box(
         }
         return;
     }
-    p.rect_filled(area, corners, theme.colors.history_bg);
+    p.rect_filled(area, corners, placeholder);
     if let Some(tex) = image {
         egui::Image::new((tex.id(), area.size()))
             .uv(cover_uv(area.size(), tex.size_vec2()))
@@ -4400,6 +4624,37 @@ fn paint_custom_emoji(
 #[cfg(test)]
 mod tests {
     #[test]
+    fn classic_selection_checkbox_uses_the_same_left_gutter_for_both_directions() {
+        use eframe::egui::{Rect, pos2, vec2};
+        let incoming = Rect::from_min_size(pos2(40.0, 80.0), vec2(180.0, 48.0));
+        let outgoing = Rect::from_min_size(pos2(360.0, 80.0), vec2(180.0, 48.0));
+        let incoming_check = super::v1_selection_checkbox_rect(incoming);
+        let outgoing_check = super::v1_selection_checkbox_rect(outgoing);
+
+        assert_eq!(incoming_check.center().x, incoming.left() + 1.0);
+        assert_eq!(outgoing_check.center().x, outgoing.left() + 1.0);
+        assert_eq!(incoming_check.right(), incoming.left() + 12.0);
+        assert_eq!(outgoing_check.right(), outgoing.left() + 12.0);
+        assert_eq!(incoming_check.size(), vec2(22.0, 22.0));
+        assert_eq!(outgoing_check.size(), vec2(22.0, 22.0));
+    }
+
+    #[test]
+    fn media_placeholder_uses_the_message_surface_in_both_directions() {
+        let theme = super::theme::DEFAULT_THEME;
+        let incoming = test_message(1, false, 2, "Ana", "");
+        let outgoing = test_message(2, true, 2, "Ana", "");
+        assert_eq!(
+            super::media_placeholder_color(&incoming, theme),
+            theme.colors.msg_in_bg
+        );
+        assert_eq!(
+            super::media_placeholder_color(&outgoing, theme),
+            theme.colors.msg_out_bg
+        );
+    }
+
+    #[test]
     fn media_time_pill_wraps_meta_and_ticks() {
         use eframe::egui::{Rect, pos2, vec2};
         let area = Rect::from_min_size(pos2(10.0, 20.0), vec2(300.0, 200.0));
@@ -4414,6 +4669,114 @@ mod tests {
         assert!(text_right <= ticks_left && ticks_left >= pill.left());
         let wider = super::media_time_pill_rect(area, meta, super::V2_TICKS_W, 30.0, 40.0);
         assert!(wider.width() >= pill.width() + 70.0);
+    }
+
+    #[test]
+    fn classic_bare_sticker_width_reserves_media_and_auxiliary_content() {
+        assert_eq!(super::v1_bare_sticker_width(190.0, 500.0), 426.0);
+        assert_eq!(super::v1_bare_sticker_width(400.0, 400.0), 400.0);
+        assert_eq!(super::v1_bare_sticker_width(20.0, 500.0), 256.0);
+        assert_eq!(super::v1_bare_sticker_width(0.0, 500.0), 236.0);
+    }
+
+    #[test]
+    fn classic_bare_sticker_height_places_reactions_after_media() {
+        assert_eq!(super::v1_bare_sticker_height(16.0, 44.0, 220.0, 30.0), 324.0);
+        assert_eq!(super::v1_bare_sticker_height(18.0, 0.0, 220.0, 30.0), 272.0);
+    }
+
+    #[test]
+    fn bare_sticker_reaction_wrap_uses_the_full_unpadded_width() {
+        let reactions = vec![
+            ("👍".to_owned(), String::new(), 90.0, false),
+            ("❤️".to_owned(), String::new(), 90.0, false),
+        ];
+        assert_eq!(super::reaction_rows(&reactions, 190.0), 1);
+        assert_eq!(super::reaction_rows(&reactions, 158.0), 2);
+    }
+
+    #[test]
+    fn classic_single_emoji_keeps_reply_group_sender_and_reactions_in_bubble_flow() {
+        let ctx = egui::Context::default();
+        let theme = theme::DEFAULT_THEME;
+        appearance::apply_theme(&ctx, theme);
+        let target = test_message(1, false, 10, "Bia", "Resposta");
+        let mut message = test_message(2, false, 11, "Ana", "👩‍💻");
+        message.reply_to_id = Some(1);
+        message.reactions = vec![chats::Reaction {
+            emoji: "❤️".into(),
+            count: 2,
+            mine: false,
+        }];
+        let rows = [target, message];
+        let mut result = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let bubble = Bubble::measure(
+                ui, &rows, 1, 420.0, true, false, false, theme, 1.0, true, None, None,
+            );
+            assert!(!bubble.standalone_media);
+            assert!(bubble.sender.is_some());
+            assert!(bubble.reply_name.is_some());
+            assert!(bubble.body.is_some());
+            assert_eq!(bubble.reactions.len(), 1);
+            assert!(bubble.height > bubble.body.as_ref().unwrap().size().y);
+        });
+        result.textures_delta.clear();
+    }
+
+    #[test]
+    fn narrow_sticker_reply_gives_excerpt_room_instead_of_a_tiny_thumb_slot() {
+        assert_eq!(super::v1_sticker_reply_text_width(100.0, true, true), (84.0, false));
+        assert_eq!(super::v1_sticker_reply_text_width(136.0, true, true), (72.0, true));
+    }
+
+    #[test]
+    fn classic_sticker_reply_excerpt_elides_and_uses_neutral_white_style() {
+        let ctx = egui::Context::default();
+        appearance::apply_theme(&ctx, theme::DEFAULT_THEME);
+        let mut result = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let galley = super::card_line(
+                ui,
+                "Já pensou em ingressar na iniciativa overemployed?",
+                appearance::themed_font(ui.ctx(), appearance::STYLE_REPLY_TEXT),
+                Color32::WHITE,
+                130.0,
+            );
+            assert!(galley.text().ends_with('…'));
+            assert!(galley.size().x <= 130.0);
+            let style = super::v1_sticker_reply_box_style();
+            assert_eq!(style.bg, Color32::from_rgba_unmultiplied(0x17, 0x21, 0x2B, 230));
+            assert_eq!(style.bar_color, Color32::WHITE);
+            assert_eq!(style.text_color, Color32::WHITE);
+        });
+        result.textures_delta.clear();
+    }
+
+    #[test]
+    fn classic_reply_keeps_a_sticker_thumb_when_dimensions_are_missing() {
+        let ctx = egui::Context::default();
+        let theme = theme::DEFAULT_THEME;
+        appearance::apply_theme(&ctx, theme);
+        let mut target = test_message(1, false, 11, "Ana", "");
+        target.kind = "sticker".into();
+        let mut reply = test_message(2, true, 12, "Você", "");
+        reply.kind = "sticker".into();
+        reply.reply_to_id = Some(1);
+        let rows = [target, reply];
+        let mut result = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let bubble = Bubble::measure(
+                ui, &rows, 1, 360.0, false, false, false, theme, 1.0, false, None, None,
+            );
+            assert!(bubble.reply_thumb);
+            assert!(bubble.reply_thumb_sticker);
+            assert!(bubble.sticker_reply_stacked);
+            assert_eq!(bubble.media, 220.0);
+            assert!(bubble.width <= 360.0);
+            assert_eq!(
+                bubble.reply_name.as_ref().unwrap().job.sections[0].format.color,
+                Color32::WHITE,
+            );
+        });
+        result.textures_delta.clear();
     }
 
     #[test]
@@ -4497,8 +4860,10 @@ mod tests {
             date: 1_796_400_000 + i64::from(id) * 60,
             text: text.to_owned(),
             kind: "text".to_owned(),
+            sticker_emoji: String::new(),
             special_media: None,
             outgoing,
+            protected: false,
             edited: false,
             send_state: chats::SendState::Sent,
             image_w: 0,
@@ -4519,6 +4884,94 @@ mod tests {
             buttons: Vec::new(),
             poll: None,
         }
+    }
+
+    #[test]
+    fn classic_captioned_photo_fills_bubble_width_at_source_aspect() {
+        let ctx = egui::Context::default();
+        let theme = theme::DEFAULT_THEME;
+        appearance::apply_theme(&ctx, theme);
+        let mut photo = test_message(1, false, 10, "Ana", "Legenda da foto");
+        photo.kind = "photo".into();
+        photo.image_w = 1280;
+        photo.image_h = 720;
+        let rows = [photo];
+        let mut result = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let bubble = Bubble::measure(
+                ui, &rows, 0, 520.0, false, false, false, theme, 1.0, false, None, None,
+            );
+            assert!(!bubble.standalone_media);
+            assert_eq!(bubble.media_width, bubble.width);
+            assert!((bubble.media_width / bubble.media - 16.0 / 9.0).abs() < 0.01);
+
+            let output = bubble.paint(
+                ui,
+                Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0)),
+                0.0,
+                &rows[0],
+                None,
+                None,
+                0,
+                0.0,
+                theme,
+                AudioDisplay::default(),
+                None,
+                None,
+                false,
+                false,
+            );
+            let area = output.media_rect.unwrap();
+            assert_eq!(area.width(), bubble.width);
+            assert_eq!(area.top(), output.bounds.top());
+            assert!((area.width() / area.height() - 16.0 / 9.0).abs() < 0.01);
+            let uv = cover_uv(area.size(), vec2(1280.0, 720.0));
+            assert!((uv.width() - 1.0).abs() < 1e-5);
+            assert!((uv.height() - 1.0).abs() < 1e-5);
+        });
+        result.textures_delta.clear();
+    }
+
+    #[test]
+    fn classic_standalone_portrait_gif_keeps_its_source_aspect() {
+        let ctx = egui::Context::default();
+        let theme = theme::DEFAULT_THEME;
+        appearance::apply_theme(&ctx, theme);
+        let mut gif = test_message(1, false, 10, "Ana", "");
+        gif.kind = "gif".into();
+        gif.image_w = 360;
+        gif.image_h = 640;
+        let rows = [gif];
+        let mut result = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let bubble = Bubble::measure(
+                ui, &rows, 0, 520.0, false, false, false, theme, 1.0, false, None, None,
+            );
+            assert!(bubble.standalone_media);
+            assert!(bubble.height <= V1_MEDIA_MAX_H);
+            assert!((bubble.width / bubble.height - 9.0 / 16.0).abs() < 0.01);
+
+            let output = bubble.paint(
+                ui,
+                Rect::from_min_size(pos2(0.0, 0.0), vec2(800.0, 600.0)),
+                0.0,
+                &rows[0],
+                None,
+                None,
+                0,
+                0.0,
+                theme,
+                AudioDisplay::default(),
+                None,
+                None,
+                false,
+                false,
+            );
+            let area = output.media_rect.unwrap();
+            assert!((area.width() / area.height() - 9.0 / 16.0).abs() < 0.01);
+            let uv = cover_uv(area.size(), vec2(360.0, 640.0));
+            assert!((uv.width() - 1.0).abs() < 1e-5);
+            assert!((uv.height() - 1.0).abs() < 1e-5);
+        });
+        result.textures_delta.clear();
     }
 
     #[test]
@@ -4551,6 +5004,17 @@ mod tests {
         assert!(album_frameless(true, true));
         assert!(!album_frameless(true, false));
         assert!(!album_frameless(false, true));
+    }
+
+    #[test]
+    fn album_caption_can_belong_to_a_later_item() {
+        let rows = [
+            test_message(1, false, 1, "A", ""),
+            test_message(2, false, 1, "A", "Legenda"),
+            test_message(3, false, 1, "A", ""),
+        ];
+        assert_eq!(album_caption_index(&rows, 0, rows.len()), 1);
+        assert_eq!(album_caption_index(&rows, 2, rows.len()), 2);
     }
 
     #[test]
@@ -4740,6 +5204,33 @@ mod tests {
             night.colors.msg_select_overlay,
             Color32::from_rgba_unmultiplied_const(119, 48, 144, 0x66)
         );
+    }
+
+    #[test]
+    fn classic_reply_keeps_the_excerpt_visible_beside_the_thumbnail() {
+        let ctx = egui::Context::default();
+        let theme = theme::DEFAULT_THEME;
+        appearance::apply_theme(&ctx, theme);
+        let mut photo = test_message(1, false, 11, "Ana", "Uma foto");
+        photo.kind = "photo".into();
+        photo.image_w = 320;
+        photo.image_h = 240;
+        let mut reply = test_message(2, false, 12, "Bia", "Ok");
+        reply.reply_to_id = Some(1);
+        let rows = [photo, reply];
+        let mut result = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let bubble = Bubble::measure(ui, &rows, 1, 400.0, false, false, false,
+                theme, 1.0, false, None, None);
+            assert!(bubble.reply_thumb);
+            bubble.paint(ui, Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0)),
+                0.0, &rows[1], None, None, 0, 0.0, theme, AudioDisplay::default(),
+                None, None, false, false);
+        });
+        result.textures_delta.clear();
+        assert!(result.shapes.iter().any(|shape| {
+            matches!(&shape.shape, Shape::Text(text) if text.galley.text() == "Uma foto"
+                && shape.clip_rect.contains(text.pos + text.galley.size() * 0.5))
+        }));
     }
 
     #[test]

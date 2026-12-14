@@ -14,9 +14,11 @@ mod about_dialog;
 mod bubble;
 mod motion;
 mod cache_chat;
+mod attachment_media;
+mod audio_output;
 mod composer_format;
 mod confirmation_dialog;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 mod chat_playback;
 mod theme;
 mod visual_v2;
@@ -38,7 +40,7 @@ mod tray;
 #[path = "../../../native/src/countries.rs"]
 mod countries;
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows))]
 #[allow(dead_code)]
 #[path = "../../../native/src/video/mod.rs"]
 mod video;
@@ -780,11 +782,11 @@ struct Media {
     gif_index: Option<usize>,
     load_ms: Option<f64>,
     error: Option<String>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     player: Option<Box<dyn video::Player>>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     clip: Result<tempfile::NamedTempFile, std::io::Error>,
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "windows"))]
     video_texture: Option<TextureHandle>,
 }
 
@@ -826,9 +828,9 @@ impl Media {
             gif_index: None,
             load_ms: None,
             error: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
             player: None,
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
             clip: {
                 use std::io::Write;
                 tempfile::Builder::new()
@@ -839,7 +841,7 @@ impl Media {
                         Ok(file)
                     })
             },
-            #[cfg(target_os = "linux")]
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
             video_texture: None,
         }
     }
@@ -878,7 +880,7 @@ impl Media {
             self.gif_epoch = None;
         }
 
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "windows"))]
         if video_visible && self.error.is_none() {
             if self.player.is_none() {
                 self.player =
@@ -928,7 +930,7 @@ impl Media {
         {
             player.pause();
         }
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(not(any(target_os = "linux", target_os = "windows")))]
         let _ = video_visible;
     }
 
@@ -938,7 +940,7 @@ impl Media {
                 Kind::Gif if self.gif_epoch.is_some() => {
                     return self.gif_texture.as_ref().or(self.thumbnail.as_ref());
                 }
-                #[cfg(target_os = "linux")]
+                #[cfg(any(target_os = "linux", target_os = "windows"))]
                 Kind::Video => return self.video_texture.as_ref().or(self.thumbnail.as_ref()),
                 _ => {}
             }

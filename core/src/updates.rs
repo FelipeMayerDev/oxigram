@@ -1,6 +1,7 @@
 //! Live updates: one task reads Telegram's update stream, keeps the local
 //! cache in step and forwards what the window needs to redraw.
 
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -23,6 +24,68 @@ use crate::store::chats::{self as cache, MessageRow, Presence};
 const BATCH_WINDOW: Duration = Duration::from_millis(30);
 const MAX_BATCH: usize = 100;
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
+const MAX_NOTIFIED_MESSAGES: usize = 4096;
+const MAX_NOTIFICATION_AGE: i64 = 5 * 60;
+
+/// Notification state for one updates task. Telegram replays updates during
+/// catch-up and after reconnect, so age and message identity are checked
+/// independently. The ID cache is bounded to keep long-running sessions small.
+struct NotificationGate {
+    session_started_at: i64,
+    seen: HashSet<(i64, i32)>,
+    order: VecDeque<(i64, i32)>,
+}
+
+impl NotificationGate {
+    fn new(session_started_at: i64) -> Self {
+        Self { session_started_at, seen: HashSet::new(), order: VecDeque::new() }
+    }
+
+    fn reconnect(&mut self, session_started_at: i64) {
+        self.session_started_at = session_started_at;
+    }
+
+    /// Filters inexpensive message properties and remembers eligible IDs
+    /// before consulting SQLite. Thus a replayed or old backlog entry never
+    /// causes a database read.
+    fn precheck(&mut self, message: &MessageRow, now: i64) -> bool {
+        self.precheck_identity(
+            message.peer_id,
+            message.id,
+            message.date,
+            message.outgoing,
+            now,
+        )
+    }
+
+    fn precheck_identity(&mut self, peer_id: i64, id: i32, date: i64, outgoing: bool, now: i64) -> bool {
+        if outgoing
+            || date < self.session_started_at
+            || now.saturating_sub(date) > MAX_NOTIFICATION_AGE
+        {
+            return false;
+        }
+        self.remember(peer_id, id)
+    }
+
+    fn is_unread(&self, id: i32, read_inbox: Option<i32>) -> bool {
+        !read_inbox.is_some_and(|read| id <= read)
+    }
+
+    fn remember(&mut self, peer_id: i64, id: i32) -> bool {
+        let key = (peer_id, id);
+        if !self.seen.insert(key) {
+            return false;
+        }
+        self.order.push_back(key);
+        if self.order.len() > MAX_NOTIFIED_MESSAGES {
+            if let Some(oldest) = self.order.pop_front() {
+                self.seen.remove(&oldest);
+            }
+        }
+        true
+    }
+}
 
 #[derive(Clone, Serialize)]
 #[serde(tag = "type", rename_all = "camelCase", rename_all_fields = "camelCase")]
@@ -200,32 +263,34 @@ impl UiSink {
         if !preferences.enabled {
             return;
         }
-        // Per-event kind, as in tdesktop's notifications settings. The cache
-        // keeps one `kind` string per dialog, so a megagroup arrives here as
-        // "channel" too — the same compromise the dialog list makes.
-        let per_event = match peer.kind.as_str() {
-            "channel" => preferences.channels,
-            "group" => preferences.groups,
-            _ => preferences.private_chats,
-        };
-        if !per_event {
-            return;
-        }
         let Some(notifier) = self.notifier.get() else { return };
         let active = self.active_chat.load(std::sync::atomic::Ordering::Relaxed);
         if active == message.peer_id && notifier.looking() {
             return;
         }
-        let (muted, listed_title, listed_photo) = match db.lock() {
+        let (muted, listed_kind, listed_title, listed_photo) = match db.lock() {
             Ok(conn) => (
                 cache::is_muted(&conn, message.peer_id),
+                cache::dialog_kind(&conn, message.peer_id),
                 cache::dialog_title(&conn, message.peer_id),
                 cache::dialog_photo(&conn, message.peer_id),
             ),
-            Err(_) => (None, None, None),
+            Err(_) => (None, None, None, None),
         };
-        // A chat missing from the list: private chats ring, others stay quiet.
-        if !preferences.include_muted && muted.unwrap_or(message.peer_id < 0) {
+        let per_event = notification_kind_enabled(
+            preferences,
+            &peer.kind,
+            peer.is_group,
+            listed_kind.as_deref(),
+            message.peer_id,
+        );
+        if !per_event {
+            return;
+        }
+        // Missing cache state is not evidence that a group or channel is
+        // unmuted. Keep unknown group/channel chats quiet until their mute
+        // state is known; private chats retain their ordinary default.
+        if should_suppress_muted_chat(preferences.include_muted, muted, message.peer_id) {
             return;
         }
         // Updates do not always carry the chat's details; the list has its
@@ -248,7 +313,9 @@ impl UiSink {
         } else {
             tr!("New message")
         };
-        let in_group = peer.kind == "group" || (peer.kind.is_empty() && message.peer_id < 0);
+        let in_group = peer.is_group
+            || peer.kind == "group"
+            || (peer.kind.is_empty() && message.peer_id < 0);
         let body = if preferences.show_sender && in_group && !sender.is_empty() && sender != title {
             format!("{sender}: {text}")
         } else {
@@ -324,6 +391,107 @@ impl UiSink {
     }
 }
 
+fn notification_kind_enabled(
+    preferences: NotificationPreferences,
+    kind: &str,
+    is_group: bool,
+    cached_kind: Option<&str>,
+    peer_id: i64,
+) -> bool {
+    if is_group || kind == "group" {
+        preferences.groups
+    } else {
+        let kind = if kind.is_empty() {
+            cached_kind.unwrap_or(if peer_id < 0 { "group" } else { "user" })
+        } else {
+            kind
+        };
+        match kind {
+            "group" => preferences.groups,
+            "channel" => preferences.channels,
+            _ => preferences.private_chats,
+        }
+    }
+}
+
+fn should_suppress_muted_chat(include_muted: bool, muted: Option<bool>, peer_id: i64) -> bool {
+    !include_muted && muted.unwrap_or(peer_id < 0)
+}
+
+#[cfg(test)]
+mod notification_tests {
+    use super::*;
+
+    #[test]
+    fn notification_preferences_distinguish_broadcasts_from_megagroups() {
+        let preferences = NotificationPreferences {
+            groups: true,
+            channels: false,
+            private_chats: false,
+            ..NotificationPreferences::default()
+        };
+
+        assert!(!notification_kind_enabled(preferences, "channel", false, None, -1));
+        assert!(notification_kind_enabled(preferences, "channel", true, None, -1));
+        assert!(notification_kind_enabled(preferences, "group", true, None, -1));
+        assert!(!notification_kind_enabled(preferences, "user", false, None, 1));
+    }
+
+    #[test]
+    fn empty_peer_kind_uses_cached_or_conservative_group_category() {
+        let preferences = NotificationPreferences {
+            groups: true,
+            channels: false,
+            private_chats: false,
+            ..NotificationPreferences::default()
+        };
+
+        assert!(notification_kind_enabled(preferences, "", false, None, -1));
+        assert!(notification_kind_enabled(preferences, "", false, Some("group"), -1));
+        assert!(!notification_kind_enabled(preferences, "", false, Some("channel"), -1));
+        assert!(!notification_kind_enabled(preferences, "", false, None, 1));
+    }
+
+    #[test]
+    fn unknown_negative_peers_keep_the_conservative_muted_fallback() {
+        assert!(should_suppress_muted_chat(false, None, -1));
+        assert!(!should_suppress_muted_chat(false, Some(false), -1));
+        assert!(should_suppress_muted_chat(false, Some(true), -1));
+        assert!(!should_suppress_muted_chat(false, None, 1));
+        assert!(!should_suppress_muted_chat(true, Some(true), -1));
+    }
+
+    #[test]
+    fn notification_gate_drops_backlog_read_messages_and_duplicates() {
+        let mut gate = NotificationGate::new(100);
+        assert!(!gate.precheck_identity(7, 1, 99, false, 100)); // older than this run
+        assert!(gate.precheck_identity(7, 2, 100, false, 100));
+        assert!(!gate.is_unread(2, Some(2))); // already read, after precheck
+        assert!(gate.precheck_identity(7, 3, 100, false, 100));
+        assert!(gate.is_unread(3, Some(2)));
+        assert!(!gate.precheck_identity(7, 3, 100, false, 100)); // replayed update
+        assert!(gate.precheck_identity(8, 3, 100, false, 100)); // IDs are peer-local
+    }
+
+    #[test]
+    fn reconnect_moves_age_floor_but_keeps_duplicate_memory() {
+        let mut gate = NotificationGate::new(100);
+        assert!(gate.precheck_identity(7, 3, 100, false, 100));
+        gate.reconnect(200);
+        assert!(!gate.precheck_identity(7, 3, 200, false, 200));
+        assert!(!gate.precheck_identity(7, 4, 199, false, 200));
+        assert!(gate.precheck_identity(7, 5, 200, false, 200));
+    }
+
+    #[test]
+    fn old_after_suspend_and_outgoing_messages_stop_before_database_lookup() {
+        let mut gate = NotificationGate::new(100);
+        assert!(!gate.precheck_identity(7, 1, 100, true, 100)); // outgoing
+        assert!(!gate.precheck_identity(7, 2, 100, false, 401)); // > 5 min old
+        assert!(gate.precheck_identity(7, 3, 101, false, 401)); // age exactly 5 min
+    }
+}
+
 pub async fn run(client: Client, receiver: mpsc::Receiver<UpdatesLike>, db: Db, ui: Arc<UiSink>) {
     // Replay what arrived while closed (getDifference), like official clients.
     let configuration = UpdatesConfiguration { catch_up: true };
@@ -336,6 +504,7 @@ pub async fn run(client: Client, receiver: mpsc::Receiver<UpdatesLike>, db: Db, 
     };
 
     let mut online = true;
+    let mut notification_gate = NotificationGate::new(unix_timestamp());
     let mut backoff = Duration::from_secs(1);
     loop {
         let first = match stream.next().await {
@@ -357,17 +526,20 @@ pub async fn run(client: Client, receiver: mpsc::Receiver<UpdatesLike>, db: Db, 
         let mut events = Vec::new();
         if !online {
             online = true;
+            // A reconnect starts a fresh age window. Replayed messages from
+            // the outage stay quiet, while messages arriving now remain eligible.
+            notification_gate.reconnect(unix_timestamp());
             events.push(UiEvent::Connection { online: true });
         }
         events.extend(apply(&db, &ui, first));
-        notify_new(&ui, &db, &events);
+        notify_new(&ui, &db, &mut notification_gate, &events);
         // Gather whatever else arrives right away into the same batch.
         while events.len() < MAX_BATCH {
             match timeout(BATCH_WINDOW, stream.next()).await {
                 Ok(Ok(update)) => {
                     let start = events.len();
                     events.extend(apply(&db, &ui, update));
-                    notify_new(&ui, &db, &events[start..]);
+                    notify_new(&ui, &db, &mut notification_gate, &events[start..]);
                 }
                 _ => break,
             }
@@ -376,12 +548,29 @@ pub async fn run(client: Client, receiver: mpsc::Receiver<UpdatesLike>, db: Db, 
     }
 }
 
-fn notify_new(ui: &UiSink, db: &Db, events: &[UiEvent]) {
+fn notify_new(ui: &UiSink, db: &Db, gate: &mut NotificationGate, events: &[UiEvent]) {
     for event in events {
         if let UiEvent::Message { message, peer } = event {
+            if !gate.precheck(message, unix_timestamp()) {
+                continue;
+            }
+            let read_inbox = db
+                .lock()
+                .ok()
+                .and_then(|conn| cache::read_inbox_limit(&conn, message.peer_id));
+            if !gate.is_unread(message.id, read_inbox) {
+                continue;
+            }
             ui.notify(db, message, peer, &message.sender_name);
         }
     }
+}
+
+fn unix_timestamp() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
 }
 
 /// The body of a notification: the text, or what kind of message it is.

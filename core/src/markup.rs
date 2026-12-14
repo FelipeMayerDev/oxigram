@@ -31,6 +31,8 @@ pub fn parse(text: &str) -> (String, Vec<tl::enums::MessageEntity>) {
     let mut units: i32 = 0; // UTF-16 length of `out`
     let mut open: Vec<(Kind, i32)> = Vec::new();
     let mut entities = Vec::new();
+    let mut mention_link: Option<(String, i64, i32)> = None;
+    let mut text_url_link: Option<(String, String, i32)> = None;
     let mut rest = text;
 
     while !rest.is_empty() {
@@ -65,6 +67,73 @@ pub fn parse(text: &str) -> (String, Vec<tl::enums::MessageEntity>) {
                 }
                 continue;
             }
+        }
+
+        if let Some((suffix, user_id, start)) = mention_link.as_ref()
+            && rest.starts_with(suffix)
+        {
+            if units > *start {
+                entities.push(tl::types::MessageEntityMentionName {
+                    offset: *start,
+                    length: units - *start,
+                    user_id: *user_id,
+                }.into());
+            }
+            rest = &rest[suffix.len()..];
+            mention_link = None;
+            continue;
+        }
+
+        if let Some((suffix, url, start)) = text_url_link.as_ref()
+            && rest.starts_with(suffix)
+        {
+            if units > *start {
+                entities.push(tl::types::MessageEntityTextUrl {
+                    offset: *start,
+                    length: units - *start,
+                    url: url.clone(),
+                }.into());
+            }
+            rest = &rest[suffix.len()..];
+            text_url_link = None;
+            continue;
+        }
+
+        if mention_link.is_some()
+            && let Some(escaped) = rest.strip_prefix('\\')
+            && let Some(character) = escaped.chars().next()
+        {
+            out.push(character);
+            units += character.len_utf16() as i32;
+            rest = &escaped[character.len_utf8()..];
+            continue;
+        }
+
+        if text_url_link.is_some()
+            && let Some(escaped) = rest.strip_prefix('\\')
+            && let Some(character) = escaped.chars().next()
+        {
+            out.push(character);
+            units += character.len_utf16() as i32;
+            rest = &escaped[character.len_utf8()..];
+            continue;
+        }
+
+        if mention_link.is_none()
+            && let Some((user_id, suffix)) = mention_link_start(rest)
+        {
+            mention_link = Some((suffix, user_id, units));
+            rest = &rest[1..]; // The opening '[' is wire markup.
+            continue;
+        }
+
+        if mention_link.is_none()
+            && text_url_link.is_none()
+            && let Some((url, suffix)) = text_url_link_start(rest)
+        {
+            text_url_link = Some((suffix, url, units));
+            rest = &rest[1..];
+            continue;
         }
 
         if let Some(&(marker, kind)) = MARKERS.iter().find(|(m, _)| rest.starts_with(m)) {
@@ -117,6 +186,101 @@ fn strip_language(body: &str) -> &str {
     }
 }
 
+/// Parses the private-user Markdown link emitted by the composer for a name
+/// that has no public username. Other Markdown links remain literal text.
+fn mention_link_start(text: &str) -> Option<(i64, String)> {
+    let label = text.strip_prefix('[')?;
+    let close = label.find("](tg://user?id=")?;
+    let mut escaped = false;
+    for character in label[..close].chars() {
+        if escaped {
+            escaped = false;
+        } else if character == '\\' {
+            escaped = true;
+        } else if matches!(character, '[' | ']') {
+            return None;
+        }
+    }
+    let target_start = 1 + close + "](tg://user?id=".len();
+    let target_end = text[target_start..].find(')')? + target_start;
+    let raw_id = &text[target_start..target_end];
+    if raw_id.is_empty() || !raw_id.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let user_id = raw_id.parse::<i64>().ok()?;
+    if user_id <= 0 {
+        return None;
+    }
+    let suffix = text[1 + close..=target_end].to_owned();
+    Some((user_id, suffix))
+}
+
+/// Parses a composer text URL link. Private-user links are handled separately
+/// so they retain their more specific `MentionName` entity.
+fn text_url_link_start(text: &str) -> Option<(String, String)> {
+    let label = text.strip_prefix('[')?;
+    let close = label.find("](")?;
+    let mut escaped = false;
+    for character in label[..close].chars() {
+        if escaped {
+            escaped = false;
+        } else if character == '\\' {
+            escaped = true;
+        } else if matches!(character, '[' | ']') {
+            return None;
+        }
+    }
+    let target_start = close + 3;
+    let mut target = String::new();
+    let mut escaped = false;
+    let mut target_end = None;
+    for (index, character) in text[target_start..].char_indices() {
+        if escaped {
+            target.push(character);
+            escaped = false;
+        } else if character == '\\' {
+            escaped = true;
+        } else if character == ')' {
+            target_end = Some(target_start + index);
+            break;
+        } else {
+            target.push(character);
+        }
+    }
+    let target_end = target_end?;
+    if !valid_link_target(&target) {
+        return None;
+    }
+    let suffix = text[1 + close..=target_end].to_owned();
+    Some((target, suffix))
+}
+
+fn valid_link_target(target: &str) -> bool {
+    if target.is_empty()
+        || target.chars().any(char::is_whitespace)
+        || target.starts_with("tg://user?id=")
+    {
+        return false;
+    }
+    let Some((scheme, rest)) = target.split_once(':') else {
+        return false;
+    };
+    let mut characters = scheme.chars();
+    if !characters.next().is_some_and(|character| character.is_ascii_alphabetic())
+        || !characters.all(|character| character.is_ascii_alphanumeric() || matches!(character, '+' | '.' | '-'))
+        || rest.is_empty()
+    {
+        return false;
+    }
+    if matches!(scheme, "http" | "https" | "tg") {
+        rest.strip_prefix("//").is_some_and(|host| {
+            !host.is_empty() && !host.starts_with('/') && !host.starts_with('?')
+        })
+    } else {
+        true
+    }
+}
+
 fn utf16_len(text: &str) -> i32 {
     text.encode_utf16().count() as i32
 }
@@ -159,6 +323,7 @@ fn offset_of(entity: &tl::enums::MessageEntity) -> i32 {
         E::Spoiler(e) => e.offset,
         E::Code(e) => e.offset,
         E::Pre(e) => e.offset,
+        E::MentionName(e) => e.offset,
         _ => 0,
     }
 }
@@ -173,6 +338,7 @@ fn shift_after(entity: &mut tl::enums::MessageEntity, at: i32, by: i32) {
         E::Spoiler(e) => &mut e.offset,
         E::Code(e) => &mut e.offset,
         E::Pre(e) => &mut e.offset,
+        E::MentionName(e) => &mut e.offset,
         _ => return,
     };
     if *offset >= at {
@@ -222,6 +388,94 @@ mod tests {
     fn offsets_count_utf16_units() {
         // The emoji is two UTF-16 units.
         assert_eq!(spans("😀 **жир**"), ("😀 жир".into(), vec![("bold", 3, 3)]));
+    }
+
+    #[test]
+    fn user_link_becomes_an_id_backed_mention_entity() {
+        use tl::enums::MessageEntity as E;
+
+        let (text, entities) = parse("Oi [Ána](tg://user?id=123)!");
+        assert_eq!(text, "Oi Ána!");
+        assert!(entities.iter().any(|entity| matches!(
+            entity,
+            E::MentionName(entity)
+                if entity.offset == 3 && entity.length == 3 && entity.user_id == 123
+        )));
+    }
+
+    #[test]
+    fn user_link_can_keep_surrounding_formatting() {
+        use tl::enums::MessageEntity as E;
+
+        let (text, entities) = parse("**Oi** [Ána](tg://user?id=123)");
+        assert_eq!(text, "Oi Ána");
+        assert!(entities.iter().any(|entity| matches!(
+            entity,
+            E::Bold(entity) if entity.offset == 0 && entity.length == 2
+        )));
+        assert!(entities.iter().any(|entity| matches!(
+            entity,
+            E::MentionName(entity)
+                if entity.offset == 3 && entity.length == 3 && entity.user_id == 123
+        )));
+    }
+
+    #[test]
+    fn escaped_brackets_and_unicode_offsets_survive_the_id_link() {
+        use tl::enums::MessageEntity as E;
+
+        let (text, entities) = parse("😀 [A\\]na](tg://user?id=00123)");
+        assert_eq!(text, "😀 A]na");
+        assert!(entities.iter().any(|entity| matches!(
+            entity,
+            E::MentionName(entity)
+                if entity.offset == 3 && entity.length == 4 && entity.user_id == 123
+        )));
+    }
+
+    #[test]
+    fn invalid_private_user_links_remain_literal() {
+        let input = "[Ana](tg://user?id=0)";
+        assert_eq!(parse(input).0, input);
+    }
+
+    #[test]
+    fn text_url_link_becomes_an_entity_and_unescapes_its_target() {
+        use tl::enums::MessageEntity as E;
+
+        let (text, entities) = parse("😀 [clique aqui](https://example.test/a\\)b)");
+        assert_eq!(text, "😀 clique aqui");
+        assert!(entities.iter().any(|entity| matches!(
+            entity,
+            E::TextUrl(entity)
+                if entity.offset == 3
+                    && entity.length == 11
+                    && entity.url == "https://example.test/a)b"
+        )));
+    }
+
+    #[test]
+    fn escaped_markdown_markers_inside_link_label_stay_literal() {
+        use tl::enums::MessageEntity as E;
+
+        let (text, entities) = parse("[use \\*\\* as text](https://example.test)");
+        assert_eq!(text, "use ** as text");
+        assert!(entities.iter().any(|entity| matches!(
+            entity,
+            E::TextUrl(entity) if entity.offset == 0 && entity.length == 14
+        )));
+        assert!(!entities.iter().any(|entity| matches!(entity, E::Bold(_))));
+    }
+
+    #[test]
+    fn malformed_or_non_url_markdown_links_stay_literal() {
+        for input in [
+            "[name](word)",
+            "[name](https://)",
+            "[Ana](tg://user?id=abc)",
+        ] {
+            assert_eq!(parse(input).0, input);
+        }
     }
 
     #[test]

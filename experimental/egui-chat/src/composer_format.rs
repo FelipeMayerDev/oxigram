@@ -215,6 +215,32 @@ impl Draft {
         self.sync_text_edit(&updated, (cursor, cursor));
     }
 
+    /// Replaces a token with a display name that mentions a Telegram user by
+    /// ID. The target remains attached to the visible text as it is edited.
+    pub fn replace_with_mention(
+        &mut self,
+        range: (usize, usize),
+        inserted: &str,
+        mention_length: usize,
+        user_id: i64,
+    ) {
+        if user_id <= 0 || mention_length == 0 || mention_length > inserted.chars().count() {
+            return;
+        }
+        self.selection = range;
+        self.insert_at_selection(inserted);
+        let (offset, _) = char_range_to_utf16(&self.text, range.0, range.0);
+        let end = char_to_utf16(&self.text, range.0.saturating_add(mention_length));
+        subtract_entity_range(&mut self.entities, "mentionName", offset, end);
+        self.entities.push(Entity {
+            kind: "mentionName".to_owned(),
+            offset,
+            length: end - offset,
+            target: Some(user_id.to_string()),
+        });
+        normalize_entities(&mut self.entities);
+    }
+
     pub fn sync_text_edit(&mut self, updated: &str, selection: (usize, usize)) {
         let old_text = self.text.clone();
         let (old_start, old_end, new_end) = changed_char_range(&old_text, updated);
@@ -423,37 +449,81 @@ impl Draft {
     /// Serializes draft entities back into the typing markers the core
     /// `markup::parse` understands, so toolbar-applied formatting and input
     /// replacements survive the send path (which carries plain text only).
-    /// Entities without a text marker (underline, links) keep their text.
+    /// Entities without a typing marker keep their text unless the wire
+    /// format has an explicit link representation.
     pub fn markdown_text(&self) -> String {
         let text = self.text.as_str();
-        let mut events: Vec<(usize, bool, &'static str)> = Vec::new();
+        // (byte offset, ordering at that boundary, marker). Telegram mentions
+        // without usernames are represented as Markdown's tg://user link;
+        // core's parser turns that link into MessageEntityMentionName.
+        let mut events: Vec<(usize, u8, String)> = Vec::new();
         for entity in &self.entities {
+            let Some((start, end)) = utf16_byte_range(text, entity.offset, entity.length)
+            else {
+                continue;
+            };
+            if entity.kind == "mentionName"
+                && let Some(user_id) = entity.target.as_deref().and_then(|id| id.parse::<i64>().ok())
+                && user_id > 0
+            {
+                events.push((start, 3, "[".to_owned()));
+                events.push((end, 0, format!("](tg://user?id={user_id})")));
+                continue;
+            }
+            if entity.kind == "textUrl"
+                && let Some(url) = entity.target.as_deref().filter(|url| !url.is_empty())
+            {
+                let escaped_url = url.replace('\\', "\\\\").replace(')', "\\)");
+                events.push((start, 3, "[".to_owned()));
+                events.push((end, 0, format!("]({escaped_url})")));
+                continue;
+            }
             let Some(marker) = format_for_entity_kind(&entity.kind)
                 .and_then(|format| format.marker())
             else {
                 continue;
             };
-            let Some((start, end)) = utf16_byte_range(text, entity.offset, entity.length)
-            else {
-                continue;
-            };
-            events.push((start, true, marker));
-            events.push((end, false, marker));
+            events.push((start, 2, marker.to_owned()));
+            events.push((end, 1, marker.to_owned()));
         }
-        // Markers wrap spans like a stack, so at the same offset the
-        // closings come first.
-        events.sort_by(|(start, open, _), (other_start, other_open, _)| {
-            start.cmp(other_start).then(open.cmp(other_open))
-        });
+        // At shared boundaries, close links before closing formatting, then
+        // open formatting before opening links. This keeps nested markup valid.
+        events.sort_by_key(|(offset, order, _)| (*offset, *order));
         let mut out = String::with_capacity(text.len());
         let mut at = 0;
-        for (offset, _, marker) in events {
+        let mut inside_link = false;
+        for (offset, order, marker) in events {
             let offset = offset.min(text.len());
-            out.push_str(&text[at..offset]);
-            out.push_str(marker);
+            let chunk = &text[at..offset];
+            if inside_link {
+                for ch in chunk.chars() {
+                    if matches!(ch, '\\' | '[' | ']' | '*' | '_' | '~' | '|' | '`') {
+                        out.push('\\');
+                    }
+                    out.push(ch);
+                }
+            } else {
+                out.push_str(chunk);
+            }
+            out.push_str(&marker);
+            if order == 3 {
+                inside_link = true;
+            } else if order == 0 && marker.starts_with("](" ) {
+                inside_link = false;
+            }
             at = offset;
         }
-        out.push_str(&text[at..]);
+        let tail = &text[at..];
+        if inside_link {
+            for ch in tail.chars() {
+            if matches!(ch, '\\' | '[' | ']' | '*' | '_' | '~' | '|' | '`') {
+                    out.push('\\');
+                }
+                out.push(ch);
+            }
+        } else {
+            out.push_str(tail);
+        }
         out
     }
 }
@@ -686,6 +756,20 @@ mod tests {
     }
 
     #[test]
+    fn inserting_emoji_replaces_selection_and_keeps_surrounding_entities() {
+        let mut draft = Draft {
+            text: "a😀b".to_owned(),
+            entities: vec![entity("bold", 0, 4)],
+            selection: (1, 2),
+            ..Default::default()
+        };
+        draft.insert_at_selection("🫶🏽");
+        assert_eq!(draft.text, "a🫶🏽b");
+        assert_eq!(draft.entities, [entity("bold", 0, 6)]);
+        assert_eq!(draft.selection, (3, 3));
+    }
+
+    #[test]
     fn word_before_typed_markers_is_wrapped() {
         let mut draft = typed("olá**", 5);
         assert!(draft.consume_input_markers());
@@ -750,6 +834,44 @@ mod tests {
         // Underline and links have no text marker and keep their text bare.
         draft.entities.push(entity("underline", 6, 7));
         assert_eq!(draft.markdown_text(), "**texto** ||simples||");
+    }
+
+    #[test]
+    fn id_mention_round_trips_as_telegram_mention_name() {
+        let mut draft = typed("Oi @A", 5);
+        draft.replace_with_mention((3, 5), "Ána ", 3, 123);
+
+        assert_eq!(draft.text, "Oi Ána ");
+        assert_eq!(draft.markdown_text(), "Oi [Ána](tg://user?id=123) ");
+    }
+
+    #[test]
+    fn id_mention_keeps_other_formatting_in_the_wire_text() {
+        let mut draft = typed("Oi Ána", 6);
+        draft.entities = vec![Entity {
+            kind: "mentionName".to_owned(),
+            offset: 3,
+            length: 3,
+            target: Some("123".to_owned()),
+        }, entity("bold", 0, 2)];
+
+        assert_eq!(draft.markdown_text(), "**Oi** [Ána](tg://user?id=123)");
+    }
+
+    #[test]
+    fn text_url_entity_survives_the_wire_text_and_escapes_closing_parenthesis() {
+        let mut draft = typed("😀 clique aqui", 13);
+        draft.entities.push(Entity {
+            kind: "textUrl".to_owned(),
+            offset: 3,
+            length: 11,
+            target: Some("https://example.test/a)b".to_owned()),
+        });
+
+        assert_eq!(
+            draft.markdown_text(),
+            "😀 [clique aqui](https://example.test/a\\)b)"
+        );
     }
 
     #[test]

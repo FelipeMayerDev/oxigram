@@ -45,6 +45,9 @@ pub struct MediaInfo {
     /// Extension for the full file when the client can play or show it.
     pub file_ext: Option<&'static str>,
     pub image: Option<ImageSource>,
+    /// Intrinsic media dimensions when Telegram provides them independently
+    /// of a downloadable preview thumbnail.
+    pub dimensions: Option<(i32, i32)>,
     pub file_name: String,
     pub file_size: i64,
     /// Seconds of audio or video; 0 when not known.
@@ -61,6 +64,7 @@ impl MediaInfo {
             kind,
             file_ext: None,
             image: None,
+            dimensions: None,
             file_name: String::new(),
             file_size: 0,
             duration: 0,
@@ -440,6 +444,7 @@ fn document_info(media: &tl::types::MessageMediaDocument) -> MediaInfo {
         }
         .into()
     };
+    let dimensions = document_dimensions(mime, media.ttl_seconds.is_some(), video_size, image_size);
     let image = if media.ttl_seconds.is_some() {
         None
     } else if is_sticker && mime == "image/webp" {
@@ -454,7 +459,7 @@ fn document_info(media: &tl::types::MessageMediaDocument) -> MediaInfo {
         })
     } else {
         // Videos, animated stickers and files show their preview frame.
-        document_thumbnail(document).map(|thumb| with_video_size(thumb, video_size))
+        document_thumbnail(document).map(|thumb| with_media_size(thumb, dimensions))
     };
 
     // Formats the WebView can play. Anything else stays a plain file row.
@@ -485,6 +490,7 @@ fn document_info(media: &tl::types::MessageMediaDocument) -> MediaInfo {
         kind,
         file_ext,
         image,
+        dimensions,
         file_name,
         file_size: document.size,
         duration,
@@ -493,14 +499,33 @@ fn document_info(media: &tl::types::MessageMediaDocument) -> MediaInfo {
     }
 }
 
-/// The box ratio of a video comes from `DocumentAttributeVideo`, which is
-/// authoritative; the preview thumb's size can differ (rounding, rotation).
-fn with_video_size(mut thumb: ImageSource, video: Option<(i32, i32)>) -> ImageSource {
-    if let Some((w, h)) = video.filter(|(w, h)| *w > 0 && *h > 0) {
+/// Intrinsic media dimensions are authoritative; a preview thumb's size can
+/// differ because of rounding, rotation, or Telegram's square GIF previews.
+fn with_media_size(mut thumb: ImageSource, dimensions: Option<(i32, i32)>) -> ImageSource {
+    if let Some((w, h)) = dimensions.filter(|(w, h)| *w > 0 && *h > 0) {
         thumb.width = w;
         thumb.height = h;
     }
     thumb
+}
+
+fn document_dimensions(
+    mime: &str,
+    ephemeral: bool,
+    video: Option<(i32, i32)>,
+    image: Option<(i32, i32)>,
+) -> Option<(i32, i32)> {
+    if ephemeral {
+        return None;
+    }
+    let valid = |size: Option<(i32, i32)>| size.filter(|(w, h)| *w > 0 && *h > 0);
+    valid(video).or_else(|| {
+        if mime == "image/gif" {
+            valid(image)
+        } else {
+            None
+        }
+    })
 }
 
 fn document_thumbnail(document: &tl::types::Document) -> Option<ImageSource> {
@@ -634,7 +659,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn video_attribute_size_overrides_thumb() {
+    fn document_attribute_size_overrides_thumb() {
         let thumb = || ImageSource {
             location: tl::types::InputDocumentFileLocation {
                 id: 1,
@@ -648,12 +673,30 @@ mod tests {
             height: 180,
             ext: "jpg",
         };
-        let t = with_video_size(thumb(), Some((720, 1280)));
+        let t = with_media_size(thumb(), Some((720, 1280)));
         assert_eq!((t.width, t.height), (720, 1280));
         for none in [None, Some((0, 1280)), Some((720, 0))] {
-            let t = with_video_size(thumb(), none);
+            let t = with_media_size(thumb(), none);
             assert_eq!((t.width, t.height), (320, 180));
         }
+    }
+
+    #[test]
+    fn gif_canvas_size_is_kept_without_a_thumbnail() {
+        assert_eq!(
+            document_dimensions("image/gif", false, None, Some((640, 360))),
+            Some((640, 360))
+        );
+        assert_eq!(
+            document_dimensions("video/mp4", false, Some((720, 1280)), Some((640, 360))),
+            Some((720, 1280))
+        );
+        assert_eq!(
+            document_dimensions("image/gif", true, None, Some((640, 360))),
+            None,
+            "ephemeral media must not expose dimensions that make a preview render"
+        );
+        assert_eq!(document_dimensions("image/gif", false, None, Some((0, 360))), None);
     }
 
     fn size(kind: &str, w: i32, h: i32) -> tl::enums::PhotoSize {

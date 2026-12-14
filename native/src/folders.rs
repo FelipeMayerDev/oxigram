@@ -193,6 +193,8 @@ mod tests {
             bot: false,
             presence: None,
             can_post: true,
+            can_send_text: true,
+            can_send_media: true,
         }
     }
 

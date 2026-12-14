@@ -1546,6 +1546,9 @@ pub fn discard_uploads(tg: &Telegram, tokens: &[String]) {
 pub struct AlbumItem {
     pub token: String,
     pub as_photo: bool,
+    /// This item's own caption; empty falls back to the album caption.
+    #[serde(default)]
+    pub caption: String,
     /// "seconds,width,height" for a video, empty otherwise.
     #[serde(default)]
     pub video: String,
@@ -1599,6 +1602,15 @@ pub async fn send_album_as(
     let mut random_ids = Vec::with_capacity(items.len());
     for (index, ((item, file), thumb)) in items.iter().zip(uploaded).zip(thumbs).enumerate() {
         let file = file.ok_or_else(|| UiError::new("UPLOAD_FAILED", "the upload is gone"))?;
+        // tdesktop: every album item carries its own caption; empty ones
+        // fall back to the composer caption on the first item only.
+        let (item_caption, item_entities) = if item.caption.is_empty() && index != 0 {
+            (String::new(), Vec::new())
+        } else if item.caption.is_empty() {
+            (caption.clone(), entities.clone())
+        } else {
+            crate::markup::parse(item.caption.trim())
+        };
         if send_as_id.is_some() {
             let media = if item.as_photo {
                 tl::types::InputMediaUploadedPhoto {
@@ -1652,15 +1664,18 @@ pub async fn send_album_as(
                 tl::types::InputSingleMedia {
                     media,
                     random_id,
-                    message: if index == 0 { caption.clone() } else { String::new() },
-                    entities: (index == 0 && !entities.is_empty()).then(|| entities.clone()),
+                    message: item_caption.clone(),
+                    entities: (!item_entities.is_empty()).then(|| item_entities.clone()),
                 },
             ));
             continue;
         }
         let mut media = InputMedia::new();
-        if index == 0 {
-            media = media.caption(caption.clone()).fmt_entities(entities.clone()).reply_to(reply_to);
+        if !item_caption.is_empty() {
+            media = media.caption(item_caption).fmt_entities(item_entities);
+            if index == 0 {
+                media = media.reply_to(reply_to);
+            }
         }
         media = if item.as_photo {
             media.photo(file)

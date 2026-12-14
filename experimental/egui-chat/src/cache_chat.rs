@@ -8274,6 +8274,62 @@ async fn export_photo(
     .map_err(|err| err.to_string())?
 }
 
+/// tdesktop's photo preparation: JPEG/WebP become quality-87 JPEGs, sized
+/// down to a 1280px fit; PNG keeps its format (and transparency) but still
+/// shrinks. GIF and undecodable bytes go through untouched.
+fn compress_for_sending(name: &str, bytes: Vec<u8>) -> (String, Vec<u8>) {
+    const MAX_SIDE: u32 = 1280;
+    const JPEG_QUALITY: u8 = 87;
+    let starts_with = |magic: &[u8]| bytes.starts_with(magic);
+    let is_gif = starts_with(b"GIF87a") || starts_with(b"GIF89a");
+    let is_png = starts_with(b"\x89PNG");
+    let is_jpeg = starts_with(b"\xff\xd8");
+    if !(is_gif || is_png || is_jpeg) {
+        return (name.to_owned(), bytes);
+    }
+    let Ok(decoded) = image::load_from_memory(&bytes) else {
+        return (name.to_owned(), bytes);
+    };
+    let oversized = decoded.width().max(decoded.height()) > MAX_SIDE;
+    let fitted = || {
+        let scale = MAX_SIDE as f32 / decoded.width().max(decoded.height()) as f32;
+        let width = ((decoded.width() as f32 * scale).round() as u32).max(1);
+        let height = ((decoded.height() as f32 * scale).round() as u32).max(1);
+        decoded.resize(width, height, image::imageops::FilterType::Triangle)
+    };
+    if is_gif {
+        return (name.to_owned(), bytes);
+    }
+    if is_png {
+        if !oversized {
+            return (name.to_owned(), bytes);
+        }
+        let mut png = Vec::new();
+        if image::DynamicImage::ImageRgba8(fitted().into_rgba8())
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .is_ok()
+        {
+            return (name.to_owned(), png);
+        }
+        return (name.to_owned(), bytes);
+    }
+    let fitted = if oversized { fitted() } else { decoded };
+    let mut jpeg = Vec::new();
+    let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, JPEG_QUALITY);
+    if fitted
+        .to_rgb8()
+        .write_with_encoder(encoder)
+        .is_err()
+    {
+        return (name.to_owned(), bytes);
+    }
+    let stem = name
+        .rsplit_once('.')
+        .map_or(name, |(stem, _)| stem)
+        .to_owned();
+    (format!("{stem}.jpg"), jpeg)
+}
+
 fn attachment_bytes(path: &Path) -> Result<(String, Vec<u8>), String> {
     use std::io::Read;
     let name = path
@@ -8410,15 +8466,24 @@ async fn send_attachments(
                 }
             };
             let (name, bytes) = file;
+            let (name, bytes) = if as_photo(index) {
+                compress_for_sending(&name, bytes)
+            } else {
+                (name, bytes)
+            };
             let token = attachment_upload_token(job_id, index);
             let progress_token = token.clone();
             let total_bytes = bytes.len() as u64;
             let thumb = video(index)
                 .and_then(|_| metadata[index].as_ref().map(|(_, _, _, thumb)| thumb.clone()));
+            let caption = captions
+                .get(index)
+                .map_or(group_caption, |entry| entry.as_str())
+                .to_owned();
             let outgoing = actions::OutgoingFile {
                 peer_id: peer,
                 name,
-                caption: group_caption.to_owned(),
+                caption,
                 reply_to: group_reply,
                 as_photo: as_photo(index),
                 token,
@@ -8470,6 +8535,11 @@ async fn send_attachments(
                     return AttachmentSendOutcome { rows, sent_count, error: Some(error.to_string()), cancelled: false };
                 }
             };
+            let (name, bytes) = if as_photo(index) {
+                compress_for_sending(&name, bytes)
+            } else {
+                (name, bytes)
+            };
             let token = attachment_upload_token(job_id, index);
             tokens.push(token.clone());
             sizes.push(bytes.len() as u64);
@@ -8487,9 +8557,12 @@ async fn send_attachments(
             let video = video(index).map_or_else(String::new, |(seconds, width, height)| {
                 format!("{seconds},{width},{height}")
             });
+            let own_caption =
+                captions.get(index).map_or("", |entry| entry.as_str()).to_owned();
             items.push(actions::AlbumItem {
                 token,
                 as_photo: as_photo(index),
+                caption: own_caption,
                 video,
             });
         }
@@ -8526,6 +8599,40 @@ mod attachment_transport_tests {
 
     fn paths(names: &[&str]) -> Vec<PathBuf> {
         names.iter().map(PathBuf::from).collect()
+    }
+
+    fn jpeg_bytes(width: u32, height: u32) -> Vec<u8> {
+        let image = image::RgbaImage::from_pixel(width, height, image::Rgba([12, 200, 90, 255]));
+        let mut jpeg = Vec::new();
+        image::DynamicImage::ImageRgba8(image.into())
+            .write_to(&mut std::io::Cursor::new(&mut jpeg), image::ImageFormat::Jpeg)
+            .unwrap();
+        jpeg
+    }
+
+    #[test]
+    fn compress_for_sending_shrinks_oversized_photos_to_jpeg() {
+        let (name, bytes) = compress_for_sending("picture.png.jpeg", jpeg_bytes(2000, 1000));
+        assert_eq!(name, "picture.png.jpg");
+        assert!(bytes.starts_with(b"\xff\xd8"));
+        let decoded = image::load_from_memory(&bytes).unwrap();
+        assert!(decoded.width().max(decoded.height()) <= 1280);
+        assert_eq!(decoded.width(), 1280);
+        assert_eq!(decoded.height(), 640);
+    }
+
+    #[test]
+    fn compress_for_sending_reencodes_small_jpegs_and_leaves_gifs() {
+        // A small JPEG keeps its dimensions but is still re-encoded (EXIF strip).
+        let (name, bytes) = compress_for_sending("shot.jpeg", jpeg_bytes(640, 480));
+        assert_eq!(name, "shot.jpg");
+        assert!(image::load_from_memory(&bytes).is_ok());
+        // Animated GIFs travel untouched.
+        let gif = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/motion.gif"))
+            .unwrap();
+        let (name, kept) = compress_for_sending("motion.gif", gif.clone());
+        assert_eq!(name, "motion.gif");
+        assert_eq!(kept, gif);
     }
 
     fn video_metadata(count: usize) -> Vec<Option<(u64, i32, i32, Vec<u8>)>> {

@@ -34,6 +34,8 @@ mod proxy_settings_ui;
 const PAGE_SIZE: usize = 80;
 const THUMB_LIMIT: usize = 48;
 const THUMB_IN_FLIGHT: usize = 12;
+/// Same speed for the chat lists; the default wheel step felt slow there.
+const DIALOG_LIST_WHEEL_MULTIPLIER: f32 = 3.3;
 const TOAST_FOR: Duration = Duration::from_millis(2_500);
 const REPLY_JUMP_HIGHLIGHT_FOR: Duration = Duration::from_millis(1_500);
 const GLOBAL_SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
@@ -108,6 +110,46 @@ fn attachment_is_photo(path: &Path) -> bool {
 struct AttachmentOptions {
     group_as_album: bool,
     compress_photos: bool,
+}
+
+/// Optimistic bubbles for queued attachments: a heavily downscaled preview
+/// per pending row — upscaled it reads as a blur until the real photo lands.
+fn blurry_placeholder(image: &egui::ColorImage) -> egui::ColorImage {
+    let rgba: Vec<u8> = image
+        .pixels
+        .iter()
+        .flat_map(|color| [color.r(), color.g(), color.b(), color.a()])
+        .collect();
+    let Some(raw) = image::RgbaImage::from_raw(image.width() as u32, image.height() as u32, rgba)
+    else {
+        return image.clone();
+    };
+    let tiny = image::DynamicImage::ImageRgba8(raw).thumbnail(24, 24).to_rgba8();
+    egui::ColorImage::from_rgba_unmultiplied(
+        [tiny.width() as usize, tiny.height() as usize],
+        tiny.as_raw(),
+    )
+}
+
+/// A thin determinate progress ring over a pending upload, drawn as circle
+/// segments (this egui version has no arc shape).
+fn paint_upload_ring(
+    p: &egui::Painter,
+    center: egui::Pos2,
+    radius: f32,
+    progress: f32,
+    color: Color32,
+) {
+    p.circle_stroke(center, radius, egui::Stroke::new(3.0, color.gamma_multiply(0.35)));
+    let done = (progress.clamp(0.0, 1.0) * 48.0).round() as usize;
+    let bright = egui::Stroke::new(3.0, color);
+    let mut prev = center + egui::vec2(0.0, -radius);
+    for step in 1..=done {
+        let angle = step as f32 / 48.0 * std::f32::consts::TAU;
+        let next = center + radius * egui::vec2(angle.sin(), -angle.cos());
+        p.line_segment([prev, next], bright);
+        prev = next;
+    }
 }
 
 fn clamp_attachment_options(options: &mut AttachmentOptions, paths: &[PathBuf]) {
@@ -1061,6 +1103,7 @@ fn effective_read_outbox(dialog: Option<&DialogRow>, history: &[MessageRow]) -> 
     limit
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn channel_peer(peer: i64) -> bool {
     peer < -1_000_000_000_000
 }
@@ -6646,8 +6689,13 @@ fn online_worker(
             Request::Clip(key) => {
                 let sink = sink.clone();
                 let telegram = telegram.clone();
+                let media = profile.media.clone();
                 runtime.spawn(async move {
                     let progress_sink = sink.clone();
+                    let partial = media
+                        .join("files")
+                        .join(format!("{}_{}.part", key.0, key.1));
+                    let streamed = std::sync::atomic::AtomicBool::new(false);
                     let result = match online::message_file(
                         &telegram,
                         key.0,
@@ -6655,6 +6703,19 @@ fn online_worker(
                         move |received| {
                             progress_sink
                                 .publish(Update::DownloadProgress(key, Some(received)));
+                            // A real GIF plays from partial data: publish the
+                            // stream clip as soon as the signature lands and
+                            // let the finished download refill behind it.
+                            if !streamed.load(Ordering::Relaxed) && is_gif_file(&partial) {
+                                streamed.store(true, Ordering::Relaxed);
+                                let path = media
+                                    .join("files")
+                                    .join(format!("{}_{}.gif", key.0, key.1));
+                                progress_sink.publish(Update::Clip(
+                                    key,
+                                    Ok(crate::chat_playback::Clip::GifStream(path)),
+                                ));
+                            }
                         },
                     )
                     .await
@@ -6944,6 +7005,16 @@ fn decode_photo(path: &Path, fit: (u32, u32), max_alloc: u64) -> Option<ColorIma
 }
 
 #[cfg(target_os = "linux")]
+/// True when the file starts with a GIF signature (`GIF87a`/`GIF89a`).
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn is_gif_file(path: &Path) -> bool {
+    use std::io::Read as _;
+    let mut magic = [0; 6];
+    std::fs::File::open(path)
+        .and_then(|mut file| file.read_exact(&mut magic))
+        .is_ok_and(|()| magic == *b"GIF87a" || magic == *b"GIF89a")
+}
+
 fn cached_clip(root: &Path, (peer, id): MediaKey) -> Result<crate::chat_playback::Clip, String> {
     for extension in ["mp4", "webm", "mov", "mkv", "avi", "gif"] {
         let path = root
@@ -9261,6 +9332,7 @@ pub struct CacheChat {
     /// Per-file captions, parallel to the peer's `attachments` queue.
     attachment_captions: HashMap<i64, Vec<String>>,
     attachment_options: HashMap<i64, AttachmentOptions>,
+    pending_previews: HashMap<MediaKey, egui::TextureHandle>,
     attachment_thumbnails: HashMap<PathBuf, Option<TextureHandle>>,
     picker: PickerState,
     emoji_recents: Vec<String>,
@@ -10192,6 +10264,7 @@ impl CacheChat {
             attachments: HashMap::new(),
             attachment_captions: HashMap::new(),
             attachment_options: HashMap::new(),
+            pending_previews: HashMap::new(),
             attachment_thumbnails: HashMap::new(),
             picker: PickerState::new(ctx),
             emoji_recents: preferences.emoji_recents.clone(),
@@ -12136,7 +12209,14 @@ impl CacheChat {
             });
             return;
         }
-        self.jump_to_replied(key, ctx);
+        let reply_id = self
+            .history
+            .iter()
+            .find(|row| (row.peer_id, row.id) == key)
+            .and_then(|row| row.reply_to_id);
+        if let Some(reply_id) = reply_id {
+            self.jump_to_replied(key, reply_id, ctx);
+        }
     }
 
     /// Jumps to the message `key` replies to when it is loaded; no-op otherwise.
@@ -14105,7 +14185,17 @@ impl CacheChat {
                 Update::Clip(key, result) => {
                     self.pending_clip = None;
                     self.download_progress.remove(&key);
-                    if self.wanted_clip == Some(key) {
+                    // A gif already streaming from its partial download keeps
+                    // playing; the finished download refills behind it.
+                    let streaming = matches!(
+                        (&self.playing, &result),
+                        (
+                            Some((played, _)),
+                            Ok(crate::chat_playback::Clip::Gif(_)
+                                | crate::chat_playback::Clip::GifStream(_))
+                        ) if *played == key
+                    );
+                    if !streaming && self.wanted_clip == Some(key) {
                         // A clip the user asked to play (click) has sound.
                         if self.manual_clip == Some(key) {
                             self.video_muted = false;
@@ -14645,19 +14735,9 @@ impl CacheChat {
     }
 
     fn dialog_typing_preview(&self, dialog: &DialogRow) -> Option<String> {
-        if dialog.kind == "saved" {
-            return None;
-        }
-        let now = Instant::now();
-        self.dialog_typing
-            .get(&dialog.id)?
-            .iter()
-            .filter(|entry| {
-                entry.last_id == dialog.last_id
-                    && now.saturating_duration_since(entry.updated_at) < DIALOG_TYPING_TTL
-            })
-            .max_by_key(|entry| entry.updated_at)
-            .map(|entry| format!("{}…", typing_phrase(entry.action)))
+        // The list shows the same phrase as the open chat, including who is
+        // typing inside groups (tdesktop's list behavior).
+        self.chat_typing_status(dialog)
     }
 
     /// The open chat's subtitle while someone is active, as in tdesktop:
@@ -14785,6 +14865,95 @@ impl CacheChat {
         self.upsert(row);
     }
 
+    /// Optimistic bubbles for queued attachments: each photo or video shows
+    /// its local preview (downscaled, so the upscale reads as a blur) and a
+    /// progress ring until the session confirms the real rows.
+    fn begin_pending_attachments(
+        &mut self,
+        peer: i64,
+        paths: &[std::path::PathBuf],
+        caption: String,
+        reply: Option<i32>,
+        ctx: &egui::Context,
+    ) {
+        if self.peer != Some(peer) {
+            return;
+        }
+        let mut id = self.history.last().map_or(1, |row| row.id.max(0) + 1);
+        let date = Local::now().timestamp();
+        for (index, path) in paths.iter().enumerate() {
+            let is_video = path
+                .extension()
+                .and_then(|extension| extension.to_str())
+                .is_some_and(|extension| {
+                    matches!(
+                        extension.to_ascii_lowercase().as_str(),
+                        "mp4" | "webm" | "mov" | "mkv" | "avi"
+                    )
+                });
+            let (width, height) = self
+                .attachment_media
+                .get(path)
+                .and_then(|preview| preview.dimensions)
+                .map_or((0, 0), |[w, h]| (w as i32, h as i32));
+            let row = MessageRow {
+                id,
+                peer_id: peer,
+                sender_id: None,
+                sender_name: "Você".into(),
+                sender_photo: None,
+                unread_mention: false,
+                sender_rank: String::new(),
+                date,
+                // The caption rides the first album row, as Telegram shows it.
+                text: if index == 0 {
+                    oxigram_core::markup::parse(&caption).0
+                } else {
+                    String::new()
+                },
+                kind: if is_video { "video".into() } else { "photo".into() },
+                sticker_emoji: String::new(),
+                special_media: None,
+                outgoing: true,
+                protected: false,
+                edited: false,
+                send_state: chats::SendState::Pending,
+                image_w: width,
+                image_h: height,
+                file_name: path.display().to_string(),
+                file_size: path.metadata().map(|meta| meta.len()).unwrap_or(0) as i64,
+                playable: false,
+                duration: 0,
+                waveform: Vec::new(),
+                track: String::new(),
+                grouped_id: None,
+                reactions: Vec::new(),
+                reply_to_id: reply,
+                comments: 0,
+                views: 0,
+                entities: Vec::new(),
+                web: None,
+                buttons: Vec::new(),
+                poll: None,
+            };
+            self.upsert(row);
+            if !is_video {
+                let source = self
+                    .attachment_media
+                    .get(path)
+                    .and_then(|preview| preview.thumbnail.clone());
+                if let Some(thumbnail) = source {
+                    let texture = ctx.load_texture(
+                        format!("pending-{peer}-{id}"),
+                        blurry_placeholder(&thumbnail),
+                        egui::TextureOptions::LINEAR,
+                    );
+                    self.pending_previews.insert((peer, id), texture);
+                }
+            }
+            id += 1;
+        }
+    }
     /// Drops a peer's transient rows and failure entry once the session
     /// confirms the send (or the chat state resets).
     fn clear_transient_sends(&mut self, peer: i64) {
@@ -14792,6 +14961,7 @@ impl CacheChat {
         if self.peer != Some(peer) {
             return;
         }
+        self.pending_previews.retain(|(pending_peer, _), _| *pending_peer != peer);
         let before = self.history.len();
         self.history
             .retain(|row| row.peer_id != peer || !row.send_state.is_transient());
@@ -16329,6 +16499,8 @@ impl CacheChat {
         // pending bubble is entered after the closure, which holds the draft
         // borrow.
         let mut pending_send = None;
+        let mut sent_attachments = false;
+        let mut pending_attachments = None;
         ui.horizontal_centered(|ui| {
             let button_size = composer_height - 12.0;
             let (attach_rect, _) = ui.allocate_exact_size(
@@ -16839,8 +17011,9 @@ impl CacheChat {
                 } else {
                     Vec::new()
                 };
-                let attachment_captions = self
-                    .attachment_captions
+                    sent_attachments = !attachment_paths.is_empty();
+                    let attachment_captions = self
+                            .attachment_captions
                     .get(&peer)
                     .cloned()
                     .unwrap_or_default();
@@ -16901,6 +17074,17 @@ impl CacheChat {
         });
         if attachment_queue_full {
             self.notify(format!("A fila aceita até {MAX_ATTACHMENT_FILES} arquivos."));
+        }
+        if pending_send.is_some() || sent_attachments {
+            // The message left the composer; Telegram clears the input so the
+            // next message starts empty.
+            if let Some(draft) = self.drafts.get_mut(&peer) {
+                draft.text.clear();
+                draft.selection = (0, 0);
+            }
+        }
+        if let Some((paths, caption, reply)) = pending_attachments {
+            self.begin_pending_attachments(peer, &paths, caption, reply, ui.ctx());
         }
         if let Some((text, reply)) = pending_send {
             self.begin_pending_send(peer, text, reply);
@@ -17522,6 +17706,8 @@ impl CacheChat {
             .unwrap_or_default();
         let mut begin_voice = false;
         let mut pending_send = None;
+        let mut sent_attachments = false;
+        let mut pending_attachments = None;
 
         // Bottom input row inside the pill (min height 48px, expands multiline).
         let input_row = Rect::from_min_max(
@@ -18119,6 +18305,17 @@ impl CacheChat {
             self.notify(format!(
                 "A fila aceita até {MAX_ATTACHMENT_FILES} arquivos."
             ));
+        }
+        if pending_send.is_some() || sent_attachments {
+            // The message left the composer; Telegram clears the input so the
+            // next message starts empty.
+            if let Some(draft) = self.drafts.get_mut(&peer) {
+                draft.text.clear();
+                draft.selection = (0, 0);
+            }
+        }
+        if let Some((paths, caption, reply)) = pending_attachments {
+            self.begin_pending_attachments(peer, &paths, caption, reply, ui.ctx());
         }
         if let Some((text, reply)) = pending_send {
             self.begin_pending_send(peer, text, reply);
@@ -25458,6 +25655,7 @@ impl CacheChat {
 
         egui::ScrollArea::vertical()
             .id_salt(("dialogs-v2", self.archived))
+            .wheel_scroll_multiplier(vec2(1.0, DIALOG_LIST_WHEEL_MULTIPLIER))
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
             .max_height(scroll_height)
             .show_rows(
@@ -26864,6 +27062,7 @@ impl CacheChat {
         ui.spacing_mut().scroll.interact_handle_opacity = 1.0;
         egui::ScrollArea::vertical()
             .id_salt(("dialogs", self.archived))
+            .wheel_scroll_multiplier(vec2(1.0, DIALOG_LIST_WHEEL_MULTIPLIER))
             .show_rows(
                 ui,
                 metrics.dialog_row_height,
@@ -30547,6 +30746,14 @@ impl CacheChat {
                     .and_then(|index| self.pictures.get(&self.request, &self.history[index]).cloned());
                 let image = if grouped_end > layout_index + 1 {
                     album_images.first().and_then(Option::as_ref)
+                } else if row.send_state.is_transient() {
+                    self.pending_previews
+                        .get(&(row.peer_id, row.id))
+                        .or_else(|| {
+                            (bubble.media > 0.0)
+                                .then(|| self.pictures.get(&self.request, row))
+                                .flatten()
+                        })
                 } else {
                     let image = (bubble.media > 0.0
                         || (row.kind == "audio" && row.image_w > 0 && row.image_h > 0))
@@ -30948,29 +31155,44 @@ impl CacheChat {
                     });
                 }
                 #[cfg(target_os = "linux")]
+                // A queued attachment shows its upload progress as a ring on
+                // the optimistic bubble.
+                if row.send_state.is_transient()
+                    && matches!(row.kind.as_str(), "photo" | "video")
+                    && let Some(rect) = output.media_rect
+                {
+                    let progress = self.attachment_send.as_ref().map_or(0.0, |job| {
+                        let uploaded: u64 = job.items.iter().map(|item| item.uploaded).sum();
+                        let total: u64 = job.items.iter().map(|item| item.total).sum();
+                        (total > 0)
+                            .then_some(uploaded as f32 / total as f32)
+                            .unwrap_or(0.0)
+                    });
+                    paint_upload_ring(ui.painter(), rect.center(), 24.0, progress, Color32::WHITE);
+                }
+                #[cfg(any(target_os = "linux", target_os = "windows"))]
                 if row.kind == "gif" && let Some(rect) = output.video_controls_rect {
                     let playing = self.playing.as_ref().filter(|(playing, _)| *playing == key);
-                    // Shown while playing (pause/play) or when autoplay is off (play).
-                    let playing_key = playing.is_some();
+                    // tdesktop keeps playing gifs clean: no visible control
+                    // while they loop. Only a paused or autoplay-off gif
+                    // offers the play button.
                     let paused = match playing {
-                        Some((_, player)) => Some(player.is_paused()),
-                        None => (!self.autoplay).then_some(true),
+                        Some((_, player)) => player.is_paused(),
+                        None => !self.autoplay,
                     };
-                    if let Some(paused) = paused
+                    if paused
                         && overlay_button(
                             ui,
                             rect,
                             ui.scope_id().with((key, "gif-toggle")),
-                            if paused { Icon::Play } else { Icon::Pause },
+                            Icon::Play,
                             colors.window_fg,
                             colors.dialogs_bg_over,
-                            if paused { "Reproduzir" } else { "Pausar" },
+                            "Reproduzir",
                         )
                     {
-                        if playing_key {
-                            if let Some((_, player)) = &mut self.playing {
-                                player.toggle();
-                            }
+                        if let Some((_, player)) = &mut self.playing {
+                            player.toggle();
                         } else {
                             self.manual_clip = Some(key);
                         }
@@ -31323,6 +31545,8 @@ impl CacheChat {
         self.start_fixture_arrivals(ui.ctx());
         if let Some((peer, id)) = jump_to_reply {
             self.navigate_to_message(peer, id, ui.ctx());
+        if let Some((key, reply_id)) = jump_to_reply {
+            self.jump_to_replied(key, reply_id, ui.ctx());
         }
         if let Some(key) = open_comments {
             self.open_comments(key, ui.ctx());

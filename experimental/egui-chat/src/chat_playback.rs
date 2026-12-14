@@ -15,6 +15,9 @@ use std::sync::{Arc, Mutex};
 
 type GifFrames = Arc<[(Arc<ColorImage>, Duration)]>;
 const GIF_BUDGET: usize = 24 * 1024 * 1024;
+/// Files bigger than this skip the eager decode and stream straight away;
+/// they would exceed the frame cap or the byte budget anyway.
+const GIF_EAGER_MAX_FILE: u64 = 4 * 1024 * 1024;
 
 #[derive(PartialEq)]
 struct GifKey(PathBuf, u64, std::time::SystemTime);
@@ -78,6 +81,11 @@ pub fn prepare(path: PathBuf) -> Result<Clip, String> {
         }
         cache.generation
     };
+    // Stream-class file: eagerly decoding up to 240 frames only to discard
+    // them stalls the first frame behind seconds of CPU.
+    if key.as_ref().is_none_or(|key| key.1 > GIF_EAGER_MAX_FILE) {
+        return Ok(Clip::GifStream(path));
+    }
     let mut decoder = image::codecs::gif::GifDecoder::new(std::io::BufReader::new(file))
         .map_err(|error| error.to_string())?;
     let mut limits = image::Limits::default();
@@ -1320,6 +1328,66 @@ mod tests {
 
     use super::*;
 
+    /// Serializes the tests that consume the two global GIF decoder slots:
+    /// running them in parallel made `prepare` flip to streaming (and the
+    /// fairness test's `acquire` fail) nondeterministically.
+    fn gif_slot_lock() -> std::sync::MutexGuard<'static, ()> {
+        static GIF_SLOT_TESTS: Mutex<()> = Mutex::new(());
+        GIF_SLOT_TESTS.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    #[test]
+    fn prepare_streams_oversized_gifs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big.gif");
+        std::fs::write(&path, vec![0u8; GIF_EAGER_MAX_FILE as usize + 1]).unwrap();
+        assert!(matches!(prepare(path), Ok(Clip::GifStream(_))));
+    }
+
+    /// A gif downloaded into the `.part` file animates from the partial data
+    /// and survives the rename to the final path without a decode error.
+    #[test]
+    fn gif_stream_plays_from_partial_download() {
+        let _slots = gif_slot_lock();
+        let full =
+            std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/motion.gif"))
+                .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("7_8.gif");
+        let partial = path.with_extension("part");
+        std::fs::write(&partial, &full[..full.len() / 2]).unwrap();
+        let worker = Arc::new(GifStreamWorker {
+            stop: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            frames: Mutex::new(VecDeque::new()),
+            error: Mutex::new(None),
+        });
+        std::thread::spawn({
+            let worker = worker.clone();
+            let thread_path = path.clone();
+            move || run_gif_stream(thread_path, egui::Context::default(), worker)
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while worker.frames.lock().unwrap().is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "no frame decoded from the partial gif"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // The download finishes: the partial file becomes the final one and
+        // playback continues on the complete data.
+        std::fs::rename(&partial, &path).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(worker.error.lock().unwrap().is_none());
+        worker.stop.store(true, Ordering::Relaxed);
+        let stopped_by = Instant::now() + Duration::from_secs(5);
+        while Arc::strong_count(&worker) > 1 {
+            assert!(Instant::now() < stopped_by, "stream worker did not stop");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn sample_row(peer: i64, id: i32, kind: &str, track: &str, playable: bool) -> MessageRow {
         MessageRow {
             id,
@@ -1443,6 +1511,7 @@ mod tests {
 
     #[test]
     fn prepares_real_gif_frames_for_muted_playback() {
+        let _slots = gif_slot_lock();
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("motion.gif");
         std::fs::write(&path, crate::GIF).unwrap();
@@ -1460,7 +1529,12 @@ mod tests {
     }
 
     #[test]
+        let _slots = gif_slot_lock();
+        let _slots = gif_slot_lock();
+        let _slots = gif_slot_lock();
+        let _slots = gif_slot_lock();
     fn toggles_gif_pause_and_keeps_voice_speeds_above_two() {
+        let _slots = gif_slot_lock();
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("motion.gif");
         std::fs::write(&path, crate::GIF).unwrap();

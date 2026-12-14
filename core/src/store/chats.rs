@@ -42,11 +42,17 @@ pub struct DialogRow {
     /// Online status of a private chat's user. Changes too often to be worth
     /// caching, so rows loaded from disk have none.
     pub presence: Option<Presence>,
-    /// The user may write here (a channel only for its creator and admins
-    /// who can post). Not cached: a column would break older builds sharing
-    /// the database, so rows from disk assume channels are read-only until
-    /// the list arrives from Telegram.
+    /// At least one kind of message can be sent here. Not cached: a column
+    /// would break older builds sharing the database, so rows from disk assume
+    /// channels are read-only until the list arrives from Telegram.
     pub can_post: bool,
+    /// Plain text is allowed. This may be false while media remains allowed.
+    /// Not cached; see `can_post`.
+    pub can_send_text: bool,
+    /// The user may send at least one supported kind of media here. This is
+    /// separate from `can_post` because `send_plain` restrictions still allow
+    /// media. Not cached for the same compatibility reason.
+    pub can_send_media: bool,
 }
 
 impl DialogRow {
@@ -152,12 +158,20 @@ pub struct MessageRow {
     pub text: String,
     /// "text", or what stands in for content the client does not render yet.
     pub kind: String,
+    /// Sticker's document alt emoji, carried by fresh Telegram messages for
+    /// reply excerpts. It is not part of the shared message cache schema.
+    #[serde(skip)]
+    pub sticker_emoji: String,
     /// Contact, location or dice details from fresh history. This is not
     /// stored in SQLite yet, so rows restored from disk use their type label
     /// and caption instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub special_media: Option<SpecialMediaDetails>,
     pub outgoing: bool,
+    /// Telegram's content protection flag. Not stored in the shared SQLite
+    /// schema; restored rows default to false until fresh history arrives.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub protected: bool,
     pub edited: bool,
     /// Send acknowledgement, set by the front end while a send is in flight.
     #[serde(skip_serializing_if = "SendState::is_sent")]
@@ -205,6 +219,10 @@ pub struct MessageRow {
     /// whose positional INSERT breaks on extra columns; fresh history brings it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub poll: Option<PollData>,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 /// Poll content supplied by Telegram for the current history page. The
@@ -528,6 +546,22 @@ pub fn is_muted(conn: &Connection, peer_id: i64) -> Option<bool> {
         .ok()
 }
 
+/// Highest incoming message ID known to be read in this chat. `None` means
+/// the dialog has no cached read marker yet.
+pub fn read_inbox_limit(conn: &Connection, peer_id: i64) -> Option<i32> {
+    conn.query_row("SELECT read_inbox FROM dialogs WHERE peer_id = ?1", [peer_id], |row| {
+        row.get::<_, Option<i32>>(0)
+    })
+    .ok()
+    .flatten()
+}
+
+/// The chat type from the cached dialog list, when the chat is listed.
+pub fn dialog_kind(conn: &Connection, peer_id: i64) -> Option<String> {
+    conn.query_row("SELECT kind FROM dialogs WHERE peer_id = ?1", [peer_id], |row| row.get(0))
+        .ok()
+}
+
 /// The chat's name as the list shows it, when the chat is in the list.
 pub fn dialog_title(conn: &Connection, peer_id: i64) -> Option<String> {
     conn.query_row("SELECT dec(title) FROM dialogs WHERE peer_id = ?1", [peer_id], |row| row.get(0))
@@ -596,11 +630,15 @@ pub fn load_dialogs(conn: &Connection) -> rusqlite::Result<Vec<DialogRow>> {
             bot: row.get(16)?,
             presence: None,
             can_post: true,
+            can_send_text: true,
+            can_send_media: true,
         })
     })?
     .map(|row| {
         row.map(|mut row| {
             row.can_post = row.kind != "channel";
+            row.can_send_text = row.can_post;
+            row.can_send_media = row.can_post;
             row
         })
     })
@@ -752,8 +790,10 @@ pub fn load_messages(
                 date: row.get(4)?,
                 text: row.get(5)?,
                 kind: row.get(6)?,
+                sticker_emoji: String::new(),
                 special_media: None,
                 outgoing: row.get(7)?,
+                protected: false,
                 edited: row.get(8)?,
                 send_state: SendState::Sent,
                 image_w: row.get(9)?,
@@ -824,6 +864,8 @@ mod tests {
             bot: false,
             presence: None,
             can_post: true,
+            can_send_text: true,
+            can_send_media: true,
         }
     }
 
@@ -836,8 +878,10 @@ mod tests {
             date: 1000 + i64::from(id),
             text: format!("message {id}"),
             kind: "text".into(),
+            sticker_emoji: String::new(),
             special_media: None,
             outgoing: id % 2 == 0,
+            protected: false,
             edited: false,
             send_state: SendState::Sent,
             image_w: 0,

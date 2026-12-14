@@ -11,6 +11,10 @@ fn default_night_mode() -> bool {
     true
 }
 
+fn default_send_on_enter() -> bool {
+    true
+}
+
 /// Saved preferences predating the per-event toggles keep them enabled.
 fn default_true() -> bool {
     true

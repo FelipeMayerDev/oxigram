@@ -17045,6 +17045,9 @@ impl CacheChat {
                     }
                     if self.peer == Some(peer) {
                         self.composing = None;
+                        // The optimistic bubbles leave; the acknowledged rows
+                        // replace them.
+                        self.clear_transient_sends(peer);
                         for row in outcome.rows {
                             self.upsert(row);
                         }
@@ -19323,26 +19326,59 @@ impl CacheChat {
                 "Anexar arquivo",
             );
             egui::Popup::menu(&attach).show(|ui| {
-                if ui.button("Foto ou vídeo…").clicked() {
+                ui.set_min_width(210.0);
+                let queue_idle = self.sending.is_none();
+                if drawer_row(
+                    ui,
+                    "at-media",
+                    Icon::Photo,
+                    "Foto ou vídeo…",
+                    true,
+                    None,
+                    false,
+                    1.0,
+                    None,
+                )
+                .clicked()
+                {
                     let _ = self.request.send(Request::PickAttachment {
                         peer,
                         media_only: true,
                     });
                     ui.close();
                 }
-                if ui.button("Arquivo…").clicked() {
+                if drawer_row(
+                    ui,
+                    "at-file",
+                    Icon::File,
+                    "Arquivo…",
+                    true,
+                    None,
+                    false,
+                    1.0,
+                    None,
+                )
+                .clicked()
+                {
                     let _ = self.request.send(Request::PickAttachment {
                         peer,
                         media_only: false,
                     });
                     ui.close();
                 }
-                if ui
-                    .add_enabled(
-                        !matches!(self.composing, Some((_, true))) && self.sending.is_none(),
-                        egui::Button::new("Enquete…"),
-                    )
-                    .clicked()
+                let poll_enabled = !matches!(self.composing, Some((_, true))) && queue_idle;
+                if drawer_row(
+                    ui,
+                    "at-poll",
+                    Icon::Poll,
+                    "Enquete…",
+                    poll_enabled,
+                    None,
+                    false,
+                    1.0,
+                    None,
+                )
+                .clicked()
                 {
                     self.poll_composer = Some(PollComposer::new());
                     ui.close();
@@ -20611,26 +20647,59 @@ impl CacheChat {
             "Anexar arquivo",
         );
         egui::Popup::menu(&attach).show(|ui| {
-            if ui.button("Foto ou vídeo…").clicked() {
+            ui.set_min_width(210.0);
+            let queue_idle = self.sending.is_none();
+            if drawer_row(
+                ui,
+                "at-media",
+                Icon::Photo,
+                "Foto ou vídeo…",
+                true,
+                None,
+                false,
+                1.0,
+                None,
+            )
+            .clicked()
+            {
                 let _ = self.request.send(Request::PickAttachment {
                     peer,
                     media_only: true,
                 });
                 ui.close();
             }
-            if ui.button("Arquivo…").clicked() {
+            if drawer_row(
+                ui,
+                "at-file",
+                Icon::File,
+                "Arquivo…",
+                true,
+                None,
+                false,
+                1.0,
+                None,
+            )
+            .clicked()
+            {
                 let _ = self.request.send(Request::PickAttachment {
                     peer,
                     media_only: false,
                 });
                 ui.close();
             }
-            if ui
-                .add_enabled(
-                    !matches!(self.composing, Some((_, true))) && self.sending.is_none(),
-                    egui::Button::new("Enquete…"),
-                )
-                .clicked()
+            let poll_enabled = !matches!(self.composing, Some((_, true))) && queue_idle;
+            if drawer_row(
+                ui,
+                "at-poll",
+                Icon::Poll,
+                "Enquete…",
+                poll_enabled,
+                None,
+                false,
+                1.0,
+                None,
+            )
+            .clicked()
             {
                 self.poll_composer = Some(PollComposer::new());
                 ui.close();
@@ -21322,23 +21391,12 @@ impl CacheChat {
                 attachment_is_video(path)
                     && self.attachment_media.get(path).and_then(|preview| preview.video_upload_metadata()).is_none()
             });
-        let job_id = self
-            .attachment_send
-            .as_ref()
-            .filter(|_| sending)
-            .map(|progress| progress.job_id);
-        let send_progress = self
-            .attachment_send
-            .as_ref()
-            .filter(|_| sending)
-            .cloned();
         let mut remove = None;
         let mut shift = None;
         let mut play_video = None;
         let mut send = false;
         let mut add_more = false;
         let mut cancel = false;
-        let mut cancel_send = false;
 
         egui::Modal::new(egui::Id::new(("send-files-box", peer)))
             .frame(
@@ -21350,28 +21408,70 @@ impl CacheChat {
             )
             .backdrop_color(Color32::from_black_alpha(160))
             .show(ctx, |ui| {
-                ui.set_width(544.0);
-                let count_label = if paths.len() == 1 {
-                    "1 arquivo selecionado".to_owned()
-                } else {
-                    format!("{} arquivos selecionados", paths.len())
-                };
-                let size_label = format_cache_size(
-                    paths
-                        .iter()
-                        .filter_map(|path| path.metadata().ok())
-                        .map(|metadata| metadata.len())
-                        .sum(),
-                );
-                ui.vertical_centered(|ui| {
-                    ui.heading(count_label);
-                    ui.label(
-                        egui::RichText::new(size_label)
-                            .size(theme.typography.small)
-                            .color(theme.colors.dialogs_text_fg),
-                    );
+                // tdesktop's SendFilesBox: a narrow box titled by the media
+                // type, with the album options under a kebab menu.
+                ui.set_width(380.0);
+                let all_photos = paths.iter().all(|path| attachment_is_photo(path));
+                let all_media = paths.iter().all(|path| {
+                    attachment_is_photo(path) || attachment_is_video(path)
                 });
-                ui.add_space(12.0);
+                let any_video = paths.iter().any(|path| attachment_is_video(path));
+                let title = if all_media && all_photos {
+                    "Enviar uma imagem"
+                } else if all_media && any_video && !all_photos {
+                    "Enviar um vídeo"
+                } else if all_media {
+                    "Enviar uma mídia"
+                } else {
+                    "Enviar um arquivo"
+                };
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(title).strong());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        let kebab = ui.add(egui::Button::new("⋮").fill(Color32::TRANSPARENT));
+                        egui::Popup::menu(&kebab)
+                            .id(egui::Id::new(("send-files-kebab", peer)))
+                            .show(|ui| {
+                                ui.set_min_width(220.0);
+                                if can_group
+                                    && drawer_row(
+                                        ui,
+                                        "sf-group",
+                                        Icon::Group,
+                                        "Agrupar fotos e vídeos",
+                                        true,
+                                        options.group_as_album.then_some("✓"),
+                                        false,
+                                        1.0,
+                                        None,
+                                    )
+                                    .clicked()
+                                {
+                                    options.group_as_album = !options.group_as_album;
+                                    options.group_choice_made = true;
+                                    ui.close();
+                                }
+                                if has_media
+                                    && drawer_row(
+                                        ui,
+                                        "sf-doc",
+                                        Icon::File,
+                                        "Enviar como documento",
+                                        true,
+                                        options.send_as_document.then_some("✓"),
+                                        false,
+                                        1.0,
+                                        None,
+                                    )
+                                    .clicked()
+                                {
+                                    options.send_as_document = !options.send_as_document;
+                                    ui.close();
+                                }
+                            });
+                    });
+                });
+                ui.add_space(8.0);
 
                 egui::ScrollArea::vertical()
                     .id_salt(("send-files-tiles", peer))
@@ -21581,18 +21681,18 @@ impl CacheChat {
                     });
 
                 ui.add_space(8.0);
+                ui.label("Legenda");
                 ui.add_enabled_ui(!sending, |ui| ui.horizontal(|ui| {
-                    let caption_width = (ui.available_width() - 46.0).max(120.0);
+                    let caption_width = (ui.available_width() - 32.0).max(120.0);
                     let caption_id = ui.make_persistent_id(("attachment-caption-text", peer));
                     ui.add_sized(
-                        [caption_width, 56.0],
-                        egui::TextEdit::multiline(&mut caption)
+                        [caption_width, 26.0],
+                        egui::TextEdit::singleline(&mut caption)
                             .id(caption_id)
-                            .desired_rows(2)
                             .hint_text("Adicionar legenda…"),
                     );
                     let emoji_button = ui
-                        .add_sized([38.0, 38.0], egui::Button::new("☺"))
+                        .add_sized([26.0, 26.0], egui::Button::new("☺"))
                         .on_hover_text("Adicionar emoji");
                     if emoji_button.clicked() {
                         self.picker.tab = PickerTab::Emoji;
@@ -21644,45 +21744,14 @@ impl CacheChat {
                 }));
 
                 ui.add_space(6.0);
-                ui.add_enabled_ui(!sending, |ui| ui.horizontal_wrapped(|ui| {
-                    if can_group {
-                        if ui
-                            .checkbox(&mut options.group_as_album, "Agrupar fotos e vídeos")
-                            .changed()
-                        {
-                            options.group_choice_made = true;
-                        }
-                        ui.separator();
-                    }
+                ui.add_enabled_ui(!sending, |ui| ui.horizontal(|ui| {
                     if has_media {
                         ui.checkbox(&mut options.send_as_document, "Enviar como documento")
                             .on_hover_text("Envia fotos e vídeos como arquivos");
                     }
                 }));
 
-                if let Some(progress) = send_progress.as_ref() {
-                    ui.add_space(8.0);
-                    ui.label("Enviando arquivos…");
-                    for (index, item) in progress.items.iter().enumerate() {
-                        let name = paths
-                            .get(index)
-                            .and_then(|path| path.file_name())
-                            .map(|name| name.to_string_lossy().into_owned())
-                            .unwrap_or_else(|| format!("Arquivo {}", index + 1));
-                        let fraction = if item.total == 0 {
-                            0.0
-                        } else {
-                            item.uploaded as f32 / item.total as f32
-                        };
-                        ui.add(
-                            egui::ProgressBar::new(fraction.clamp(0.0, 1.0))
-                                .text(name),
-                        );
-                    }
-                } else if sending {
-                    ui.add_space(8.0);
-                    ui.label("Preparando envio…");
-                } else if video_metadata_unavailable {
+                if video_metadata_unavailable {
                     ui.add_space(8.0);
                     let probe_failed = paths.iter().any(|path| {
                         attachment_is_video(path)
@@ -21694,36 +21763,37 @@ impl CacheChat {
                         "Preparando vídeo…"
                     });
                 }
+                // tdesktop sends on Enter; Shift+Enter keeps editing.
+                if !sending
+                    && can_attach
+                    && !video_metadata_unavailable
+                    && ui.input(|input| {
+                        input.key_pressed(egui::Key::Enter) && !input.modifiers.shift
+                    })
+                {
+                    send = true;
+                }
 
                 ui.add_space(10.0);
                 ui.horizontal(|ui| {
                     if ui
-                        .add_enabled(can_attach && !sending, egui::Button::new("Adicionar mais"))
+                        .add_enabled(can_attach && !sending, egui::Button::new("Adicionar"))
                         .clicked()
                     {
                         add_more = true;
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if sending {
-                            if ui
-                                .add_enabled(job_id.is_some(), egui::Button::new("Cancelar envio"))
-                                .clicked()
-                            {
-                                cancel_send = true;
-                            }
-                        } else {
-                            if ui
-                                .add_enabled(
-                                    can_attach && !video_metadata_unavailable,
-                                    egui::Button::new("Enviar"),
-                                )
-                                .clicked()
-                            {
-                                send = true;
-                            }
-                            if ui.button("Cancelar").clicked() {
-                                cancel = true;
-                            }
+                        if ui
+                            .add_enabled(
+                                can_attach && !video_metadata_unavailable,
+                                egui::Button::new("Enviar"),
+                            )
+                            .clicked()
+                        {
+                            send = true;
+                        }
+                        if ui.button("Cancelar").clicked() {
+                            cancel = true;
                         }
                     });
                 });
@@ -21755,12 +21825,6 @@ impl CacheChat {
                 }
             }
             self.attachment_options.insert(peer, options);
-            return;
-        }
-        if sending && cancel_send {
-            if let Some(job_id) = job_id {
-                let _ = self.request.send(Request::CancelAttachments { job_id });
-            }
             return;
         }
         if !sending && let Some(index) = remove {
@@ -21804,6 +21868,10 @@ impl CacheChat {
         self.attachment_captions.insert(peer, captions.clone());
         self.attachment_options.insert(peer, options);
         if send {
+            // The box closes as soon as the upload starts: progress shows on
+            // the optimistic thumbnails already in the chat.
+            let pending_paths = paths.clone();
+            let pending_caption = caption.clone();
             let video_metadata = paths
                 .iter()
                 .map(|path| {
@@ -21831,6 +21899,13 @@ impl CacheChat {
                 video_metadata,
             };
             if self.request.send(request).is_ok() {
+                self.begin_pending_attachments(
+                    peer,
+                    &pending_paths,
+                    pending_caption,
+                    reply,
+                    ctx,
+                );
                 self.sending = Some(peer);
                 self.attachment_send = Some(AttachmentSendProgress {
                     job_id,
@@ -21840,6 +21915,12 @@ impl CacheChat {
                         .collect(),
                 });
                 self.sending_closed_edit_draft = None;
+                // The upload leaves the box: the queue now lives in the
+                // optimistic chat bubbles until the session confirms it.
+                self.attachments.remove(&peer);
+                self.attachment_captions.remove(&peer);
+                self.attachment_options.remove(&peer);
+                self.attachment_thumbnails.clear();
             } else {
                 self.error = Some("Não foi possível iniciar o envio.".into());
             }
@@ -30951,13 +31032,22 @@ impl CacheChat {
         ui: &mut Ui,
         dialog: &DialogRow,
     ) -> Option<ChatActionConfirmation> {
-        let colors = crate::theme::current(ui.ctx()).colors;
+        ui.set_min_width(210.0);
         let connected = self.connected;
         let mut confirmation = None;
         if dialog.muted {
-            if ui
-                .add_enabled(connected, egui::Button::new("Ativar som"))
-                .clicked()
+            if drawer_row(
+                ui,
+                "cm-sound-on",
+                Icon::Unmute,
+                "Ativar som",
+                connected,
+                None,
+                false,
+                1.0,
+                None,
+            )
+            .clicked()
             {
                 let _ = self.request.send(Request::Mute {
                     peer: dialog.id,
@@ -30968,19 +31058,35 @@ impl CacheChat {
         } else {
             let mut mute_until = None;
             ui.menu_button("Silenciar por", |ui| {
-                for (label, until) in [
-                    ("1 hora", mute_until_after(60 * 60)),
-                    ("8 horas", mute_until_after(8 * 60 * 60)),
-                    ("2 dias", mute_until_after(2 * 24 * 60 * 60)),
-                    ("Para sempre", i32::MAX),
+                for (id, icon, label, until) in [
+                    ("cm-mute-1h", Icon::Mute, "1 hora", mute_until_after(60 * 60)),
+                    (
+                        "cm-mute-8h",
+                        Icon::Mute,
+                        "8 horas",
+                        mute_until_after(8 * 60 * 60),
+                    ),
+                    (
+                        "cm-mute-2d",
+                        Icon::Mute,
+                        "2 dias",
+                        mute_until_after(2 * 24 * 60 * 60),
+                    ),
+                    (
+                        "cm-mute-forever",
+                        Icon::Mute,
+                        "Para sempre",
+                        i32::MAX,
+                    ),
                 ] {
-                    if ui.add_enabled(connected, egui::Button::new(label)).clicked() {
+                    if drawer_row(ui, id, icon, label, connected, None, false, 1.0, None)
+                        .clicked()
+                    {
                         mute_until = Some(until);
                         ui.close();
                     }
                 }
                 if !connected {
-                    ui.separator();
                     ui.weak("Conecte-se para alterar notificações");
                 }
             });
@@ -30992,9 +31098,18 @@ impl CacheChat {
                 ui.close();
             }
         }
-        if ui
-            .add_enabled(connected, egui::Button::new("Buscar"))
-            .clicked()
+        if drawer_row(
+            ui,
+            "cm-search",
+            Icon::Search,
+            "Buscar",
+            connected,
+            None,
+            false,
+            1.0,
+            None,
+        )
+        .clicked()
         {
             self.search_open = true;
             self.message_search_focus = true;
@@ -31002,10 +31117,18 @@ impl CacheChat {
         }
         ui.separator();
         if dialog.kind != "channel" {
-            let clear = egui::Button::new(
-                egui::RichText::new("Limpar histórico").color(colors.window_fg),
+            let clear = drawer_row(
+                ui,
+                "cm-clear",
+                Icon::Clear,
+                "Limpar histórico",
+                connected,
+                None,
+                false,
+                1.0,
+                None,
             );
-            if ui.add_enabled(connected, clear).clicked() {
+            if clear.clicked() {
                 confirmation = Some(ChatActionConfirmation {
                     peer: dialog.id,
                     title: dialog_title(dialog).to_owned(),
@@ -31021,9 +31144,18 @@ impl CacheChat {
                 "channel" => "Sair do canal",
                 _ => "Excluir conversa",
             };
-            let leave =
-                egui::Button::new(egui::RichText::new(label).color(colors.attention_button_fg));
-            if ui.add_enabled(connected, leave).clicked() {
+            let leave = drawer_row(
+                ui,
+                "cm-leave",
+                Icon::Leave,
+                label,
+                connected,
+                None,
+                true,
+                1.0,
+                None,
+            );
+            if leave.clicked() {
                 confirmation = Some(ChatActionConfirmation {
                     peer: dialog.id,
                     title: dialog_title(dialog).to_owned(),
@@ -31037,7 +31169,22 @@ impl CacheChat {
         self.chat_menu_sync_item(ui);
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         if self.connected {
-            ui.checkbox(&mut self.autoplay, "Autoplay");
+            if drawer_row(
+                ui,
+                "cm-autoplay",
+                Icon::Animations,
+                "Autoplay",
+                true,
+                self.autoplay.then_some("✓"),
+                false,
+                1.0,
+                None,
+            )
+            .clicked()
+            {
+                self.autoplay = !self.autoplay;
+                ui.close();
+            }
         }
         confirmation
     }
@@ -31050,7 +31197,19 @@ impl CacheChat {
         } else {
             "Atualizar cache"
         };
-        if ui.button(label).clicked() {
+        if drawer_row(
+            ui,
+            "cm-sync",
+            Icon::Refresh,
+            label,
+            true,
+            None,
+            false,
+            1.0,
+            None,
+        )
+        .clicked()
+        {
             self.refresh();
             ui.close();
         }
@@ -31806,9 +31965,18 @@ impl CacheChat {
                     self.chat_menu_sync_item(ui);
                 }
                 ui.menu_button("Papel de parede", |ui| {
-                    if ui
-                        .selectable_label(!self.wallpaper_pattern, "Sólido")
-                        .clicked()
+                    if drawer_row(
+                        ui,
+                        "wp-solid",
+                        Icon::Wallpaper,
+                        "Sólido",
+                        true,
+                        (!self.wallpaper_pattern).then_some("✓"),
+                        false,
+                        1.0,
+                        None,
+                    )
+                    .clicked()
                     {
                         self.set_wallpaper_pattern(ui.ctx(), false);
                         ui.close();
@@ -31817,7 +31985,22 @@ impl CacheChat {
                         let index = index as u8;
                         let selected = self.wallpaper_index == index
                             && (index > 0 || self.wallpaper_pattern);
-                        if ui.selectable_label(selected, name).clicked() {
+                        let response = ui
+                            .push_id(index, |ui| {
+                                drawer_row(
+                                    ui,
+                                    "wp-pattern",
+                                    Icon::Wallpaper,
+                                    name,
+                                    true,
+                                    selected.then_some("✓"),
+                                    false,
+                                    1.0,
+                                    None,
+                                )
+                            })
+                            .inner;
+                        if response.clicked() {
                             self.set_wallpaper_index(ui.ctx(), index);
                             ui.close();
                         }
@@ -33603,9 +33786,18 @@ impl CacheChat {
                 .show(|ui| {
                     ui.label("Plano de fundo");
                     ui.separator();
-                    if ui
-                        .selectable_label(!self.wallpaper_pattern, "Sólido")
-                        .clicked()
+                    if drawer_row(
+                        ui,
+                        "wp2-solid",
+                        Icon::Wallpaper,
+                        "Sólido",
+                        true,
+                        (!self.wallpaper_pattern).then_some("✓"),
+                        false,
+                        1.0,
+                        None,
+                    )
+                    .clicked()
                     {
                         self.set_wallpaper_pattern(ui.ctx(), false);
                         ui.close();
@@ -33614,7 +33806,22 @@ impl CacheChat {
                         let index = index as u8;
                         let selected = self.wallpaper_index == index
                             && (index > 0 || self.wallpaper_pattern);
-                        if ui.selectable_label(selected, name).clicked() {
+                        let response = ui
+                            .push_id(index, |ui| {
+                                drawer_row(
+                                    ui,
+                                    "wp2-pattern",
+                                    Icon::Wallpaper,
+                                    name,
+                                    true,
+                                    selected.then_some("✓"),
+                                    false,
+                                    1.0,
+                                    None,
+                                )
+                            })
+                            .inner;
+                        if response.clicked() {
                             self.set_wallpaper_index(ui.ctx(), index);
                             ui.close();
                         }

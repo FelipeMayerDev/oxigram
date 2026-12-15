@@ -284,6 +284,7 @@ pub async fn message_link(tg: &Telegram, peer_id: i64, message_id: i32) -> Resul
     Ok(link.link)
 }
 
+#[derive(serde::Serialize)]
 pub enum ReportStep {
     Choose {
         title: String,
@@ -1869,6 +1870,7 @@ pub async fn search_peers(tg: &Telegram, query: &str, limit: i32) -> Result<Vec<
 }
 
 /// What a bot answered to a pressed callback button.
+#[derive(serde::Serialize)]
 pub struct ButtonAnswer {
     pub message: Option<String>,
     /// Show `message` as a dialog rather than a toast.

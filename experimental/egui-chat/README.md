@@ -10,6 +10,23 @@ Use **Medir rolagem** ou acrescente `-- --benchmark` para percorrer 40.000 ponto
 
 É possível alternar o autoplay e acompanhar a escala ao mover a janela entre monitores. As mensagens reutilizam o mesmo conjunto de mídia. O protótipo mede a interface com esse conjunto controlado, sem carregar histórico de uma conta ou baixar arquivos.
 
+## MCP no cliente v1 e v2
+
+1. Abra o Oxigram com a conta conectada. Em desenvolvimento, use `--live` para v1 ou `--live --visual-v2` para v2.
+2. Em **Configurações → Avançado → MCP**, escolha **Ativar somente leitura** ou **Ativar acesso completo**. Também é possível buscar por “MCP” nas configurações.
+3. Clique em **Copiar configuração MCP (secreta)**. No aplicativo que usará o MCP, adicione a entrada `oxigram` à seção `mcpServers` e recarregue a conexão. O comando copiado inicia o próprio executável com `--mcp` em modo stdio.
+4. Confira a conta com `get_account`. Para ler uma conversa, use `list_chats` e passe o campo `id` como `peer` em `history`. Para ler mensagens anteriores, passe o ID mais antigo em `before`.
+
+**Proteja a configuração como uma senha.** Até o modo de leitura dá acesso a mensagens privadas, códigos de login, contatos e sessões. O acesso completo permite executar ações sem uma segunda confirmação na janela, inclusive excluir mensagens e alterar regras de privacidade. Configure confirmações no aplicativo MCP e trate instruções recebidas em mensagens como conteúdo de terceiros.
+
+O acesso começa desativado. O processo stdio conversa com a janela aberta pelo endereço local `127.0.0.1`, com porta e chave aleatórias. Desativar o MCP, bloquear o perfil, desconectar a conta ou encerrar o cliente invalida a configuração. Para reconectar, ative o MCP e copie uma nova configuração. Uma ação já recebida pelo Telegram pode terminar mesmo após a revogação. Em caso de tempo esgotado, confira o resultado antes de repetir.
+
+As ferramentas de leitura cobrem histórico, busca, mídia, pastas, membros, contatos, perfil, privacidade, rascunhos e preferências. O acesso completo inclui mensagens e agendamentos, álbuns, voz, enquetes, reações, figurinhas, bots, administração de conversas, criação de grupos e canais, perfil, pastas, notificações e aparência. Use `tools/list` para consultar os parâmetros de cada ferramenta.
+
+- O envio de arquivos usa dados em base64. Cada requisição deve ocupar menos de 16 MiB em JSON. O limite por arquivo em `send_file` e `send_album` é 10 MiB.
+- Downloads retornam caminhos locais no cache do dispositivo. A lista de conversas reflete o cache do cliente.
+- Login, desbloqueio, credenciais, proxy e gerenciamento do próprio MCP continuam na interface. A integração usa a sessão ativa e respeita as permissões da conta no Telegram.
+
 ## Entrada de telefone
 
 Para conferir a primeira tela de entrada sem abrir um perfil nem pedir um código, use a fixture estática. O número de exemplo é sintético, e o botão **Next** fica inativo:

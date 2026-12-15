@@ -384,6 +384,7 @@ fn scheduled_media_details(media: &tl::enums::MessageMedia) -> (&'static str, St
 }
 
 /// A visible member of a group and their title, when they have one.
+#[derive(Serialize)]
 pub struct GroupMember {
     pub id: i64,
     pub name: String,

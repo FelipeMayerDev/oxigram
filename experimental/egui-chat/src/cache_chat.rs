@@ -2367,7 +2367,10 @@ impl Drop for PageRequestReceiver {
     }
 }
 
+pub(crate) mod mcp;
+
 enum Request {
+    Mcp(mcp::Call),
     Lock,
     Unlock(PasscodeSecret),
     ManagePasscode(PasscodeOperation),
@@ -6431,6 +6434,7 @@ fn worker(
                 | Request::SubmitLoginPassword(_)
                 | Request::BackToPhone(_)
                 | Request::Send { .. }
+                | Request::Mcp(_)
                 | Request::SendPoll { .. }
                 | Request::PrepareVoice { .. }
                 | Request::SendVoice { .. }
@@ -7113,6 +7117,10 @@ fn online_worker(
             }
         }
         match request {
+            Request::Mcp(call) => {
+                let telegram = telegram.clone();
+                runtime.spawn(async move { call.run(&telegram).await });
+            }
             Request::CancelAttachments { .. } => continue,
             Request::CacheSize => sink.publish(Update::CacheSize(telegram.cache_size())),
             // The per-type walk runs on this worker thread; the UI only reads
@@ -9921,7 +9929,7 @@ fn settings_nav_items() -> &'static [(&'static str, Icon, &'static str, &'static
             "settings-nav-advanced",
             Icon::Settings,
             "Advanced",
-            "advanced general autostart startup connection proxy keyboard shortcuts",
+            "advanced general autostart startup connection proxy keyboard shortcuts mcp model context protocol",
         ),
         (
             "settings-nav-about",
@@ -9955,6 +9963,13 @@ fn settings_text(source: &str, language: &str) -> String {
         "Language" => "Idioma",
         "Folder Settings" => "Configurações de pastas",
         "Advanced" => "Avançado",
+        "Enable full access" => "Ativar acesso completo",
+        "Enable read only" => "Ativar somente leitura",
+        "Disable MCP" => "Desativar MCP",
+        "Copy MCP configuration (secret)" => "Copiar configuração MCP (secreta)",
+        "Active · Read only" => "Ativo · Somente leitura",
+        "Active · Full access" => "Ativo · Acesso completo",
+        "Trusted clients can read private chats and login messages. Full access also allows sending, deleting and changing account settings. Locking revokes access." => "O cliente MCP pode ler conversas privadas e códigos de login. O acesso completo também permite enviar e excluir mensagens e alterar a conta. Bloquear o perfil revoga o acesso.",
         "About" => "Sobre",
         "General" => "Geral",
         "Proxy Settings" => "Configurações de proxy",
@@ -11452,6 +11467,7 @@ impl PickerState {
 }
 
 pub struct CacheChat {
+    mcp: Option<mcp::Server>,
     window_position_checked: bool,
     theme: Option<crate::theme::Watcher>,
     request: mpsc::Sender<Request>,
@@ -12410,6 +12426,7 @@ impl CacheChat {
             proxy_settings_ui::initial_proxy_settings(&preferences, proxy_settings_fixture);
         let mut app = Self {
             window_position_checked: false,
+            mcp: None,
             theme: dev.then(crate::theme::Watcher::new),
             request,
             page_requests,
@@ -16299,6 +16316,7 @@ impl CacheChat {
             return;
         }
         self.last_user_activity = Instant::now();
+        self.mcp = None;
         self.locked = true;
         self.unlock_available = true;
         self.passcode_error = None;
@@ -16500,6 +16518,7 @@ impl CacheChat {
                 }
                 Update::LockUnavailable(error) => {
                     self.connection_activity = None;
+                    self.mcp = None;
                     self.locked = true;
                     self.unlock_available = false;
                     self.passcode_error = Some(error);
@@ -17574,6 +17593,7 @@ impl CacheChat {
                 }
                 Update::Locked => {
                     self.connection_activity = None;
+                    self.mcp = None;
                     self.locked = true;
                     self.passcode_busy = false;
                     self.passcode_error = (!self.unlock_available).then(|| {
@@ -26494,7 +26514,10 @@ impl CacheChat {
                         } else if self.settings_language {
                             self.language_settings_contents(ui, &theme);
                         } else if self.settings_advanced {
-                            self.advanced_settings_contents(ui, &theme);
+                            egui::ScrollArea::vertical()
+                                .id_salt("advanced-settings-scroll")
+                                .auto_shrink([false, false])
+                                .show(ui, |ui| self.advanced_settings_contents(ui, &theme));
                         } else {
                             egui::ScrollArea::vertical()
                                 .id_salt("chat-settings-scroll")
@@ -26891,6 +26914,13 @@ impl CacheChat {
     /// Advanced section, tdesktop-style: the General group (autostart),
     /// connection details, and the shortcuts entry point.
     fn advanced_settings_contents(&mut self, ui: &mut Ui, theme: &crate::theme::Theme) {
+        mcp::settings(
+            ui,
+            &mut self.mcp,
+            &self.language,
+            self.live && self.connected && !self.signing_out,
+        );
+        ui.add_space(12.0);
         ui.label(egui::RichText::new("General").size(15.0).strong());
         ui.add_space(10.0);
         ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
@@ -28064,6 +28094,7 @@ impl CacheChat {
                     {
                         if self.live {
                             self.invalidate_page_session();
+                            self.mcp = None;
                             if self.request.send(Request::SignOut).is_ok() {
                                 self.signing_out = true;
                             } else {
@@ -37104,6 +37135,10 @@ impl eframe::App for CacheChat {
             }
         }
         self.update_auto_lock(ctx);
+        if self.locked || !self.connected || self.qr_login_visible || self.phone_login_stage.is_some() {
+            self.mcp = None;
+        }
+        mcp::dispatch(self, ctx);
         self.advance_fixture_arrivals(ctx);
         if self
             .reply_highlight
@@ -40121,7 +40156,7 @@ mod tests {
         )));
     }
 
-    fn make_visual_v2_test_app(ctx: &egui::Context, visual_v2: bool, night_mode: bool) -> CacheChat {
+    pub(super) fn make_visual_v2_test_app(ctx: &egui::Context, visual_v2: bool, night_mode: bool) -> CacheChat {
         let mut fonts = egui::FontDefinitions::default();
         appearance::configure(ctx, &mut fonts);
         ctx.set_fonts(fonts);

@@ -55,6 +55,10 @@ const JPEG: &[u8] = include_bytes!("../fixtures/preview.jpg");
 const GIF: &[u8] = include_bytes!("../fixtures/motion.gif");
 
 fn main() -> eframe::Result {
+    if std::env::args_os().nth(1).is_some_and(|arg| arg == "--mcp") {
+        cache_chat::mcp::stdio();
+        return Ok(());
+    }
     let fonts = fastframe_fonts::FontSetup::default().definitions();
     let rendering = fastframe_text::detect();
     let document_fixture = std::env::args().any(|arg| arg == "--fixture-document");

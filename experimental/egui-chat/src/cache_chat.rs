@@ -34,7 +34,7 @@ mod proxy_settings_ui;
 
 const PAGE_SIZE: usize = 80;
 const THUMB_LIMIT: usize = 48;
-const THUMB_IN_FLIGHT: usize = 12;
+const THUMB_IN_FLIGHT: usize = 16;
 // 3.3 / 1.35 scales the measured 40px Wayland wheel step to about 98px.
 const MESSAGE_HISTORY_WHEEL_SCROLL_MULTIPLIER: f32 = 3.3;
 /// Same speed for the chat lists; the default wheel step felt slow there.
@@ -1903,15 +1903,17 @@ fn shared_media_thumbnail(
 }
 
 fn viewable_media(row: &MessageRow) -> bool {
-    image_message(row) || matches!(row.kind.as_str(), "gif" | "sticker")
+    // Videos (inline and round video notes) ride the lightbox in both
+    // layouts: it carries the bottom controller and keyboard navigation,
+    // and fullscreen opens from the inline controls too.
+    image_message(row)
+        || matches!(row.kind.as_str(), "gif" | "sticker")
+        || (cfg!(target_os = "linux") && row.playable && matches!(row.kind.as_str(), "video" | "round"))
 }
 
 /// Visual v2 plays inline videos in the lightbox (Telegram Web A).
 fn v2_video_viewable(ctx: &egui::Context, row: &MessageRow) -> bool {
-    cfg!(target_os = "linux")
-        && crate::theme::is_visual_v2(ctx)
-        && row.kind == "video"
-        && row.playable
+    cfg!(target_os = "linux") && crate::theme::is_visual_v2(ctx) && row.kind == "video" && row.playable
 }
 
 /// Own single media whose caption the composer can edit through
@@ -8920,12 +8922,50 @@ fn draw_inline_video_v2(
     }
 }
 
+/// tdesktop's video-note ring: a stroke arc around the circle from the top
+/// clockwise, showing playback progress.
 #[cfg(any(target_os = "linux", target_os = "windows"))]
-fn video_controls_rect(media: Rect) -> Rect {
-    Rect::from_min_max(
-        pos2(media.left() + 5.0, media.bottom() - 40.0),
-        pos2(media.right() - 5.0, media.bottom() - 5.0),
-    )
+fn draw_round_progress(ui: &Ui, media: Rect, fraction: f32, color: Color32) {
+    let frac = fraction.clamp(0.0, 1.0);
+    if frac <= 0.0 {
+        return;
+    }
+    let center = media.center();
+    let radius = media.width() * 0.5 + 2.5;
+    let start = std::f32::consts::TAU * 0.25;
+    let sweep = std::f32::consts::TAU * frac;
+    let steps = ((sweep / std::f32::consts::TAU) * 64.0).ceil().max(2.0) as usize;
+    let ring: Vec<Pos2> = (0..=steps)
+        .map(|step| {
+            let angle = start - sweep * (step as f32 / steps as f32);
+            pos2(
+                center.x + radius * angle.cos(),
+                center.y - radius * angle.sin(),
+            )
+        })
+        .collect();
+    ui.painter().add(egui::Shape::line(
+        ring,
+        egui::Stroke::new(2.5, color),
+    ));
+}
+
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn video_controls_rect(media: Rect, panel: bool) -> Rect {
+    if panel {
+        // Floating tdesktop-style panel docked at the video's bottom.
+        let margin = 12.0;
+        let height = 64.0;
+        Rect::from_min_max(
+            pos2(media.left() + margin, media.bottom() - height - margin),
+            pos2(media.right() - margin, media.bottom() - margin),
+        )
+    } else {
+        Rect::from_min_max(
+            pos2(media.left() + 5.0, media.bottom() - 40.0),
+            pos2(media.right() - 5.0, media.bottom() - 5.0),
+        )
+    }
 }
 
 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -8938,11 +8978,14 @@ fn draw_video_controls(
     selected_speed: &mut f64,
     muted: &mut bool,
     volume: &mut f32,
+    // The viewer's floating two-row panel; inline bubbles keep the compact
+    // single-row strip that fits their smaller media.
+    panel: bool,
 ) -> Option<VideoAction> {
-    let controls = video_controls_rect(media);
+    let controls = video_controls_rect(media, panel);
     let colors = crate::theme::current(ui.ctx()).colors;
     ui.painter()
-        .rect_filled(controls, 7, Color32::BLACK.gamma_multiply(0.8));
+        .rect_filled(controls, if panel { 12 } else { 7 }, Color32::BLACK.gamma_multiply(0.85));
 
     let duration = playback
         .as_deref()
@@ -8959,113 +9002,251 @@ fn draw_video_controls(
         .is_none_or(crate::chat_playback::Playback::is_paused);
     let mut action = None;
 
-    ui.scope_builder(
-        egui::UiBuilder::new()
-            .max_rect(controls.shrink2(vec2(5.0, 1.0)))
-            .layout(egui::Layout::left_to_right(egui::Align::Center)),
-        |ui| {
-            ui.set_clip_rect(controls);
-            ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
-            let (fg, hover) = (colors.window_fg, colors.dialogs_bg_over);
-            let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
-            if overlay_button(
-                ui,
-                rect,
-                ui.scope_id().with((key, "play")),
-                if paused { Icon::Play } else { Icon::Pause },
-                fg,
-                hover,
-                if paused { "Reproduzir" } else { "Pausar" },
-            ) {
-                if let Some(player) = playback.as_deref_mut() {
-                    player.toggle();
-                } else {
-                    action = Some(VideoAction::Start);
-                }
-            }
-
-            let fixed = 72.0 + 56.0 + 22.0 + 43.0 + 22.0 + 25.0;
-            let seek_width = (ui.available_width() - fixed).max(12.0);
-            ui.add_enabled_ui(playback.is_some() && duration > 0.0, |ui| {
-                let fraction = (position / duration.max(0.1)) as f32;
-                if let Some(fraction) =
-                    draw_media_slider(ui, ui.scope_id().with((key, "seek")), vec2(seek_width, 18.0), fraction)
-                {
-                    position = f64::from(fraction) * duration.max(0.1);
+    if !panel {
+        // Inline strip: one compact row for the small bubble media.
+        ui.scope_builder(
+            egui::UiBuilder::new()
+                .max_rect(controls.shrink2(vec2(5.0, 1.0)))
+                .layout(egui::Layout::left_to_right(egui::Align::Center)),
+            |ui| {
+                ui.set_clip_rect(controls);
+                ui.spacing_mut().item_spacing = vec2(6.0, 0.0);
+                let (fg, hover) = (colors.window_fg, colors.dialogs_bg_over);
+                let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
+                if overlay_button(
+                    ui,
+                    rect,
+                    ui.scope_id().with((key, "play")),
+                    if paused { Icon::Play } else { Icon::Pause },
+                    fg,
+                    hover,
+                    if paused { "Reproduzir" } else { "Pausar" },
+                ) {
                     if let Some(player) = playback.as_deref_mut() {
-                        player.seek(position);
+                        player.toggle();
+                    } else {
+                        action = Some(VideoAction::Start);
                     }
                 }
-            });
 
-            ui.add_sized(
-                vec2(72.0, 18.0),
-                egui::Label::new(format!(
-                    "{} / {}",
-                    playback_time(position),
-                    playback_time(duration)
-                )),
-            );
-
-            let level = if *muted { 0.0 } else { *volume };
-            if let Some(level) =
-                draw_media_slider(ui, ui.scope_id().with((key, "volume")), vec2(56.0, 18.0), level)
-            {
-                *volume = level;
-                *muted = false;
-                if let Some(player) = playback.as_deref_mut() {
-                    player.set_volume(level);
-                    player.set_muted(false);
-                }
-            }
-            let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
-            if overlay_button(
-                ui,
-                rect,
-                ui.scope_id().with((key, "mute")),
-                if *muted { Icon::VolumeMuted } else { Icon::Volume },
-                fg,
-                hover,
-                if *muted { "Ativar som" } else { "Silenciar" },
-            ) {
-                *muted = !*muted;
-                if let Some(player) = playback.as_deref_mut() {
-                    player.set_muted(*muted);
-                }
-            }
-
-            egui::ComboBox::from_id_salt(("video-speed", key))
-                .width(43.0)
-                .selected_text(format!("{}×", *selected_speed))
-                .show_ui(ui, |ui| {
-                    for speed in VIDEO_SPEEDS {
-                        if ui
-                            .selectable_label(
-                                (*selected_speed - speed).abs() < f64::EPSILON,
-                                format!("{speed}×"),
-                            )
-                            .clicked()
-                        {
-                            *selected_speed = speed;
-                            if let Some(player) = playback.as_deref_mut() {
-                                player.set_rate(speed);
-                            }
+                let fixed = 72.0 + 56.0 + 22.0 + 43.0 + 22.0 + 25.0;
+                let seek_width = (ui.available_width() - fixed).max(12.0);
+                ui.add_enabled_ui(playback.is_some() && duration > 0.0, |ui| {
+                    let fraction = (position / duration.max(0.1)) as f32;
+                    if let Some(fraction) = draw_media_slider(
+                        ui,
+                        ui.scope_id().with((key, "seek")),
+                        vec2(seek_width, 18.0),
+                        fraction,
+                    ) {
+                        position = f64::from(fraction) * duration.max(0.1);
+                        if let Some(player) = playback.as_deref_mut() {
+                            player.seek(position);
                         }
                     }
                 });
 
-            let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
-            if overlay_button(
-                ui,
-                rect,
-                ui.scope_id().with((key, "fullscreen")),
-                Icon::Fullscreen,
-                fg,
-                hover,
-                "Tela cheia",
-            ) {
-                action = Some(VideoAction::Fullscreen);
-            }
+                ui.add_sized(
+                    vec2(72.0, 18.0),
+                    egui::Label::new(format!(
+                        "{} / {}",
+                        playback_time(position),
+                        playback_time(duration)
+                    )),
+                );
+
+                let level = if *muted { 0.0 } else { *volume };
+                if let Some(level) = draw_media_slider(
+                    ui,
+                    ui.scope_id().with((key, "volume")),
+                    vec2(56.0, 18.0),
+                    level,
+                ) {
+                    *volume = level;
+                    *muted = false;
+                    if let Some(player) = playback.as_deref_mut() {
+                        player.set_volume(level);
+                        player.set_muted(false);
+                    }
+                }
+                let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
+                if overlay_button(
+                    ui,
+                    rect,
+                    ui.scope_id().with((key, "mute")),
+                    if *muted { Icon::VolumeMuted } else { Icon::Volume },
+                    fg,
+                    hover,
+                    if *muted { "Ativar som" } else { "Silenciar" },
+                ) {
+                    *muted = !*muted;
+                    if let Some(player) = playback.as_deref_mut() {
+                        player.set_muted(*muted);
+                    }
+                }
+
+                egui::ComboBox::from_id_salt(("video-speed", key))
+                    .width(43.0)
+                    .selected_text(format!("{}×", *selected_speed))
+                    .show_ui(ui, |ui| {
+                        for speed in VIDEO_SPEEDS {
+                            if ui
+                                .selectable_label(
+                                    (*selected_speed - speed).abs() < f64::EPSILON,
+                                    format!("{speed}×"),
+                                )
+                                .clicked()
+                            {
+                                *selected_speed = speed;
+                                if let Some(player) = playback.as_deref_mut() {
+                                    player.set_rate(speed);
+                                }
+                            }
+                        }
+                    });
+
+                let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
+                if overlay_button(
+                    ui,
+                    rect,
+                    ui.scope_id().with((key, "fullscreen")),
+                    Icon::Fullscreen,
+                    fg,
+                    hover,
+                    "Tela cheia",
+                ) {
+                    action = Some(VideoAction::Fullscreen);
+                }
+            },
+        );
+        return action;
+    }
+
+    ui.scope_builder(
+        egui::UiBuilder::new()
+            .max_rect(controls.shrink2(vec2(12.0, 6.0)))
+            .layout(egui::Layout::top_down(egui::Align::Center)),
+        |ui| {
+            ui.set_clip_rect(controls);
+            ui.spacing_mut().item_spacing = vec2(0.0, 4.0);
+            let (fg, hover) = (colors.window_fg, colors.dialogs_bg_over);
+            // Row 1: volume on the left, pause in the middle, speed and
+            // fullscreen on the right — tdesktop's bottom video panel.
+            ui.horizontal(|ui| {
+                let level = if *muted { 0.0 } else { *volume };
+                let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), egui::Sense::hover());
+                if overlay_button(
+                    ui,
+                    rect,
+                    ui.scope_id().with((key, "mute")),
+                    if *muted { Icon::VolumeMuted } else { Icon::Volume },
+                    fg,
+                    hover,
+                    if *muted { "Ativar som" } else { "Silenciar" },
+                ) {
+                    *muted = !*muted;
+                    if let Some(player) = playback.as_deref_mut() {
+                        player.set_muted(*muted);
+                    }
+                }
+                if let Some(level) = draw_media_slider(
+                    ui,
+                    ui.scope_id().with((key, "volume")),
+                    vec2(130.0, 18.0),
+                    level,
+                ) {
+                    *volume = level;
+                    *muted = false;
+                    if let Some(player) = playback.as_deref_mut() {
+                        player.set_volume(level);
+                        player.set_muted(false);
+                    }
+                }
+
+                // Center the play/pause button in whatever width is left,
+                // keeping room for the speed selector and fullscreen.
+                let left_pad = (ui.available_width() - 24.0 - 43.0 - 24.0 - 12.0).max(12.0) * 0.5;
+                ui.add_space(left_pad);
+                let (rect, _) = ui.allocate_exact_size(vec2(24.0, 24.0), egui::Sense::hover());
+                if overlay_button(
+                    ui,
+                    rect,
+                    ui.scope_id().with((key, "play")),
+                    if paused { Icon::Play } else { Icon::Pause },
+                    fg,
+                    hover,
+                    if paused { "Reproduzir" } else { "Pausar" },
+                ) {
+                    if let Some(player) = playback.as_deref_mut() {
+                        player.toggle();
+                    } else {
+                        action = Some(VideoAction::Start);
+                    }
+                }
+                ui.add_space((ui.available_width() - 43.0 - 24.0 - 12.0).max(12.0));
+
+                egui::ComboBox::from_id_salt(("video-speed", key))
+                    .width(43.0)
+                    .selected_text(format!("{}×", *selected_speed))
+                    .show_ui(ui, |ui| {
+                        for speed in VIDEO_SPEEDS {
+                            if ui
+                                .selectable_label(
+                                    (*selected_speed - speed).abs() < f64::EPSILON,
+                                    format!("{speed}×"),
+                                )
+                                .clicked()
+                            {
+                                *selected_speed = speed;
+                                if let Some(player) = playback.as_deref_mut() {
+                                    player.set_rate(speed);
+                                }
+                            }
+                        }
+                    });
+
+                let (rect, _) = ui.allocate_exact_size(vec2(24.0, 24.0), egui::Sense::hover());
+                if overlay_button(
+                    ui,
+                    rect,
+                    ui.scope_id().with((key, "fullscreen")),
+                    Icon::Fullscreen,
+                    fg,
+                    hover,
+                    "Tela cheia",
+                ) {
+                    action = Some(VideoAction::Fullscreen);
+                }
+            });
+
+            // Row 2: elapsed time, seek rail, remaining time.
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    vec2(46.0, 18.0),
+                    egui::Label::new(playback_time(position)),
+                );
+                ui.add_enabled_ui(playback.is_some() && duration > 0.0, |ui| {
+                    let fraction = (position / duration.max(0.1)) as f32;
+                    if let Some(fraction) = draw_media_slider(
+                        ui,
+                        ui.scope_id().with((key, "seek")),
+                        vec2((ui.available_width() - 52.0).max(12.0), 18.0),
+                        fraction,
+                    ) {
+                        position = f64::from(fraction) * duration.max(0.1);
+                        if let Some(player) = playback.as_deref_mut() {
+                            player.seek(position);
+                        }
+                    }
+                });
+                ui.add_sized(
+                    vec2(52.0, 18.0),
+                    egui::Label::new(format!(
+                        "-{}",
+                        playback_time((duration - position).max(0.0))
+                    )),
+                );
+            });
         },
     );
     action
@@ -9573,6 +9754,53 @@ fn drawer_sun_glyph(painter: &egui::Painter, center: Pos2, radius: f32, color: C
             stroke,
         );
     }
+}
+
+/// The drawer's Visual v2 row, mirroring the night mode row's geometry with
+/// the interface switch at the right edge. Returns whether it was flipped.
+fn drawer_visual_v2_row(ui: &mut Ui, opacity: f32, enabled: bool) -> bool {
+    let theme = crate::theme::current(ui.ctx());
+    let colors = theme.colors;
+    let (rect, _) = ui.allocate_exact_size(
+        vec2(ui.available_width(), theme.metrics.menu_row_height),
+        egui::Sense::hover(),
+    );
+    let response = ui.interact(rect, ui.scope_id().with("drawer-visual-v2"), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(egui::Role::Button, true, "Visual v2")
+    });
+    if response.hovered() {
+        ui.painter()
+            .rect_filled(rect, 7, colors.window_bg_over.gamma_multiply(opacity));
+    }
+    crate::icons::draw(
+        ui.painter(),
+        pos2(rect.left() + 25.0, rect.center().y),
+        crate::icons::Icon::Photo,
+        16.0,
+        colors.menu_icon_fg_over.gamma_multiply(opacity),
+    );
+    ui.painter().text(
+        pos2(rect.left() + 48.0, rect.center().y),
+        Align2::LEFT_CENTER,
+        "Visual v2",
+        appearance::themed_font(ui.ctx(), appearance::STYLE_MENU),
+        colors.window_fg.gamma_multiply(opacity),
+    );
+    let toggle = Rect::from_center_size(
+        pos2(rect.right() - 30.0, rect.center().y),
+        vec2(34.0, 18.0),
+    );
+    let mut value = enabled;
+    ui.put(toggle, |ui: &mut Ui| {
+        crate::visual_v2::v2_toggle_switch(
+            ui,
+            &mut value,
+            colors.window_active_text_fg.gamma_multiply(opacity),
+            colors.slider_bg_inactive.gamma_multiply(opacity),
+        )
+    })
+    .changed()
 }
 
 /// tdesktop's main-menu Night mode row with its toggle at the right edge.
@@ -11624,7 +11852,6 @@ pub struct CacheChat {
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     video_volume: f32,
     #[cfg(any(target_os = "linux", target_os = "windows"))]
-    video_fullscreen: Option<MediaKey>,
     #[cfg(any(target_os = "linux", target_os = "windows"))]
     audio_playing: Option<(MediaKey, crate::chat_playback::Playback)>,
     #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -12608,7 +12835,6 @@ impl CacheChat {
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             video_volume: 1.0,
             #[cfg(any(target_os = "linux", target_os = "windows"))]
-            video_fullscreen: None,
             document_download: HashMap::new(),
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             audio_playing: None,
@@ -19122,6 +19348,31 @@ impl CacheChat {
         };
         let mut refocus_editor = focus_pending || shortcut_edit_started;
 
+        // tdesktop routes any typing anywhere in the chat window to the
+        // composer: a printable key focuses the editor and lands the text.
+        // Only when no other field owns the keyboard (search, dialogs) and
+        // the editor itself is not focused, or the TextEdit would double it.
+        if !editing && self.search.is_empty() {
+            let typed: String = ui.input(|input| {
+                input
+                    .events
+                    .iter()
+                    .filter_map(|event| match event {
+                        egui::Event::Text(text) => Some(text.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            });
+            let focused = ui.ctx().memory(|m| m.focused());
+            if !typed.is_empty() && focused.is_none() {
+                let len = draft.text.chars().count();
+                let added = typed.chars().count();
+                draft.text.push_str(&typed);
+                draft.selection = (len + added, len + added);
+                refocus_editor = true;
+            }
+        }
+
         if classic_format_bar(draft) {
             ui.horizontal(|ui| {
                 let buttons = [
@@ -19512,6 +19763,14 @@ impl CacheChat {
                         .show(ui)
                 })
                 .inner;
+            {
+                let id = ui.scope_id().with((peer, "focus-state"));
+                let previous: Option<bool> = ui.ctx().data(|d| d.get_temp(id));
+                let now = output.response.has_focus();
+                if previous != Some(now) {
+                    ui.ctx().data_mut(|d| d.insert_temp(id, now));
+                }
+            }
             let cursor = output.cursor_range.map_or(draft.selection, |range| {
                 (range.secondary.index.into(), range.primary.index.into())
             });
@@ -19976,6 +20235,9 @@ impl CacheChat {
                         });
                     }
                     self.sending_closed_edit_draft = using_closed_edit_draft.then_some(peer);
+                    // Keep the composer keyboard-focused after sending, like
+                    // tdesktop: one-shot refocus on the next frame.
+                    self.composer_focus_pending = true;
                     // The immediate text send enters as a pending bubble with
                     // the clock until the session confirms it. Call after the
                     // composer closure: it still holds the draft borrow.
@@ -21322,6 +21584,7 @@ impl CacheChat {
                     });
                 }
                 self.sending_closed_edit_draft = using_closed_edit_draft.then_some(peer);
+                self.composer_focus_pending = true;
                 pending_send = immediate_send;
             }
         }
@@ -23355,7 +23618,7 @@ impl CacheChat {
             self.viewer_full = None;
         }
         #[cfg(any(target_os = "linux", target_os = "windows"))]
-        let video_viewer = v2_video_viewable(ctx, &row);
+        let video_viewer = row.playable && matches!(row.kind.as_str(), "video" | "round");
         #[cfg(any(target_os = "linux", target_os = "windows"))]
         if video_viewer && !closing {
             if self.manual_clip != Some(key) {
@@ -23482,10 +23745,15 @@ impl CacheChat {
             self.viewer_info_open = !self.viewer_info_open;
         }
 
-        // Immersive chrome: pointer motion restarts a short idle timer that
-        // hides the top bar, the bottom band and the chevrons; moving the
-        // mouse brings them back. The image area grows to the whole window.
-        if self.viewer_immersive {
+        // Immersive chrome and video playback: pointer motion restarts a
+        // short idle timer that hides the top bar, the bottom band and the
+        // chevrons; moving the mouse brings them back. The image area grows
+        // to the whole window.
+        let video_playing = self
+            .playing
+            .as_ref()
+            .is_some_and(|(playing, _)| Some(*playing) == self.media_viewer);
+        if self.viewer_immersive || video_playing {
             let pointer = ctx.input(|input| input.pointer.latest_pos());
             if let Some(pos) = pointer
                 && self
@@ -23496,10 +23764,11 @@ impl CacheChat {
                 self.viewer_last_motion = Some((pos, now));
             }
         }
-        let chrome_visible = !closing && (!self.viewer_immersive
-            || self.viewer_last_motion.is_some_and(|(_, moved_at)| {
-                ctx.input(|input| input.time) - moved_at < VIEWER_CHROME_IDLE_SECS
-            }));
+        let chrome_visible = !closing
+            && (!self.viewer_immersive && !video_playing
+                || self.viewer_last_motion.is_some_and(|(_, moved_at)| {
+                    ctx.input(|input| input.time) - moved_at < VIEWER_CHROME_IDLE_SECS
+                }));
 
         // ⋮ menu picks accumulate here: applying the photo actions needs
         // `&mut self`, which the modal content borrows, so they run once the
@@ -24072,6 +24341,7 @@ impl CacheChat {
                         &mut self.video_speed,
                         &mut self.video_muted,
                         &mut self.video_volume,
+                        true,
                     ) {
                         Some(VideoAction::Fullscreen) => {
                             self.viewer_immersive = !self.viewer_immersive;
@@ -25408,41 +25678,6 @@ impl CacheChat {
                                             ui.weak(settings_text("No categories found", &self.language));
                                         }
                                     });
-                                ui.add_space(12.0);
-                                crate::visual_v2::section_card_frame(&theme.colors, 24)
-                                    .show(ui, |ui| {
-                                        ui.set_width(ui.available_width());
-                                        ui.label(
-                                            egui::RichText::new(settings_text("Appearance", &self.language))
-                                                .size(13.0)
-                                                .strong()
-                                                .color(theme.colors.window_active_text_fg),
-                                        );
-                                        ui.add_space(8.0);
-                                        let mut desired_v2 = self.visual_v2;
-                                        ui.horizontal(|ui| {
-                                            ui.label(
-                                                    egui::RichText::new(settings_text("Visual v2", &self.language))
-                                                    .size(14.0)
-                                                    .strong(),
-                                            );
-                                            ui.with_layout(
-                                                egui::Layout::right_to_left(egui::Align::Center),
-                                                |ui| {
-                                                    if crate::visual_v2::v2_toggle_switch(
-                                                        ui,
-                                                        &mut desired_v2,
-                                                        theme.colors.window_active_text_fg,
-                                                        theme.colors.slider_bg_inactive,
-                                                    )
-                                                    .changed()
-                                                    {
-                                                        self.set_visual_v2(ui.ctx(), desired_v2);
-                                                    }
-                                                },
-                                            );
-                                        });
-                                    });
                             });
                     } else {
                     // tdesktop classic settings: rounded search, one toggle
@@ -25463,43 +25698,6 @@ impl CacheChat {
                                     )),
                             );
                         });
-                    ui.add_space(10.0);
-                    let mut desired_v2 = self.visual_v2;
-                    let v2_row = ui
-                        .horizontal(|ui| {
-                            ui.set_height(theme.metrics.menu_row_height);
-                            crate::icons::draw(
-                                ui.painter(),
-                                pos2(ui.min_rect().left() + 25.0, ui.min_rect().top() + 17.0),
-                                Icon::Animations,
-                                18.0,
-                                theme.colors.menu_icon_fg,
-                            );
-                            ui.painter().text(
-                                pos2(ui.min_rect().left() + 48.0, ui.min_rect().top() + 17.0),
-                                Align2::LEFT_CENTER,
-                                settings_text("Visual v2", &self.language),
-                                appearance::themed_font(ui.ctx(), appearance::STYLE_MENU),
-                                theme.colors.window_fg,
-                            );
-                            ui.with_layout(
-                                egui::Layout::right_to_left(egui::Align::Center),
-                                |ui| {
-                                    crate::visual_v2::v2_toggle_switch(
-                                        ui,
-                                        &mut desired_v2,
-                                        theme.colors.window_active_text_fg,
-                                        theme.colors.slider_bg_inactive,
-                                    )
-                                    .changed()
-                                },
-                            )
-                            .inner
-                        })
-                        .inner;
-                    if v2_row {
-                        self.set_visual_v2(ui.ctx(), desired_v2);
-                    }
                     ui.add_space(10.0);
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
@@ -26302,79 +26500,6 @@ impl CacheChat {
                                 .id_salt("chat-settings-scroll")
                                 .auto_shrink([false, false])
                                 .show(ui, |ui| {
-                                    egui::Frame::new()
-                                        .fill(if v2 {
-                                            theme.colors.window_bg
-                                        } else {
-                                            theme.colors.filter_input_inactive_bg
-                                        })
-                                        .stroke(egui::Stroke::new(
-                                            1.0,
-                                            if self.visual_v2 {
-                                                theme.colors.window_active_text_fg
-                                            } else {
-                                                theme.colors.border
-                                            },
-                                        ))
-                                        .corner_radius(if v2 { 24 } else { 10 })
-                                        .inner_margin(egui::Margin::same(18))
-                                        .show(ui, |ui| {
-                                            let mut desired_v2 = self.visual_v2;
-                                            let mut toggled = false;
-                                            ui.horizontal(|ui| {
-                                                if crate::visual_v2::v2_toggle_switch(
-                                                    ui,
-                                                    &mut desired_v2,
-                                                    theme.colors.window_active_text_fg,
-                                                    theme.colors.slider_bg_inactive,
-                                                )
-                                                .changed()
-                                                {
-                                                    toggled = true;
-                                                }
-                                                ui.add_space(8.0);
-                                                ui.vertical(|ui| {
-                                                    ui.label(
-                                                        egui::RichText::new("Visual v2")
-                                                            .size(15.0)
-                                                            .strong(),
-                                                    );
-                                                    ui.add_space(4.0);
-                                                    ui.label(
-                                                        egui::RichText::new(
-                                                            settings_text("Telegram Web A layout with floating rounded panels.", &self.language),
-                                                        )
-                                                        .color(theme.colors.dialogs_text_fg),
-                                                    );
-                                                });
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(
-                                                        egui::Align::Center,
-                                                    ),
-                                                    |ui| {
-                                                        let button_label = if self.visual_v2 {
-                                                            settings_text("Visual v2: On", &self.language)
-                                                        } else {
-                                                            settings_text("Visual v2: Off", &self.language)
-                                                        };
-                                                        if crate::widgets::round_button(
-                                                            ui,
-                                                            &button_label,
-                                                            self.visual_v2,
-                                                        )
-                                                        .clicked()
-                                                        {
-                                                            desired_v2 = !self.visual_v2;
-                                                            toggled = true;
-                                                        }
-                                                    },
-                                                );
-                                            });
-                                            if toggled {
-                                                self.set_visual_v2(ui.ctx(), desired_v2);
-                                            }
-                                        });
-                                    ui.add_space(12.0);
                                     egui::Frame::new()
                                         .fill(if v2 {
                                             theme.colors.window_bg
@@ -27304,6 +27429,12 @@ impl CacheChat {
                                 if response.clicked() {
                                     self.set_night_mode(ui.ctx(), !self.night_mode);
                                 }
+                                // The Visual v2 switch rides right below the
+                                // night mode row, like tdesktop's experiment
+                                // toggles in the main menu.
+                                if drawer_visual_v2_row(ui, opacity, self.visual_v2) {
+                                    self.set_visual_v2(ui.ctx(), !self.visual_v2);
+                                }
                                 if drawer_row(
                                     ui,
                                     "drawer-about",
@@ -27760,6 +27891,51 @@ impl CacheChat {
                         });
                         if toggle_resp.changed() || night_resp.clicked() {
                             self.set_night_mode(ui.ctx(), !self.night_mode);
+                        }
+
+                        // The Visual v2 switch right under night mode, same
+                        // geometry as the night row above it.
+                        let (v2_rect, v2_resp) = ui.allocate_exact_size(
+                            vec2(ui.available_width(), row_height),
+                            egui::Sense::click(),
+                        );
+                        if v2_resp.hovered() {
+                            ui.painter().rect_filled(
+                                v2_rect,
+                                row_radius,
+                                colors.menu_item_bg_over,
+                            );
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        crate::icons::draw(
+                            ui.painter(),
+                            pos2(v2_rect.left() + 18.0, v2_rect.center().y),
+                            Icon::Photo,
+                            16.0,
+                            colors.menu_icon_fg,
+                        );
+                        ui.painter().text(
+                            pos2(v2_rect.left() + 38.0, v2_rect.center().y),
+                            Align2::LEFT_CENTER,
+                            "Visual v2",
+                            appearance::themed_font(ui.ctx(), appearance::STYLE_MENU),
+                            colors.window_fg,
+                        );
+                        let switch_rect = Rect::from_min_size(
+                            pos2(v2_rect.right() - 48.0, v2_rect.center().y - 12.0),
+                            vec2(42.0, 24.0),
+                        );
+                        let mut desired_v2 = self.visual_v2;
+                        let v2_switch = ui.put(switch_rect, |ui: &mut Ui| {
+                            crate::visual_v2::v2_toggle_switch(
+                                ui,
+                                &mut desired_v2,
+                                colors.window_bg_active,
+                                colors.slider_bg_inactive,
+                            )
+                        });
+                        if v2_switch.changed() || v2_resp.clicked() {
+                            self.set_visual_v2(ui.ctx(), !self.visual_v2);
                         }
 
                         v2_sep(ui);
@@ -34653,7 +34829,7 @@ impl CacheChat {
                         // Web A: no control bar, the whole video opens the viewer.
                         None
                     } else {
-                        Some(video_controls_rect(media_rect))
+                        Some(video_controls_rect(media_rect, false))
                     };
                 }
                 let has_spoiler = bubble.has_spoiler;
@@ -34751,7 +34927,136 @@ impl CacheChat {
                     }
                     continue;
                 }
+                // Created before every bubble-inner click target (links,
+                // reactions, buttons, pills): egui hands an overlapping click
+                // to the most recently created widget, so inner targets must
+                // be registered after this to keep their clicks. Like
+                // tdesktop, the hit area spans the whole chat line even
+                // though the bubble paints narrower — right-click beside a
+                // bubble still opens its menu.
+                let line = Rect::from_min_max(
+                    pos2(ui.max_rect().left(), bounds.top()),
+                    pos2(ui.max_rect().right(), bounds.bottom()),
+                );
+                let response = ui.interact(line, ui.scope_id().with(key), egui::Sense::click());
                 let downloading_document = self.document_download.contains_key(&key);
+                // tdesktop's hover overlay: a Reply chip riding the bubble's
+                // top-right corner and quick reactions below it. Created after
+                // the line's interact, so egui hands it the clicks. It
+                // persists while the pointer is on the chip or the bar too,
+                // and eases in with a fade and a small slide.
+                let overlay_hover_area = bounds
+                    .expand2(vec2(0.0, 10.0))
+                    .union(Rect::from_min_size(
+                        pos2(bounds.right() - 180.0, bounds.bottom() + 2.0),
+                        vec2(180.0, 30.0),
+                    ));
+                let line_hovered = ui.input(|input| {
+                    input
+                        .pointer
+                        .interact_pos()
+                        .is_some_and(|pointer| overlay_hover_area.contains(pointer))
+                });
+                if !selection_mode && self.connected {
+                    let progress = ui.ctx().animate_value_with_time(
+                        ui.scope_id().with((key, "hover-overlay")),
+                        u8::from(line_hovered) as f32,
+                        0.12,
+                    );
+                    if progress > 0.005 {
+                        let rise = (1.0 - progress) * 6.0;
+                        let fade = progress;
+                        let chip_size = vec2(78.0, 24.0);
+                        let chip_rect = Rect::from_min_size(
+                            pos2(
+                                bounds.right() - chip_size.x,
+                                bounds.top() - 10.0 + rise,
+                            ),
+                            chip_size,
+                        );
+                        let chip = ui.interact(
+                            chip_rect,
+                            ui.scope_id().with((key, "hover-reply")),
+                            egui::Sense::click(),
+                        );
+                        let chip_fill = if chip.hovered() {
+                            colors.menu_item_bg_over
+                        } else {
+                            colors.menu_bg
+                        };
+                        ui.painter()
+                            .rect_filled(chip_rect, 11, chip_fill.gamma_multiply(fade));
+                        ui.painter().text(
+                            chip_rect.center(),
+                            Align2::CENTER_CENTER,
+                            settings_text("Responder", &self.language),
+                            appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
+                            colors.window_fg.gamma_multiply(fade),
+                        );
+                        if chip.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if chip.clicked() {
+                            begin_composer_reply(
+                                &mut self.composing,
+                                &mut self.composer_focus_pending,
+                                row.id,
+                            );
+                        }
+
+                        let emojis = ["❤", "🔥", "🗿", "😎", "👻", "👍"];
+                        let bar_size = vec2(emojis.len() as f32 * 30.0, 30.0);
+                        let bar_rect = Rect::from_min_size(
+                            pos2(
+                                bounds.right() - bar_size.x,
+                                bounds.bottom() + 2.0 - rise,
+                            ),
+                            bar_size,
+                        );
+                        ui.painter().rect_filled(
+                            bar_rect,
+                            15,
+                            colors.menu_bg.gamma_multiply(fade),
+                        );
+                        for (emoji_index, emoji) in emojis.iter().enumerate() {
+                            let cell = Rect::from_min_size(
+                                pos2(
+                                    bar_rect.left() + emoji_index as f32 * 30.0,
+                                    bar_rect.top(),
+                                ),
+                                vec2(30.0, 30.0),
+                            );
+                            let cell = ui.interact(
+                                cell,
+                                ui.scope_id().with((key, "hover-react", emoji_index)),
+                                egui::Sense::click(),
+                            );
+                            if cell.hovered() {
+                                ui.painter().rect_filled(
+                                    cell.rect,
+                                    15,
+                                    colors.dialogs_bg_over.gamma_multiply(fade),
+                                );
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            ui.painter().text(
+                                cell.rect.center(),
+                                Align2::CENTER_CENTER,
+                                *emoji,
+                                egui::FontId::proportional(16.0),
+                                colors.window_fg.gamma_multiply(fade),
+                            );
+                            if cell.clicked() {
+                                let _ = self.request.send(Request::React {
+                                    peer: key.0,
+                                    id: key.1,
+                                    emoji: emoji.to_string(),
+                                    current: row.reactions.clone(),
+                                });
+                            }
+                        }
+                    }
+                }
                 if let Some(progress) = self.download_progress.get(&key)
                     && let Some(media_rect) =
                         output.media_rect.or(downloading_document.then_some(bounds))
@@ -35047,25 +35352,79 @@ impl CacheChat {
                         }
                     }
                 }
-                let response = ui.interact(bounds, ui.scope_id().with(key), egui::Sense::click());
-                // Video notes autoplay muted inside their circle; a click
-                // toggles the sound (Web A).
+                // Video notes autoplay inside their circle: click pauses and
+                // resumes (tdesktop), a progress ring rides the edge while
+                // playing, and the expand button opens the lightbox.
                 #[cfg(any(target_os = "linux", target_os = "windows"))]
                 if row.kind == "round"
                     && row.playable
-                    && response.clicked()
-                    && output.media_rect.is_some_and(|rect| {
-                        ui.input(|input| input.pointer.interact_pos())
-                            .is_some_and(|pointer| rect.contains(pointer))
-                    })
+                    && let Some(media_rect) = output.media_rect
                 {
-                    self.video_muted = !self.video_muted;
-                    if let Some((playing, player)) = &mut self.playing
-                        && *playing == key
-                    {
-                        player.set_muted(self.video_muted);
-                    } else {
-                        self.manual_clip = Some(key);
+                    let pointer = ui.input(|input| input.pointer.interact_pos());
+                    let over_circle = pointer.is_some_and(|pointer| media_rect.contains(pointer));
+                    let playback = self
+                        .playing
+                        .as_ref()
+                        .filter(|(playing, _)| *playing == key)
+                        .map(|(_, player)| player);
+                    let duration = playback
+                        .map(crate::chat_playback::Playback::duration)
+                        .filter(|duration| *duration > 0.0)
+                        .unwrap_or(f64::from(row.duration.max(0)));
+                    let position = playback
+                        .map(crate::chat_playback::Playback::position)
+                        .unwrap_or(0.0)
+                        .clamp(0.0, duration.max(0.1));
+                    if let Some(player) = playback {
+                        let fraction = if duration > 0.0 {
+                            (position / duration) as f32
+                        } else {
+                            0.0
+                        };
+                        draw_round_progress(ui, media_rect, fraction, colors.msg_service_bg);
+                    }
+                    if response.clicked() && over_circle {
+                        if let Some((playing, player)) = &mut self.playing {
+                            if *playing == key {
+                                player.toggle();
+                            } else {
+                                self.manual_clip = Some(key);
+                            }
+                        } else {
+                            self.manual_clip = Some(key);
+                        }
+                    }
+                    // The expand button rides the circle's bottom on hover.
+                    if over_circle {
+                        let button = Rect::from_center_size(
+                            pos2(media_rect.center().x, media_rect.bottom() - 8.0),
+                            vec2(24.0, 24.0),
+                        );
+                        let expand = ui.interact(
+                            button,
+                            ui.scope_id().with((key, "round-expand")),
+                            egui::Sense::click(),
+                        );
+                        ui.painter().circle_filled(
+                            button.center(),
+                            12.0,
+                            Color32::BLACK.gamma_multiply(0.55),
+                        );
+                        crate::icons::draw(
+                            ui.painter(),
+                            button.center(),
+                            Icon::Fullscreen,
+                            13.0,
+                            colors.window_fg,
+                        );
+                        if expand.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if expand.clicked() {
+                            self.viewer_transition_at = None;
+                            self.viewer_closing_at = None;
+                            self.media_viewer = Some(key);
+                        }
                     }
                 }
                 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -35095,12 +35454,16 @@ impl CacheChat {
                         &mut self.video_speed,
                         &mut self.video_muted,
                         &mut self.video_volume,
+                        false,
                     ) {
                         match action {
                             VideoAction::Start => self.manual_clip = Some(key),
+                            // Fullscreen is the media viewer: it carries the
+                            // bottom controller, keyboard navigation and Esc.
                             VideoAction::Fullscreen => {
-                                self.video_fullscreen =
-                                    (self.video_fullscreen != Some(key)).then_some(key);
+                                self.viewer_transition_at = None;
+                                self.viewer_closing_at = None;
+                                self.media_viewer = Some(key);
                             }
                         }
                     }
@@ -35124,7 +35487,6 @@ impl CacheChat {
                         audio_step = Some(delta);
                     }
                 }
-                let response = ui.interact(bounds, ui.scope_id().with(key), egui::Sense::click());
                 if !row.protected
                     && document_click_saves(row)
                     && self.connected
@@ -35132,10 +35494,11 @@ impl CacheChat {
                     && !self.document_download.contains_key(&key)
                     && response.clicked()
                     && ui.input(|input| input.pointer.interact_pos()).is_none_or(|pointer| {
-                        !output
-                            .links
-                            .iter()
-                            .any(|(rect, _)| rect.contains(pointer))
+                        bounds.contains(pointer)
+                            && !output
+                                .links
+                                .iter()
+                                .any(|(rect, _)| rect.contains(pointer))
                             && !output
                                 .buttons
                                 .iter()
@@ -35468,46 +35831,6 @@ impl CacheChat {
             self.selection_drag = None;
         }
         ui.set_style(previous_style);
-        #[cfg(any(target_os = "linux", target_os = "windows"))]
-        {
-            let fullscreen = self
-                .playing
-                .as_ref()
-                .filter(|(key, _)| self.video_fullscreen == Some(*key))
-                .and_then(|(_, player)| player.texture.clone());
-            if let Some(texture) = fullscreen {
-                let fill = crate::theme::current(ui.ctx()).colors.history_scroll_bg;
-                // An immediate viewport: it closes as soon as it stops being shown.
-                let close = ui
-                    .ctx()
-                    .show_viewport_immediate(
-                        egui::ViewportId(egui::Id::unique("oxigram-video-fullscreen")),
-                        egui::ViewportBuilder::default()
-                            .with_fullscreen(true)
-                            .with_decorations(false),
-                        |ui, _| {
-                            let close = ui.input(|input| input.key_pressed(egui::Key::Escape));
-                            egui::CentralPanel::default()
-                                .frame(egui::Frame::NONE.fill(fill))
-                                .show(ui, |ui| {
-                                    let area = ui.max_rect();
-                                    let size = texture.size_vec2();
-                                    let scale = (area.width() / size.x).min(area.height() / size.y);
-                                    let shown = size * scale;
-                                    egui::Image::new((texture.id(), shown)).paint_at(
-                                        ui,
-                                        Rect::from_center_size(area.center(), shown),
-                                    );
-                                });
-                            close
-                        },
-                    )
-                ;
-                if close {
-                    self.video_fullscreen = None;
-                }
-            }
-        }
         if self.media_viewer.is_none()
             && should_paint_history_date_pill(ui.ctx())
             && let Some(label) = first_visible_date

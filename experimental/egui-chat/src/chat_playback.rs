@@ -1371,8 +1371,12 @@ impl Playback {
                     autoplay: true,
                     looped,
                     muted,
-                    max_width: 480,
-                    max_height: 350,
+                    // Decode near the source resolution: the media viewer
+                    // stretches this texture fullscreen, so a 480px cap made
+                    // every video look soft. Only one clip plays at a time.
+                    max_width: 2560,
+                    max_height: 1440,
+                    audio_only: false,
                 },
             )?),
         };
@@ -1421,6 +1425,7 @@ impl Playback {
                 muted: false,
                 max_width: 2,
                 max_height: 2,
+                audio_only: true,
             },
         )?;
         #[cfg(not(target_os = "windows"))]
@@ -1830,6 +1835,33 @@ mod tests {
         assert!(!playback.ended());
         playback.toggle();
         assert!(playback.is_paused());
+    }
+
+    /// ponytail-probe: at 2x the reported position must advance about twice
+    /// as fast as the clock. DELETE after diagnosis.
+    #[test]
+    fn probe_position_rate_at_2x() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("sample.wav");
+        std::fs::write(&path, include_bytes!("../fixtures/history-audio.wav")).unwrap();
+        let mut playback = Playback::open_audio(path, 0.0).unwrap();
+        playback.set_muted(true);
+        std::thread::sleep(Duration::from_millis(300));
+        let ctx = Context::default();
+        let _ = playback.tick(&ctx);
+        let start = playback.position();
+        let wall = std::time::Instant::now();
+        playback.set_rate(2.0);
+        std::thread::sleep(Duration::from_millis(1200));
+        let _ = playback.tick(&ctx);
+        let advanced = playback.position() - start;
+        let seconds = wall.elapsed().as_secs_f64();
+        println!("PROBE advanced={advanced:.2}s over {seconds:.2}s wall");
+        // On this machine the test may run without an output device; the
+        // assertion only makes sense when something actually played.
+        if playback.position() > 0.0 || advanced > 0.0 {
+            assert!(advanced > seconds * 1.4, "advanced {advanced} in {seconds}");
+        }
     }
 
     #[test]

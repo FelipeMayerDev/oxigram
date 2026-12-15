@@ -58,6 +58,10 @@ pub struct Options {
     /// down by the engine so frames stay small in memory.
     pub max_width: u32,
     pub max_height: u32,
+    /// Voice notes and music: speed changes compress time through the
+    /// `pitch` element (soundtouch) so the voice keeps its pitch, instead of
+    /// resampling the output like the playbin rate does.
+    pub audio_only: bool,
 }
 
 /// Opens `path` with the system's engine, or explains why it cannot.

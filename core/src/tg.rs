@@ -26,9 +26,9 @@ use crate::updates::{self, UiSink};
 
 const DB_FILE: &str = "rustgram.db";
 const LOCK_FILE: &str = "rustgram.lock";
-/// Thumbnails and avatars are small; a few at a time keeps scrolling smooth
-/// without tripping flood limits.
-const PARALLEL_DOWNLOADS: usize = 4;
+/// Thumbnails and avatars are small; 8 at a time keeps the first chat open
+/// fast without tripping flood limits.
+const PARALLEL_DOWNLOADS: usize = 8;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -112,6 +112,12 @@ pub struct Telegram {
     pub ui: Arc<UiSink>,
     /// Files uploaded for an album and not sent yet, by their upload token.
     pub uploads: std::sync::Mutex<std::collections::HashMap<String, grammers_client::media::Uploaded>>,
+    /// Messages seen recently, so thumbnail downloads reuse their file
+    /// reference instead of refetching each message. Timestamps make stale
+    /// entries (dead file references) evictable.
+    pub recent_messages: std::sync::Mutex<
+        std::collections::HashMap<(i64, i32), (std::time::Instant, grammers_client::message::Message)>,
+    >,
     /// Held while the session is open, so the Tauri and the native build
     /// never use one authorization key from two processes at once.
     instance_lock: std::sync::Mutex<Option<std::fs::File>>,
@@ -173,6 +179,7 @@ impl Telegram {
             downloads: Semaphore::new(PARALLEL_DOWNLOADS),
             ui: Arc::new(UiSink::default()),
             uploads: Default::default(),
+            recent_messages: Default::default(),
             instance_lock: std::sync::Mutex::new(None),
             proxy: std::sync::Mutex::new(proxy),
         }

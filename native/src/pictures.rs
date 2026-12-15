@@ -1151,6 +1151,7 @@ fn play_here(path: &Path, max_w: u32, max_h: u32) -> bool {
         muted: looped,
         max_width: max_w,
         max_height: max_h,
+        audio_only: false,
     };
     let player = match crate::video::open(path, options) {
         Ok(player) => player,

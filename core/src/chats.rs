@@ -185,6 +185,7 @@ pub async fn history(
     }
     let mut rows = Vec::with_capacity(limit);
     while let Some(message) = iter.next().await? {
+        remember_message(tg, peer_id, &message);
         rows.push(message_row(&message, peer_id));
     }
 
@@ -232,6 +233,7 @@ pub async fn shared_media(
     }
     let mut rows = Vec::with_capacity(limit);
     while let Some(message) = iter.next().await? {
+        remember_message(tg, peer_id, &message);
         rows.push(message_row(&message, peer_id));
     }
     Ok(rows)
@@ -1197,6 +1199,16 @@ pub async fn next_mention(tg: &Telegram, peer_id: i64) -> Result<Option<i32>, Ui
     Ok(Some(id))
 }
 
+/// Stashes a fetched message so thumbnail downloads skip the per-image
+/// refetch; the file reference stays valid long enough for the visible page.
+pub(crate) fn remember_message(tg: &Telegram, peer_id: i64, message: &Message) {
+    let mut cache = tg.recent_messages.lock().expect("recent messages");
+    if cache.len() > 1000 {
+        cache.clear();
+    }
+    cache.insert((peer_id, message.id()), (std::time::Instant::now(), message.clone()));
+}
+
 /// Path of the picture for a message (photo thumbnail, sticker or preview
 /// frame), downloading it on first use.
 pub async fn message_image(tg: &Telegram, peer_id: i64, message_id: i32) -> Result<String, UiError> {
@@ -1212,7 +1224,32 @@ pub async fn message_image(tg: &Telegram, peer_id: i64, message_id: i32) -> Resu
     let handles = tg.handles().await?;
     let peer = resolve_peer(&handles, peer_id).await?;
     let _permit = tg.downloads.acquire().await.map_err(UiError::internal)?;
-    // Refetching the message also yields a fresh file reference.
+    // The recent-messages cache usually holds the page just loaded, saving a
+    // refetch per image; a stale entry (dead file reference) falls back to it.
+    let cached = tg.recent_messages.lock().expect("recent messages").get(&(peer_id, message_id)).filter(|(seen, _)| seen.elapsed() < std::time::Duration::from_secs(1800)).map(|(_, message)| message.clone());
+    let message = if let Some(message) = cached
+        && media::describe(&message).image.is_some()
+    {
+        message
+    } else {
+        // Refetching the message also yields a fresh file reference.
+        let message = handles
+            .client
+            .get_messages_by_id(peer, &[message_id])
+            .await?
+            .into_iter()
+            .next()
+            .flatten()
+            .ok_or_else(no_picture)?;
+        remember_message(tg, peer_id, &message);
+        message
+    };
+    let source = media::describe(&message).image.ok_or_else(no_picture)?;
+    let path = dir.join(format!("{peer_id}_{message_id}.{}", source.ext));
+    if media::fetch(&handles.client, &source, &path).await.is_ok() {
+        return Ok(path_string(path));
+    }
+    // A cached file reference may have gone stale: refetch and try once more.
     let message = handles
         .client
         .get_messages_by_id(peer, &[message_id])
@@ -1221,8 +1258,8 @@ pub async fn message_image(tg: &Telegram, peer_id: i64, message_id: i32) -> Resu
         .next()
         .flatten()
         .ok_or_else(no_picture)?;
+    remember_message(tg, peer_id, &message);
     let source = media::describe(&message).image.ok_or_else(no_picture)?;
-    let path = dir.join(format!("{peer_id}_{message_id}.{}", source.ext));
     media::fetch(&handles.client, &source, &path).await?;
     Ok(path_string(path))
 }

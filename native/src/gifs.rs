@@ -257,6 +257,7 @@ fn tick() {
                     muted: true,
                     max_width: (cell.w * scale).ceil().clamp(1.0, 640.0) as u32,
                     max_height: (cell.h * scale).ceil().clamp(1.0, 640.0) as u32,
+                    audio_only: false,
                 };
                 jobs.push((id, peer, app.generation, options));
             }

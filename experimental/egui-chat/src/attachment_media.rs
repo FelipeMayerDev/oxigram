@@ -311,6 +311,7 @@ fn inspect_video(path: &Path) -> AttachmentPreview {
         muted: true,
         max_width: 4096,
         max_height: 4096,
+        audio_only: false,
     };
     let mut player = match crate::video::open(path, options) {
         Ok(player) => player,

@@ -897,6 +897,7 @@ impl Media {
                                     muted: true,
                                     max_width: 384,
                                     max_height: 216,
+                                    audio_only: false,
                                 },
                             )
                         }) {

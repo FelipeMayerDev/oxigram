@@ -5,8 +5,8 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use oxigram_core::actions::{self, ComposerMedia};
-use oxigram_core::tr;
+use rustgram_core::actions::{self, ComposerMedia};
+use rustgram_core::tr;
 use slint::{Image, Model, ModelRc, SharedString, VecModel};
 
 use crate::{
@@ -87,7 +87,7 @@ fn load_commands() {
     window.set_bot_commands(Default::default());
     window.set_bot_commands_note(tr!("Loading…").into());
     run(
-        async move { oxigram_core::chats::bot_commands(tg(), peer).await },
+        async move { rustgram_core::chats::bot_commands(tg(), peer).await },
         move |result| {
             with_app(|app| {
                 let Some(window) = app.ui.upgrade() else {

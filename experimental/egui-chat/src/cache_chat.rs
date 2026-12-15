@@ -10,10 +10,10 @@ use eframe::egui::{
     vec2,
 };
 use image::AnimationDecoder;
-use oxigram_core::chats::Folder;
+use rustgram_core::chats::Folder;
 use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
-use oxigram_core::store::chats::{self, DialogRow, MessageRow};
-use oxigram_core::{
+use rustgram_core::store::chats::{self, DialogRow, MessageRow};
+use rustgram_core::{
     actions, chats as online,
     groups,
     privacy,
@@ -71,8 +71,8 @@ fn should_hide_to_tray(
 
 /// Sample per-type split of [`DEMO_CACHE_SIZE`] for the synthetic storage
 /// preview; the card labels itself as a fixture whenever it is shown.
-fn synthetic_cache_usage() -> oxigram_core::media::CacheUsage {
-    oxigram_core::media::CacheUsage {
+fn synthetic_cache_usage() -> rustgram_core::media::CacheUsage {
+    rustgram_core::media::CacheUsage {
         photos: 184_000_000,
         videos: 152_000_000,
         documents: 41_000_000,
@@ -2145,9 +2145,39 @@ struct Profile {
     media: PathBuf,
 }
 
+/// First run after the rebrand: moves the `legacy` profile directory to
+/// `current` when only the old one exists, then renames the `oxigram.*`
+/// database files inside to their `rustgram.*` names (per file, only when
+/// the target is absent, so a partially adopted profile still opens).
+fn adopt_legacy_profile(root: &Path, legacy: &str, current: &str) {
+    let new_dir = root.join(current);
+    let old_dir = root.join(legacy);
+    if !new_dir.exists()
+        && old_dir.exists()
+        && std::fs::rename(&old_dir, &new_dir).is_err()
+    {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(&new_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Some(rest) = name.strip_prefix("oxigram.") else {
+            continue;
+        };
+        let target = new_dir.join(format!("rustgram.{rest}"));
+        if !target.exists() {
+            let _ = std::fs::rename(entry.path(), target);
+        }
+    }
+}
+
 impl Profile {
     fn locate() -> Result<Self, String> {
-        let portable = std::env::var_os("OXIGRAM_HOME").map(PathBuf::from);
+        let portable = std::env::var_os("RUSTGRAM_HOME").map(PathBuf::from);
         let directory = |standard: fn() -> Option<PathBuf>| {
             portable
                 .clone()
@@ -2155,6 +2185,13 @@ impl Profile {
                 .map(|dir| dir.join(APP_ID))
                 .ok_or_else(|| "Pasta do perfil do Rustgram indisponível.".to_owned())
         };
+        // First run after the Rustgram rebrand: adopt the Oxigram profile
+        // directory and its database files when nothing new exists yet.
+        for standard in [dirs::config_dir, dirs::data_dir, dirs::cache_dir] {
+            if let Some(root) = standard() {
+                adopt_legacy_profile(&root, "app.oxigram.desktop", APP_ID);
+            }
+        }
         Ok(Self {
             config: directory(dirs::config_dir)?,
             data: directory(dirs::data_dir)?,
@@ -2163,8 +2200,8 @@ impl Profile {
     }
 
     fn protected(&self) -> bool {
-        self.config.join(oxigram_core::vault::FILE_NAME).exists()
-            || self.data.join("oxigram.db.enc").exists()
+        self.config.join(rustgram_core::vault::FILE_NAME).exists()
+            || self.data.join("rustgram.db.enc").exists()
     }
 
     fn open(&self) -> Result<Connection, String> {
@@ -2172,11 +2209,11 @@ impl Profile {
             return Err("Este perfil está protegido. Abra-o no cliente Rustgram.".into());
         }
         let conn = Connection::open_with_flags(
-            self.data.join("oxigram.db"),
+            self.data.join("rustgram.db"),
             OpenFlags::SQLITE_OPEN_READ_ONLY,
         )
         .map_err(|_| "Não foi possível abrir o histórico local do Rustgram.".to_owned())?;
-        oxigram_core::store::crypt::use_key(&conn, None).map_err(|err| err.to_string())?;
+        rustgram_core::store::crypt::use_key(&conn, None).map_err(|err| err.to_string())?;
         conn.busy_timeout(std::time::Duration::from_millis(500))
             .map_err(|err| err.to_string())?;
         Ok(conn)
@@ -3063,7 +3100,7 @@ enum Update {
         result: Result<Option<i32>, String>,
     },
     CacheSize(u64),
-    CacheUsage(oxigram_core::media::CacheUsage),
+    CacheUsage(rustgram_core::media::CacheUsage),
     CacheCleared(u64),
     Contacts(Result<Vec<actions::Contact>, String>),
     BlockedUsers(Result<Vec<online::BlockedUser>, String>),
@@ -4412,8 +4449,8 @@ fn fixture_entity(
     kind: &str,
     start: usize,
     end: usize,
-) -> oxigram_core::store::chats::Entity {
-    oxigram_core::store::chats::Entity {
+) -> rustgram_core::store::chats::Entity {
+    rustgram_core::store::chats::Entity {
         kind: kind.into(),
         offset: text[..start].encode_utf16().count() as i32,
         length: text[start..end].encode_utf16().count() as i32,
@@ -4622,7 +4659,7 @@ fn send_states_fixture_data() -> (DialogRow, Vec<MessageRow>) {
     let mut failed = fixture_message(
         PEER,
         15,
-        "Enviando também o link da chamada: https://oxigram.app/demo",
+        "Enviando também o link da chamada: https://rustgram.app/demo",
         FIXTURE_NOW,
     );
     failed.sender_id = Some(8_701);
@@ -4673,28 +4710,28 @@ fn poll_fixture_data() -> (DialogRow, Vec<MessageRow>) {
     poll.sender_id = Some(-76);
     poll.sender_name = "Marina".into();
     poll.kind = "poll".into();
-    poll.poll = Some(oxigram_core::store::chats::PollData {
+    poll.poll = Some(rustgram_core::store::chats::PollData {
         question: "Qual atividade fazemos na próxima pausa?".into(),
         options: vec![
-            oxigram_core::store::chats::PollOption {
+            rustgram_core::store::chats::PollOption {
                 text: "Uma caminhada curta".into(),
-                result: Some(oxigram_core::store::chats::PollOptionResult {
+                result: Some(rustgram_core::store::chats::PollOptionResult {
                     voters: Some(8),
                     chosen: false,
                     correct: false,
                 }),
             },
-            oxigram_core::store::chats::PollOption {
+            rustgram_core::store::chats::PollOption {
                 text: "Jogo de perguntas".into(),
-                result: Some(oxigram_core::store::chats::PollOptionResult {
+                result: Some(rustgram_core::store::chats::PollOptionResult {
                     voters: Some(5),
                     chosen: true,
                     correct: false,
                 }),
             },
-            oxigram_core::store::chats::PollOption {
+            rustgram_core::store::chats::PollOption {
                 text: "Pausa para desenho".into(),
-                result: Some(oxigram_core::store::chats::PollOptionResult {
+                result: Some(rustgram_core::store::chats::PollOptionResult {
                     voters: Some(3),
                     chosen: false,
                     correct: false,
@@ -5245,7 +5282,7 @@ fn sender_avatars_fixture_data() -> (DialogRow, Vec<MessageRow>) {
 /// with presence, a muted group and a chat that holds a draft, so the list
 /// screenshot shows the shipped row polish (badges, ticks, "Rascunho:").
 fn sender_avatars_list_fixture_data(now: i64) -> Vec<DialogRow> {
-    use oxigram_core::store::chats::Presence;
+    use rustgram_core::store::chats::Presence;
 
     vec![
         DialogRow {
@@ -5387,7 +5424,7 @@ fn unread_divider_fixture_data() -> (DialogRow, Vec<MessageRow>) {
 }
 
 fn contacts_fixture_data() -> Vec<actions::Contact> {
-    use oxigram_core::store::chats::Presence;
+    use rustgram_core::store::chats::Presence;
 
     let mut contacts = vec![
         (9_000_000_001, "Aurora Vale", "aurora.vale.demo", Some(("online", 4_102_444_800))),
@@ -6022,7 +6059,7 @@ fn shared_media_fixture_data() -> (DialogRow, Vec<MessageRow>) {
 
     let mut link = fixture_message(peer, 3, "https://example.com/referencias", now - 1_200);
     let link_length = link.text.encode_utf16().count() as i32;
-    link.entities.push(oxigram_core::store::chats::Entity {
+    link.entities.push(rustgram_core::store::chats::Entity {
         kind: "url".into(),
         offset: 0,
         length: link_length,
@@ -6518,7 +6555,7 @@ impl EventSink for LiveSink {
     }
 }
 
-fn live_error(error: oxigram_core::error::UiError) -> String {
+fn live_error(error: rustgram_core::error::UiError) -> String {
     match error.code.as_str() {
         "ALREADY_RUNNING" => {
             "O outro cliente está usando esta sessão. Feche-o e clique em Conectar.".into()
@@ -6528,7 +6565,7 @@ fn live_error(error: oxigram_core::error::UiError) -> String {
     }
 }
 
-fn account_update_error(error: oxigram_core::error::UiError) -> String {
+fn account_update_error(error: rustgram_core::error::UiError) -> String {
     match error.code.as_str() {
         "FIRSTNAME_INVALID" => "Enter a valid first name.".into(),
         "LASTNAME_INVALID" => "Enter a valid last name.".into(),
@@ -6548,7 +6585,7 @@ fn account_update_error(error: oxigram_core::error::UiError) -> String {
     }
 }
 
-fn import_contact_error(error: oxigram_core::error::UiError) -> String {
+fn import_contact_error(error: rustgram_core::error::UiError) -> String {
     match error.code.as_str() {
         "PHONE_NUMBER_INVALID" => {
             "Informe um número de telefone válido com código do país (ex.: +55 11 99999-0000)."
@@ -6569,7 +6606,7 @@ fn import_contact_error(error: oxigram_core::error::UiError) -> String {
     }
 }
 
-fn login_error_text(error: oxigram_core::error::UiError) -> String {
+fn login_error_text(error: rustgram_core::error::UiError) -> String {
     let code = error.code.clone();
     match code.as_str() {
         "PHONE_NUMBER_INVALID" => "Enter a valid phone number.".into(),
@@ -6585,7 +6622,7 @@ fn publish_login_ready(
     telegram: &Arc<Telegram>,
     runtime: &tokio::runtime::Runtime,
     sink: &LiveSink,
-    me: oxigram_core::tg::Me,
+    me: rustgram_core::tg::Me,
 ) {
     sink.publish(Update::LoginAuthenticated);
     let folders_telegram = Arc::clone(telegram);
@@ -6598,7 +6635,7 @@ fn publish_login_ready(
     });
 }
 
-fn passcode_error(error: &oxigram_core::error::UiError) -> String {
+fn passcode_error(error: &rustgram_core::error::UiError) -> String {
     match error.code.as_str() {
         "PASSCODE_WRONG" => "Código incorreto. Tente novamente.".into(),
         "PASSCODE_WAIT" => format!(
@@ -7079,7 +7116,7 @@ fn online_worker(
             // The per-type walk runs on this worker thread; the UI only reads
             // the totals when the update arrives.
             Request::CacheUsage => sink.publish(Update::CacheUsage(
-                oxigram_core::media::cache_usage(&telegram.cache_dir),
+                rustgram_core::media::cache_usage(&telegram.cache_dir),
             )),
             Request::ClearCache => {
                 telegram.clear_cache();
@@ -7117,7 +7154,7 @@ fn online_worker(
                             rows.iter().map(|row| row.id).collect();
                         rows.extend(cached.into_iter().filter(|row| !known.contains(&row.id)));
                     }
-                    Ok::<_, oxigram_core::error::UiError>(rows)
+                    Ok::<_, rustgram_core::error::UiError>(rows)
                 });
                 sink.publish(Update::Dialogs(result.map_err(live_error)));
                 sink.publish(Update::ArchivedUnread(
@@ -7542,7 +7579,7 @@ fn online_worker(
                 runtime.spawn(async move {
                     let image = match actions::composer_thumbnail(&telegram, &media).await {
                         Ok(path) => tokio::task::spawn_blocking(move || {
-                            let bytes = oxigram_core::vault::read_media(std::path::Path::new(&path)).ok()?;
+                            let bytes = rustgram_core::vault::read_media(std::path::Path::new(&path)).ok()?;
                             let image = image::load_from_memory(&bytes).ok()?.thumbnail(128, 128).to_rgba8();
                             Some(crate::color_image(image))
                         }).await.ok().flatten(),
@@ -7556,7 +7593,7 @@ fn online_worker(
                         let _permit = SLOTS.acquire().await;
                         if let Ok(path) = actions::composer_gif_file(&telegram, &media).await
                             && let Ok(Some(frames)) = tokio::task::spawn_blocking(move || {
-                                picker_frames(oxigram_core::vault::read_media(&path).ok()?)
+                                picker_frames(rustgram_core::vault::read_media(&path).ok()?)
                             }).await
                         {
                             sink.publish(Update::PickerAnimation(media.id, frames));
@@ -7683,7 +7720,7 @@ fn online_worker(
                                 .position(|&item| item == emoji)
                                 .unwrap_or(preferred.len())
                         });
-                        Ok::<_, oxigram_core::error::UiError>(allowed)
+                        Ok::<_, rustgram_core::error::UiError>(allowed)
                     }
                     .await;
                     sink.publish(Update::PhotoReactions(peer, result.map_err(live_error)));
@@ -7742,7 +7779,7 @@ fn online_worker(
                     // Dropping `save_file` on cancel removes its partial file.
                     let progress_sink = sink.clone();
                     let mut saving = tokio::spawn(async move {
-                        oxigram_core::chats::save_file(
+                        rustgram_core::chats::save_file(
                             &telegram,
                             key.0,
                             key.1,
@@ -8254,7 +8291,7 @@ async fn export_photo(
     progress(None);
     tokio::task::spawn_blocking(move || {
         let bytes =
-            oxigram_core::vault::read_media(Path::new(&source)).map_err(|err| err.to_string())?;
+            rustgram_core::vault::read_media(Path::new(&source)).map_err(|err| err.to_string())?;
         if let Some(path) = destination {
             std::fs::write(path, bytes).map_err(|err| err.to_string())?;
             return Ok(PhotoExport::Saved);
@@ -8739,7 +8776,7 @@ fn avatar(root: &Path, peer: i64, photo: i64) -> Option<ColorImage> {
     {
         return None;
     }
-    let bytes = oxigram_core::vault::read_media(&path).ok()?;
+    let bytes = rustgram_core::vault::read_media(&path).ok()?;
     let image = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg).ok()?;
     Some(color_image(
         image
@@ -8784,7 +8821,7 @@ fn decode_photo(path: &Path, fit: (u32, u32), max_alloc: u64) -> Option<ColorIma
     if !path.metadata().is_ok_and(|meta| meta.len() <= 24 * 1024 * 1024) {
         return None;
     }
-    let bytes = oxigram_core::vault::read_media(path).ok()?;
+    let bytes = rustgram_core::vault::read_media(path).ok()?;
     let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
         .ok()?;
@@ -9670,7 +9707,7 @@ fn settings_nav_items() -> &'static [(&'static str, Icon, &'static str, &'static
 /// Settings use the core translation hook first, with the existing pt-BR UI
 /// copy as a fallback for the egui-only strings that are not in its catalogs.
 fn settings_text(source: &str, language: &str) -> String {
-    let translated = oxigram_core::i18n::tr(source);
+    let translated = rustgram_core::i18n::tr(source);
     if translated != source {
         return translated;
     }
@@ -11418,7 +11455,7 @@ pub struct CacheChat {
     shortcut_conflict: Option<String>,
     cache_only: bool,
     media_cache_size: Option<u64>,
-    media_cache_breakdown: Option<oxigram_core::media::CacheUsage>,
+    media_cache_breakdown: Option<rustgram_core::media::CacheUsage>,
     media_cache_loading: bool,
     media_cache_clearing: bool,
     confirm_clear_cache: bool,
@@ -13674,7 +13711,7 @@ impl CacheChat {
                         message.image_h = 0;
                     }
                     12 => {
-                        message.text = "A reunião começa às 15h em https://oxigram.app.".into();
+                        message.text = "A reunião começa às 15h em https://rustgram.app.".into();
                         message.entities = vec![chats::Entity {
                             kind: "url".into(),
                             offset: 27,
@@ -15757,7 +15794,7 @@ impl CacheChat {
                         Some(("The passcodes do not match.".into(), false));
                     return;
                 }
-                if !oxigram_core::vault::valid_passcode(&new.0) {
+                if !rustgram_core::vault::valid_passcode(&new.0) {
                     self.passcode_management_status =
                         Some(("Passcodes must have at least 4 characters.".into(), false));
                     return;
@@ -16295,7 +16332,7 @@ impl CacheChat {
                 }
                 Update::CacheCleared(size) => {
                     self.media_cache_size = Some(size);
-                    self.media_cache_breakdown = Some(oxigram_core::media::CacheUsage::default());
+                    self.media_cache_breakdown = Some(rustgram_core::media::CacheUsage::default());
                     self.media_cache_loading = false;
                     self.media_cache_clearing = false;
                     self.notify(format!(
@@ -17505,7 +17542,7 @@ impl CacheChat {
             date: Local::now().timestamp(),
             // The markup markers only become entities on the acknowledged
             // row, so the optimistic bubble shows the plain text as typed.
-            text: oxigram_core::markup::parse(&text).0,
+            text: rustgram_core::markup::parse(&text).0,
             kind: "text".into(),
             sticker_emoji: String::new(),
             special_media: None,
@@ -17576,7 +17613,7 @@ impl CacheChat {
                 date,
                 // The caption rides the first album row, as Telegram shows it.
                 text: if index == 0 {
-                    oxigram_core::markup::parse(&caption).0
+                    rustgram_core::markup::parse(&caption).0
                 } else {
                     String::new()
                 },
@@ -39072,7 +39109,7 @@ mod tests {
             media: temp.path().join("media"),
         };
         {
-            let db = oxigram_core::store::open(profile.data.join("oxigram.db")).unwrap();
+            let db = rustgram_core::store::open(profile.data.join("rustgram.db")).unwrap();
             let db = db.lock().unwrap();
             db.execute(
                 "INSERT INTO dialogs (peer_id, kind, title, last_text, last_date, last_outgoing, unread, pinned, archived, read_outbox, unread_reactions, last_id, muted, contact, bot, position)
@@ -39084,7 +39121,7 @@ mod tests {
         let dialogs = chats::load_dialogs(&reader).unwrap();
         assert_eq!(dialogs[0].id, 42);
         assert!(reader.execute("DELETE FROM dialogs", []).is_err());
-        std::fs::write(profile.config.join(oxigram_core::vault::FILE_NAME), []).unwrap();
+        std::fs::write(profile.config.join(rustgram_core::vault::FILE_NAME), []).unwrap();
         assert!(profile.open().is_err());
     }
 
@@ -39251,7 +39288,7 @@ mod tests {
         let mut gif_row = fixture_message(1, 4, "reunião gif", 0);
         gif_row.kind = "gif".into();
 
-        let mut link_row = fixture_message(1, 5, "reunião https://oxigram.app", 0);
+        let mut link_row = fixture_message(1, 5, "reunião https://rustgram.app", 0);
         link_row.entities.push(chats::Entity {
             kind: "url".into(),
             offset: 8,
@@ -39424,21 +39461,21 @@ mod tests {
     #[test]
     fn account_and_contact_error_mappers_surface_friendly_messages() {
         assert!(
-            account_update_error(oxigram_core::error::UiError::new(
+            account_update_error(rustgram_core::error::UiError::new(
                 "USERNAME_OCCUPIED",
                 "rpc"
             ))
             .contains("taken")
         );
         assert!(
-            import_contact_error(oxigram_core::error::UiError::new(
+            import_contact_error(rustgram_core::error::UiError::new(
                 "CONTACT_NOT_FOUND",
                 "rpc"
             ))
             .contains("Nenhuma conta")
         );
         assert!(
-            import_contact_error(oxigram_core::error::UiError {
+            import_contact_error(rustgram_core::error::UiError {
                 code: "FLOOD_WAIT".into(),
                 message: "rpc".into(),
                 wait_seconds: Some(30),

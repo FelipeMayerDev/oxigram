@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, sync_channel};
 use std::time::{Duration, Instant};
 
 use image::{AnimationDecoder, ImageDecoder};
-use oxigram_core::{chats, store::chats::MessageRow};
+use rustgram_core::{chats, store::chats::MessageRow};
 use slint::{ComponentHandle, Image, Model, VecModel};
 
 use crate::video::{self, Player};
@@ -93,7 +93,7 @@ fn start(id: i32, peer: i64, generation: u64, options: video::Options) {
             let path = PathBuf::from(chats::message_file(tg(), peer, id, |_| {}).await?);
             let gif = (path.extension().and_then(|ext| ext.to_str()) == Some("gif"))
                 .then(|| gif_frames(path.clone(), (options.max_width, options.max_height)));
-            Ok::<_, oxigram_core::error::UiError>((path, gif, options))
+            Ok::<_, rustgram_core::error::UiError>((path, gif, options))
         },
         move |result| {
             with_app(|app| {
@@ -129,7 +129,7 @@ fn start(id: i32, peer: i64, generation: u64, options: video::Options) {
 fn gif_frames(path: PathBuf, size: (u32, u32)) -> Receiver<(video::Frame, Duration)> {
     let (send, receive) = sync_channel(1);
     tokio::task::spawn_blocking(move || {
-        let Ok(bytes) = oxigram_core::vault::read_media(&path) else {
+        let Ok(bytes) = rustgram_core::vault::read_media(&path) else {
             return;
         };
         while let Some(()) = decode_gif(&bytes, size, &send) {}

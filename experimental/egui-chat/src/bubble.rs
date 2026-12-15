@@ -5,7 +5,7 @@ use eframe::egui::{
     self, Align2, Color32, CornerRadius, Galley, Pos2, Rect, Shape, Stroke, TextFormat,
     TextureHandle, Ui, pos2, text::CCursor, text::LayoutJob, vec2,
 };
-use oxigram_core::store::chats::{self, InlineButton, MessageRow, SpecialMediaDetails};
+use rustgram_core::store::chats::{self, InlineButton, MessageRow, SpecialMediaDetails};
 
 use crate::appearance;
 use crate::theme::{self, Theme};
@@ -4518,7 +4518,7 @@ fn reply_height(name: Option<&Arc<Galley>>, text: Option<&Arc<Galley>>, thumb: b
     }
 }
 
-/// Icon for a service line, matched on the wording `oxigram_core::service::text` produces
+/// Icon for a service line, matched on the wording `rustgram_core::service::text` produces
 /// in its source language; a translated line falls back to no icon.
 fn service_icon(text: &str) -> Option<Icon> {
     let words = text.to_ascii_lowercase();

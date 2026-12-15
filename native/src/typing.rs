@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use oxigram_core::{tr, trn};
+use rustgram_core::{tr, trn};
 
 /// An entry lives this long unless the same status arrives again.
 pub const TTL: Duration = Duration::from_secs(6);

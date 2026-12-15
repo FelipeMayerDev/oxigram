@@ -8,8 +8,8 @@
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use oxigram_core::store::chats::{MessageRow, Reaction};
-use oxigram_core::{actions, chats, tr};
+use rustgram_core::store::chats::{MessageRow, Reaction};
+use rustgram_core::{actions, chats, tr};
 use slint::{ComponentHandle, Image, ModelRc, SharedString, VecModel};
 
 use crate::{App, AppWindow, PickerItem, PickerRow, ReactionChip, ReactionRow, format, run, tg, with_app};
@@ -303,7 +303,7 @@ fn react(id: i32, key: &str) {
     });
 }
 
-fn error_text(err: &oxigram_core::error::UiError) -> String {
+fn error_text(err: &rustgram_core::error::UiError) -> String {
     match err.code.as_str() {
         "REACTION_INVALID" | "REACTION_EMPTY" => tr!("This reaction is not available in this chat."),
         "PREMIUM_ACCOUNT_REQUIRED" | "REACTIONS_TOO_MANY" => {

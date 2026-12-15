@@ -3,7 +3,7 @@
 use slint::{ModelRc, VecModel};
 
 use crate::{AppWindow, MenuEntry, menus, messages, with_app};
-use oxigram_core::tr;
+use rustgram_core::tr;
 
 // 24x24 stroke icons, the same paths as the web client's context menu.
 pub(crate) const OPEN: &str = "M5 12h14M13 6l6 6-6 6";
@@ -67,7 +67,7 @@ pub(crate) fn show(items: Vec<MenuEntry>, target: MenuTarget, x: f32, y: f32) {
     });
 }
 
-pub(crate) fn show_dialog(d: &oxigram_core::store::chats::DialogRow, x: f32, y: f32) {
+pub(crate) fn show_dialog(d: &rustgram_core::store::chats::DialogRow, x: f32, y: f32) {
     let mut items = vec![
         entry("open", &tr!("Open"), OPEN),
         if d.pinned { entry("pin", &tr!("Unpin"), UNPIN) } else { entry("pin", &tr!("Pin"), PIN) },

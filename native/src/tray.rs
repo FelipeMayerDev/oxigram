@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use oxigram_core::tr;
+use rustgram_core::tr;
 use slint::ComponentHandle;
 use slint::winit_030::{EventResult, WinitWindowAccessor, winit};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
@@ -39,8 +39,8 @@ fn mute_label(mute: bool) -> String {
 
 fn tooltip(unread: i32) -> String {
     match unread {
-        n if n > 0 => format!("Oxigram — {}", tr!("{} unread", n)),
-        _ => "Oxigram".to_owned(),
+        n if n > 0 => format!("Rustgram — {}", tr!("{} unread", n)),
+        _ => "Rustgram".to_owned(),
     }
 }
 
@@ -58,7 +58,7 @@ impl Tray {
         let (w, h) = image.dimensions();
         let icon = Icon::from_rgba(image.into_raw(), w, h).ok()?;
         let label = notify::mute_all();
-        let open = MenuItem::with_id("open", tr!("Open Oxigram"), true, None);
+        let open = MenuItem::with_id("open", tr!("Open Rustgram"), true, None);
         let mute = MenuItem::with_id("mute", mute_label(label), true, None);
         let lock = MenuItem::with_id("lock", tr!("Lock"), true, None);
         let quit = MenuItem::with_id("quit", tr!("Quit"), true, None);
@@ -66,13 +66,13 @@ impl Tray {
         menu.append_items(&[&open, &mute, &lock, &PredefinedMenuItem::separator(), &quit]).ok()?;
         let icon = TrayIconBuilder::new()
             .with_icon(icon)
-            .with_tooltip("Oxigram")
+            .with_tooltip("Rustgram")
             .with_menu(Box::new(menu))
             // Left click opens the window; the menu is for the right button.
             .with_menu_on_left_click(false)
             .build()
             .ok()?;
-        Some(Self { icon, mute, label, tip: "Oxigram".into() })
+        Some(Self { icon, mute, label, tip: "Rustgram".into() })
     }
 
     /// Brings label and tooltip in line with the shared state.
@@ -268,7 +268,7 @@ pub fn init(ui: &AppWindow) -> slint::Timer {
 }
 
 /// Start-up hook: registers the notifier with the core.
-pub fn install_notifier(ui: &oxigram_core::updates::UiSink) {
+pub fn install_notifier(ui: &rustgram_core::updates::UiSink) {
     notify::install(ui, settings::Settings::load().mute_all);
 }
 
@@ -280,7 +280,7 @@ mod tests {
     fn labels_follow_state() {
         assert_eq!(mute_label(false), "Turn Off All Notifications");
         assert_eq!(mute_label(true), "Turn On All Notifications");
-        assert_eq!(tooltip(0), "Oxigram");
+        assert_eq!(tooltip(0), "Rustgram");
         assert!(tooltip(3).contains('3'));
     }
 

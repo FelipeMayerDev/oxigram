@@ -1,5 +1,5 @@
 //! The interface language: English is the source, translations live in
-//! `native/translations/<lang>/LC_MESSAGES/oxigram-native.po`. The same
+//! `native/translations/<lang>/LC_MESSAGES/rustgram-native.po`. The same
 //! files serve both sides: Slint bundles them for `@tr(…)` in app.slint, and
 //! this module reads them for texts made in Rust (`tr!`, `trn!`).
 //!
@@ -12,8 +12,8 @@ use std::sync::RwLock;
 /// (code, name in its own language), in the settings' order.
 pub const LANGUAGES: [(&str, &str); 3] = [("en", "English"), ("ru", "Русский"), ("uk", "Українська")];
 
-const RU: &str = include_str!("../translations/ru/LC_MESSAGES/oxigram-native.po");
-const UK: &str = include_str!("../translations/uk/LC_MESSAGES/oxigram-native.po");
+const RU: &str = include_str!("../translations/ru/LC_MESSAGES/rustgram-native.po");
+const UK: &str = include_str!("../translations/uk/LC_MESSAGES/rustgram-native.po");
 
 /// A parsed catalog: msgid → forms (one, or one per plural form).
 #[derive(Default)]
@@ -200,7 +200,7 @@ pub fn trn(singular: &str, plural: &str, n: i64) -> String {
 
 /// Installs the translator for the backend's own texts.
 pub fn install() {
-    oxigram_core::i18n::install(tr, trn);
+    rustgram_core::i18n::install(tr, trn);
 }
 
 #[cfg(test)]

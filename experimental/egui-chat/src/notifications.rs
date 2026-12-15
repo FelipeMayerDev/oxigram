@@ -3,7 +3,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use oxigram_core::updates::{NotificationPreferences, Notifier, UiSink};
+use rustgram_core::updates::{NotificationPreferences, Notifier, UiSink};
 
 static MUTE_ALL: AtomicBool = AtomicBool::new(false);
 /// Chats to open, from clicks on notification bodies; the window drains this.

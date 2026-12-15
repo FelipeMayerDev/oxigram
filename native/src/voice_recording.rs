@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use ogg::writing::{PacketWriteEndInfo, PacketWriter};
-use oxigram_core::tr;
+use rustgram_core::tr;
 
 pub const RATE: u32 = 48_000;
 pub const MAX_SECONDS: u32 = 300;
@@ -139,7 +139,7 @@ pub fn encode(input: Vec<f32>, sample_rate: u32) -> Result<Encoded, String> {
     head.extend_from_slice(&[0, 0, 0]);
     let mut tags = b"OpusTags".to_vec();
     tags.extend_from_slice(&7u32.to_le_bytes());
-    tags.extend_from_slice(b"Oxigram");
+    tags.extend_from_slice(b"Rustgram");
     tags.extend_from_slice(&0u32.to_le_bytes());
     let mut ogg = PacketWriter::new(Vec::new());
     let io_error = |err: std::io::Error| err.to_string();

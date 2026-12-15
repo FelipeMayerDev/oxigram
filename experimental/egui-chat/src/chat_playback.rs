@@ -9,7 +9,7 @@ use eframe::egui::{
     self, Color32, ColorImage, Context, Rect, Sense, TextureHandle, TextureOptions, Ui, pos2, vec2,
 };
 use image::{AnimationDecoder, ImageDecoder};
-use oxigram_core::store::chats::MessageRow;
+use rustgram_core::store::chats::MessageRow;
 
 use crate::{appearance, color_image, icons, theme, video};
 
@@ -1394,7 +1394,7 @@ impl Playback {
         let mut marker = [0; 4];
         let sealed = cached.read_exact(&mut marker).is_ok() && &marker == b"OXM1";
         let source_file = if sealed {
-            let bytes = oxigram_core::vault::read_media(Path::new(&path))
+            let bytes = rustgram_core::vault::read_media(Path::new(&path))
                 .map_err(|error| error.to_string())?;
             let extension = path
                 .extension()

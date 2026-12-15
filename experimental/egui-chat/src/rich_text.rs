@@ -4,8 +4,8 @@ use chrono::{DateTime, Datelike, Local, NaiveDate};
 use eframe::egui::{
     Color32, Context, FontId, Stroke, TextFormat, text::LayoutJob,
 };
-use oxigram_core::chats::Folder;
-use oxigram_core::store::chats::{DialogRow, Entity, Presence, entity_byte_range};
+use rustgram_core::chats::Folder;
+use rustgram_core::store::chats::{DialogRow, Entity, Presence, entity_byte_range};
 
 use crate::appearance::{self, strong};
 use crate::theme::{DEFAULT_THEME, Palette};
@@ -116,7 +116,7 @@ fn format_locale() -> FormatLocale {
 }
 
 fn translated_or_fallback(source: &str, portuguese: &str) -> String {
-    let translated = oxigram_core::i18n::tr(source);
+    let translated = rustgram_core::i18n::tr(source);
     if translated != source {
         translated
     } else if format_locale().english {
@@ -657,7 +657,7 @@ pub fn format_day_pill(date: NaiveDate) -> String {
     } else {
         format!("{english_month} {{}}")
     };
-    let translated = oxigram_core::i18n::tr(&source);
+    let translated = rustgram_core::i18n::tr(&source);
     if translated != source {
         let mut formatted = translated.replacen("{}", &date.day().to_string(), 1);
         if let Some(year) = year {
@@ -826,7 +826,7 @@ pub fn album_label(kinds: &[&str]) -> String {
 
 /// Archived chats with something unread, manual "unread" marks included
 /// (core reports those as a count of one). Web A's archive badge.
-pub fn archived_unread_count(dialogs: &[oxigram_core::store::chats::DialogRow]) -> usize {
+pub fn archived_unread_count(dialogs: &[rustgram_core::store::chats::DialogRow]) -> usize {
     dialogs.iter().filter(|row| row.archived && row.unread > 0).count()
 }
 

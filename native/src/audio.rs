@@ -16,9 +16,9 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use oxigram_core::chats;
-use oxigram_core::tr;
-use oxigram_core::store::chats::MessageRow;
+use rustgram_core::chats;
+use rustgram_core::tr;
+use rustgram_core::store::chats::MessageRow;
 use slint::ComponentHandle;
 
 use crate::{Player, format, run, tg, ui, with_app};
@@ -851,7 +851,7 @@ fn publish() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oxigram_core::store::chats::SendState;
+    use rustgram_core::store::chats::SendState;
 
     #[test]
     fn unpacks_five_bit_values() {

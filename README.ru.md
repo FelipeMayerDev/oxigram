@@ -124,7 +124,7 @@ SOCKS5 либо HTTP.
 ```sh
 git clone https://github.com/FelipeMayerDev/oxigram
 cd oxigram
-cargo run --release -p oxigram-native
+cargo run --release -p rustgram-native
 ```
 
 В Linux сначала поставьте пакеты разработки (названия для Debian/Ubuntu):
@@ -148,7 +148,7 @@ sudo apt install build-essential pkg-config libxkbcommon-dev libwayland-dev \
 <br>
 
 ```sh
-cargo test -p oxigram-core -p oxigram-native   # юнит-тесты
+cargo test -p rustgram-core -p rustgram-native   # юнит-тесты
 cargo test -- --ignored                        # ещё и с обращением к серверам Telegram
 ```
 
@@ -189,8 +189,8 @@ native/              программа: окно на Slint и его част�
 
 Как добавить язык:
 
-1. Скопируйте `native/translations/ru/LC_MESSAGES/oxigram-native.po` в
-   `native/translations/<код>/LC_MESSAGES/oxigram-native.po` (`<код>` —
+1. Скопируйте `native/translations/ru/LC_MESSAGES/rustgram-native.po` в
+   `native/translations/<код>/LC_MESSAGES/rustgram-native.po` (`<код>` —
    код языка: `de`, `pl`, `kk`…).
 2. Укажите `Language:` и `Plural-Forms:` в заголовке (см.
    [список gettext](https://www.gnu.org/software/gettext/manual/html_node/Plural-forms.html))
@@ -198,7 +198,7 @@ native/              программа: окно на Slint и его част�
    [Poedit](https://poedit.net) как есть.
 3. Добавьте язык в `LANGUAGES` и `resolve` в `native/src/i18n.rs`, а правило
    множественного числа в `plural_index`.
-4. `cargo test -p oxigram-native i18n` проверит, что переведено всё, затем
+4. `cargo test -p rustgram-native i18n` проверит, что переведено всё, затем
    откройте pull request.
 
 ## Честная игра

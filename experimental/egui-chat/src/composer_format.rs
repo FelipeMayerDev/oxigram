@@ -1,4 +1,4 @@
-use oxigram_core::store::chats::Entity;
+use rustgram_core::store::chats::Entity;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Format {

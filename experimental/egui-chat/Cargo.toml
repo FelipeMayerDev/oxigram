@@ -1,7 +1,7 @@
 [workspace]
 
 [package]
-name = "oxigram-egui-chat"
+name = "rustgram-egui-chat"
 version = "0.4.0"
 edition = "2024"
 rust-version = "1.98"
@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 unicode-segmentation = "1"
-oxigram-core = { path = "../../core" }
+rustgram-core = { path = "../../core" }
 rusqlite = "0.42"
 tokio = { version = "1", features = ["rt-multi-thread", "time"] }
 dirs = "6"

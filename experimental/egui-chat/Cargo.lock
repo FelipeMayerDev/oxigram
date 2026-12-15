@@ -4017,71 +4017,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxigram-core"
-version = "0.3.3"
-dependencies = [
- "argon2",
- "futures-util",
- "grammers-client",
- "grammers-crypto",
- "grammers-mtproto",
- "grammers-session",
- "mime_guess",
- "qrcode",
- "ring",
- "rusqlite",
- "serde",
- "serde_json",
- "tokio",
- "tokio-rustls",
- "tokio-socks",
- "tokio-tungstenite",
- "webpki-roots",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "oxigram-egui-chat"
-version = "0.4.0"
-dependencies = [
- "chrono",
- "cpal",
- "dirs",
- "eframe",
- "egui",
- "epaint",
- "fastframe-fonts",
- "fastframe-text",
- "ffmpeg-sys-next",
- "flate2",
- "gstreamer",
- "gstreamer-app",
- "gstreamer-video",
- "gtk",
- "image",
- "notify-rust",
- "ogg",
- "opus",
- "oxigram-core",
- "raw-window-handle",
- "resvg",
- "rfd",
- "rlottie",
- "rusqlite",
- "serde",
- "serde_json",
- "symphonia",
- "sys-locale",
- "tempfile",
- "tokio",
- "tray-icon",
- "unicode-segmentation",
- "windows 0.62.2",
- "windows-core 0.62.2",
- "zeroize",
-]
-
-[[package]]
 name = "pango"
 version = "0.18.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4775,6 +4710,71 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cfcb3a22ef46e85b45de6ee7e79d063319ebb6594faafcf1c225ea92ab6e9b92"
 dependencies = [
  "semver",
+]
+
+[[package]]
+name = "rustgram-core"
+version = "0.3.3"
+dependencies = [
+ "argon2",
+ "futures-util",
+ "grammers-client",
+ "grammers-crypto",
+ "grammers-mtproto",
+ "grammers-session",
+ "mime_guess",
+ "qrcode",
+ "ring",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-rustls",
+ "tokio-socks",
+ "tokio-tungstenite",
+ "webpki-roots",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rustgram-egui-chat"
+version = "0.4.0"
+dependencies = [
+ "chrono",
+ "cpal",
+ "dirs",
+ "eframe",
+ "egui",
+ "epaint",
+ "fastframe-fonts",
+ "fastframe-text",
+ "ffmpeg-sys-next",
+ "flate2",
+ "gstreamer",
+ "gstreamer-app",
+ "gstreamer-video",
+ "gtk",
+ "image",
+ "notify-rust",
+ "ogg",
+ "opus",
+ "raw-window-handle",
+ "resvg",
+ "rfd",
+ "rlottie",
+ "rusqlite",
+ "rustgram-core",
+ "serde",
+ "serde_json",
+ "symphonia",
+ "sys-locale",
+ "tempfile",
+ "tokio",
+ "tray-icon",
+ "unicode-segmentation",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "zeroize",
 ]
 
 [[package]]

@@ -2,9 +2,9 @@
 //! helpers in `src/lib/ipc.ts` of the WebView build.
 
 use chrono::{DateTime, Datelike, Local, TimeZone};
-use oxigram_core::error::UiError;
-use oxigram_core::store::chats::{DialogRow, MessageRow, Presence};
-use oxigram_core::{tr, trn};
+use rustgram_core::error::UiError;
+use rustgram_core::store::chats::{DialogRow, MessageRow, Presence};
+use rustgram_core::{tr, trn};
 use slint::Color;
 
 /// Top colours of Telegram's empty userpics (historyPeerNUserpicBg), already
@@ -267,7 +267,7 @@ pub fn kind_label(kind: &str) -> Option<String> {
     })
 }
 
-/// Kinds Oxigram cannot draw: the bubble offers the post in Telegram.
+/// Kinds Rustgram cannot draw: the bubble offers the post in Telegram.
 pub fn is_foreign(kind: &str) -> bool {
     matches!(kind, "paid" | "story" | "giveaway" | "invoice" | "game" | "todo" | "unsupported")
 }
@@ -299,7 +299,7 @@ pub fn preview_text(text: &str) -> String {
 /// The dialog-list line for a message that just arrived.
 pub fn message_preview(message: &MessageRow) -> String {
     if !message.text.trim().is_empty() {
-        return oxigram_core::store::chats::mask_spoilers(&message.text, &message.entities)
+        return rustgram_core::store::chats::mask_spoilers(&message.text, &message.entities)
             .lines().next().unwrap_or_default().to_owned();
     }
     format!("[{}]", message.kind)
@@ -340,7 +340,7 @@ pub fn error(err: &UiError) -> String {
         "CHAT_WRITE_FORBIDDEN" => tr!("You can't write in this chat."),
         "USER_IS_BLOCKED" => tr!("The user has blocked you."),
         "WRONG_STAGE" => tr!("This sign-in step is no longer valid. Start signing in again."),
-        "ALREADY_RUNNING" => tr!("Oxigram is already running with this account. Close the other window (and the tray icon)."),
+        "ALREADY_RUNNING" => tr!("Rustgram is already running with this account. Close the other window (and the tray icon)."),
         _ => return format!("{} ({})", err.message, err.code),
     }
 }

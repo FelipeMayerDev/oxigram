@@ -122,7 +122,7 @@ You need [Rust](https://rustup.rs) (stable).
 ```sh
 git clone https://github.com/FelipeMayerDev/oxigram
 cd oxigram
-cargo run --release -p oxigram-native
+cargo run --release -p rustgram-native
 ```
 
 On Linux install the development packages first (Debian/Ubuntu names):
@@ -146,7 +146,7 @@ them; it only runs when started by hand.
 <br>
 
 ```sh
-cargo test -p oxigram-core -p oxigram-native   # unit tests
+cargo test -p rustgram-core -p rustgram-native   # unit tests
 cargo test -- --ignored                        # also talks to Telegram's servers
 ```
 
@@ -188,8 +188,8 @@ at once.
 
 To add a language:
 
-1. Copy `native/translations/ru/LC_MESSAGES/oxigram-native.po` to
-   `native/translations/<code>/LC_MESSAGES/oxigram-native.po` (`<code>` is
+1. Copy `native/translations/ru/LC_MESSAGES/rustgram-native.po` to
+   `native/translations/<code>/LC_MESSAGES/rustgram-native.po` (`<code>` is
    the language's code: `de`, `pl`, `kk`…).
 2. Set `Language:` and `Plural-Forms:` in its header (see the
    [gettext list](https://www.gnu.org/software/gettext/manual/html_node/Plural-forms.html)),
@@ -197,7 +197,7 @@ To add a language:
    [Poedit](https://poedit.net) opens the file as it is.
 3. Add the language to `LANGUAGES` and `resolve` in `native/src/i18n.rs` and
    the plural rule to `plural_index`.
-4. `cargo test -p oxigram-native i18n` checks that every text is translated;
+4. `cargo test -p rustgram-native i18n` checks that every text is translated;
    then open a pull request.
 
 ## Playing fair

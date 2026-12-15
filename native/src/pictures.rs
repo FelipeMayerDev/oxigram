@@ -13,9 +13,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use oxigram_core::chats;
-use oxigram_core::store::chats::MessageRow;
-use oxigram_core::tr;
+use rustgram_core::chats;
+use rustgram_core::store::chats::MessageRow;
+use rustgram_core::tr;
 use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 
@@ -956,7 +956,7 @@ impl App {
         let album = self.album(index);
         let caption = self.messages[album.clone()].iter()
             .find(|row| !row.text.trim().is_empty())
-            .map(|row| oxigram_core::store::chats::mask_spoilers(&row.text, &row.entities))
+            .map(|row| rustgram_core::store::chats::mask_spoilers(&row.text, &row.entities))
             .unwrap_or_default();
         ui.set_viewer_caption(caption.as_ref().into());
         let thumbnails = if album.len() > 1 {
@@ -1278,7 +1278,7 @@ fn save() {
 /// `dir/stem.ext`, or `dir/stem (2).ext` and so on when taken.
 /// A picture from the media cache (opened first when the passcode sealed it).
 pub fn open_image(path: impl AsRef<Path>) -> image::ImageResult<image::DynamicImage> {
-    let bytes = oxigram_core::vault::read_media(path.as_ref()).map_err(image::ImageError::IoError)?;
+    let bytes = rustgram_core::vault::read_media(path.as_ref()).map_err(image::ImageError::IoError)?;
     image::load_from_memory(&bytes)
 }
 
@@ -1319,7 +1319,7 @@ fn reveal(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oxigram_core::store::chats::SendState;
+    use rustgram_core::store::chats::SendState;
 
     fn row(id: i32, kind: &str, w: i32, h: i32) -> MessageRow {
         MessageRow {

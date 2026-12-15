@@ -67,14 +67,14 @@ pub struct Options<'a> {
     /// the full picker instead of the quick row alone.
     pub expand_reactions: bool,
     pub reactions: &'a [String],
-    pub mine: &'a [oxigram_core::store::chats::Reaction],
+    pub mine: &'a [rustgram_core::store::chats::Reaction],
     /// Web A's "Seen by" row (own messages in small groups).
     pub seen: Option<Seen<'a>>,
 }
 
 /// Readers of an own message; `None` while the list is loading.
 pub struct Seen<'a> {
-    pub readers: Option<&'a [oxigram_core::store::chats::ReactionPeer]>,
+    pub readers: Option<&'a [rustgram_core::store::chats::ReactionPeer]>,
     pub avatars: &'a HashMap<(i64, i64), Option<TextureHandle>>,
 }
 
@@ -621,7 +621,7 @@ fn reader_avatar(
     ui: &Ui,
     center: egui::Pos2,
     radius: f32,
-    reader: &oxigram_core::store::chats::ReactionPeer,
+    reader: &rustgram_core::store::chats::ReactionPeer,
     texture: Option<&TextureHandle>,
 ) {
     if let Some(texture) = texture {
@@ -801,7 +801,7 @@ fn v1_reactions_pill(
     menu_rect: Rect,
     menu_layer: egui::LayerId,
     allowed: &[String],
-    mine: &[oxigram_core::store::chats::Reaction],
+    mine: &[rustgram_core::store::chats::Reaction],
     style: PhotoMenuStyle,
     opening: f32,
 ) -> Option<String> {
@@ -915,7 +915,7 @@ fn v1_reactions_pill(
 fn v1_pill_reaction_button(
     ui: &mut Ui,
     emoji: &str,
-    mine: &[oxigram_core::store::chats::Reaction],
+    mine: &[rustgram_core::store::chats::Reaction],
     style: PhotoMenuStyle,
     opacity: f32,
 ) -> Option<String> {
@@ -1032,7 +1032,7 @@ fn v2_reactions_pill(
     menu_rect: Rect,
     menu_layer: egui::LayerId,
     allowed: &[String],
-    mine: &[oxigram_core::store::chats::Reaction],
+    mine: &[rustgram_core::store::chats::Reaction],
     style: PhotoMenuStyle,
 ) -> Option<String> {
     let mut expanded = ctx
@@ -1127,7 +1127,7 @@ fn v2_reactions_pill(
 fn reaction_button(
     ui: &mut Ui,
     emoji: &str,
-    mine: &[oxigram_core::store::chats::Reaction],
+    mine: &[rustgram_core::store::chats::Reaction],
     size: f32,
 ) -> Option<String> {
     let selected = mine.iter().any(|entry| entry.mine && entry.emoji == emoji);
@@ -1158,7 +1158,7 @@ pub fn who_reacted(
     anchor: Rect,
     layer: egui::LayerId,
     popup_id: egui::Id,
-    entries: &[oxigram_core::store::chats::ReactionPeer],
+    entries: &[rustgram_core::store::chats::ReactionPeer],
     pending: bool,
     hidden: usize,
     avatars: &HashMap<(i64, i64), Option<TextureHandle>>,
@@ -1202,7 +1202,7 @@ pub fn who_reacted(
             } else {
                 // Rows grouped by reaction emoji, each tagged with it on the
                 // right; the groups keep the order the reactions arrived in.
-                let mut groups: Vec<(&str, Vec<&oxigram_core::store::chats::ReactionPeer>)> =
+                let mut groups: Vec<(&str, Vec<&rustgram_core::store::chats::ReactionPeer>)> =
                     Vec::new();
                 for entry in entries {
                     match groups.iter_mut().find(|(emoji, _)| *emoji == entry.emoji) {
@@ -1239,7 +1239,7 @@ pub fn who_reacted(
 /// the reaction they gave.
 fn reactor_row(
     ui: &mut Ui,
-    entry: &oxigram_core::store::chats::ReactionPeer,
+    entry: &rustgram_core::store::chats::ReactionPeer,
     emoji: &str,
     style: &PhotoMenuStyle,
     avatars: &HashMap<(i64, i64), Option<TextureHandle>>,
@@ -2069,8 +2069,8 @@ mod tests {
         emoji: &str,
         mine: bool,
         peer_id: i64,
-    ) -> oxigram_core::store::chats::ReactionPeer {
-        oxigram_core::store::chats::ReactionPeer {
+    ) -> rustgram_core::store::chats::ReactionPeer {
+        rustgram_core::store::chats::ReactionPeer {
             peer_id,
             name: name.to_owned(),
             photo_id: String::new(),

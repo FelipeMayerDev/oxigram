@@ -39,9 +39,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use egui::{ColorImage, Context, TextureHandle, TextureOptions};
-use oxigram_core::actions::ComposerMedia;
-use oxigram_core::store::chats::MessageRow;
-use oxigram_core::tg::Telegram;
+use rustgram_core::actions::ComposerMedia;
+use rustgram_core::store::chats::MessageRow;
+use rustgram_core::tg::Telegram;
 
 /// Stickers animating at the same time; beyond this the static preview stays.
 const ACTIVE_LIMIT: usize = 6;
@@ -377,7 +377,7 @@ fn standard_emoji(ctx: &Context, text: &str) -> Option<Arc<ComposerMedia>> {
     state.pack_pending = true;
     let ctx = ctx.clone();
     io.spawn(async move {
-        let entries = oxigram_core::actions::animated_emoji_pack(&telegram).await;
+        let entries = rustgram_core::actions::animated_emoji_pack(&telegram).await;
         let mut state = manager().lock().unwrap();
         state.pack_pending = false;
         state.retry_pack = Some(Instant::now() + Duration::from_secs(30));
@@ -686,18 +686,18 @@ fn start_if_needed(
     let (message, panel, emoji) = task;
     io.spawn(async move {
         let outcome = if let Some((peer, id)) = message {
-            oxigram_core::chats::message_file(&telegram, peer, id, |_| {})
+            rustgram_core::chats::message_file(&telegram, peer, id, |_| {})
                 .await
                 .map(PathBuf::from)
         } else if let Some(media) = panel {
             // Animated stickers only: the Lottie `.tgs` for animated ones,
             // the full `.webm` for video stickers; static ones error and
             // keep their preview picture.
-            oxigram_core::actions::composer_sticker_animation_file(&telegram, &media)
+            rustgram_core::actions::composer_sticker_animation_file(&telegram, &media)
                 .await
                 .map(PathBuf::from)
         } else if let Some(document_id) = emoji {
-            oxigram_core::chats::custom_emoji_file(&telegram, document_id)
+            rustgram_core::chats::custom_emoji_file(&telegram, document_id)
                 .await
                 .map(PathBuf::from)
         } else {
@@ -832,7 +832,7 @@ fn run_worker(
     max_frames: usize,
 ) {
     // Sealed cache files go through the vault, like every other media read.
-    let bytes = match oxigram_core::vault::read_media(&path) {
+    let bytes = match rustgram_core::vault::read_media(&path) {
         Ok(bytes) => bytes,
         Err(error) => return fail(key, format!("read failed: {error}").as_str()),
     };

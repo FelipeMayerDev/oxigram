@@ -48,7 +48,7 @@ pub(super) fn initial_proxy_settings(
     }
     let core_proxy = Profile::locate()
         .ok()
-        .and_then(|profile| oxigram_core::proxy::load(&profile.config));
+        .and_then(|profile| rustgram_core::proxy::load(&profile.config));
     let active = match core_proxy {
         Some(current) if supported_proxy_kind(&current.kind) => {
             let index = entries
@@ -494,7 +494,7 @@ impl CacheChat {
         }
         let current_matches = Profile::locate()
             .ok()
-            .and_then(|profile| oxigram_core::proxy::load(&profile.config))
+            .and_then(|profile| rustgram_core::proxy::load(&profile.config))
             .is_some_and(|current| same_proxy_route(&current, &self.proxy_entries[index]));
         if self.active_proxy == Some(index) || current_matches {
             self.apply_proxy_selection(None, Some(index));
@@ -554,7 +554,7 @@ impl CacheChat {
         } else {
             let result = Profile::locate()
                 .map_err(std::io::Error::other)
-                .and_then(|profile| oxigram_core::proxy::save(&profile.config, &config));
+                .and_then(|profile| rustgram_core::proxy::save(&profile.config, &config));
             match result {
                 Ok(()) => {
                     self.finish_proxy_change(selection, remove);

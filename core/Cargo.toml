@@ -1,5 +1,5 @@
 [package]
-name = "oxigram-core"
+name = "rustgram-core"
 version = "0.3.3"
 description = "Telegram backend of Rustgram (no UI inside)"
 authors = ["Timon2306"]

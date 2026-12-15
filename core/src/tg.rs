@@ -24,8 +24,8 @@ use crate::vault;
 use crate::store::{self, Db, session::SqliteSession};
 use crate::updates::{self, UiSink};
 
-const DB_FILE: &str = "oxigram.db";
-const LOCK_FILE: &str = "oxigram.lock";
+const DB_FILE: &str = "rustgram.db";
+const LOCK_FILE: &str = "rustgram.lock";
 /// Thumbnails and avatars are small; a few at a time keeps scrolling smooth
 /// without tripping flood limits.
 const PARALLEL_DOWNLOADS: usize = 4;
@@ -138,7 +138,7 @@ impl Drop for Timed {
 }
 /// The 0.3.1 development format sealed the whole database; read once and
 /// converted to sealed fields.
-const DB_SEALED: &str = "oxigram.db.enc";
+const DB_SEALED: &str = "rustgram.db.enc";
 
 impl Telegram {
     pub fn new(config_dir: PathBuf, data_dir: PathBuf, cache_dir: PathBuf) -> Self {
@@ -875,8 +875,8 @@ impl Telegram {
             self.config_dir.join(KEYS_SEALED),
             self.data_dir.join(DB_SEALED),
             self.data_dir.join(DB_FILE),
-            self.data_dir.join("oxigram.db-wal"),
-            self.data_dir.join("oxigram.db-shm"),
+            self.data_dir.join("rustgram.db-wal"),
+            self.data_dir.join("rustgram.db-shm"),
             self.config_dir.join("config.json"),
         ] {
             vault::shred(&path);
@@ -974,7 +974,7 @@ mod tests {
     }
 
     fn file_has(dir: &std::path::Path, needle: &[u8]) -> bool {
-        ["oxigram.db", "oxigram.db-wal"].iter().any(|name| {
+        ["rustgram.db", "rustgram.db-wal"].iter().any(|name| {
             std::fs::read(dir.join(name)).is_ok_and(|bytes| bytes.windows(needle.len()).any(|w| w == needle))
         })
     }

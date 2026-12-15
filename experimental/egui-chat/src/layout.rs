@@ -221,7 +221,7 @@ pub struct Preferences {
     /// Selected emoji skin tone: 0 is the default yellow, 1-5 the Unicode tone levels.
     pub emoji_skin_tone: u8,
     pub interface_scale: Option<u32>,
-    pub proxies: Vec<oxigram_core::proxy::ProxyConfig>,
+    pub proxies: Vec<rustgram_core::proxy::ProxyConfig>,
     pub desktop_notifications: bool,
     /// Per-event alerts, as in tdesktop's notifications settings.
     #[serde(default = "default_true")]

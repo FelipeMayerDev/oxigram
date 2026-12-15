@@ -1,10 +1,10 @@
 //! Message actions: reply, edit, copy, pin, forward and delete, plus sending
 //! with the reply / edit state shown in the bar above the composer.
 
-use oxigram_core::actions;
-use oxigram_core::chats;
-use oxigram_core::store::chats::{Entity, MessageRow};
-use oxigram_core::{tr, trn};
+use rustgram_core::actions;
+use rustgram_core::chats;
+use rustgram_core::store::chats::{Entity, MessageRow};
+use rustgram_core::{tr, trn};
 use slint::{ModelRc, SharedString, VecModel};
 
 use crate::{App, AppWindow, DialogItem, format, run, tg, ui, with_app};
@@ -245,7 +245,7 @@ fn send_text(text: SharedString) {
     }
     with_app(|app| app.compose = Compose::None);
     let draft = text.clone();
-    let failed = move |app: &mut App, err: &oxigram_core::error::UiError| {
+    let failed = move |app: &mut App, err: &rustgram_core::error::UiError| {
         app.chat_error(err);
         if app.chat == Some(peer) {
             if let Some(ui) = app.ui.upgrade() {
@@ -293,7 +293,7 @@ impl App {
     /// Fills the forward picker: active chats first, then the archive, narrowed
     /// by `needle` (lowercase part of a title).
     pub(crate) fn fill_forward(&mut self, needle: &str) {
-        let rows: Vec<&oxigram_core::store::chats::DialogRow> = self
+        let rows: Vec<&rustgram_core::store::chats::DialogRow> = self
             .dialogs
             .iter()
             .filter(|d| !d.archived)

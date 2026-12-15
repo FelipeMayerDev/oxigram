@@ -144,7 +144,13 @@ impl Telegram {
     pub fn new(config_dir: PathBuf, data_dir: PathBuf, cache_dir: PathBuf) -> Self {
         let passcode = vault::load(&config_dir).is_some();
         // With a passcode the keys are sealed and read only after unlocking.
-        let keys = if passcode { None } else { config::load_keys(&config_dir) };
+        let keys = if passcode {
+            None
+        } else {
+            // Stored keys win (a user may prefer their own); the project's
+            // embedded registration covers everyone else.
+            config::load_keys(&config_dir).or_else(config::embedded_keys)
+        };
         if passcode {
             // Full files (videos, originals) are kept readable for the
             // players: left by a crash, they go before anything.

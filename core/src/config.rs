@@ -37,6 +37,19 @@ fn path(dir: &Path) -> PathBuf {
     dir.join(FILE_NAME)
 }
 
+/// The project's own api credentials, registered at my.telegram.org for
+/// Rustgram — the tdesktop model, where end users never enter keys. Empty
+/// until the registration is approved; once set they back every sign-in
+/// (phone or QR) that has no stored keys of its own.
+pub const EMBEDDED_API_ID: i32 = 0;
+pub const EMBEDDED_API_HASH: &str = "";
+
+/// Keys embedded with the app; `None` while the project registration is
+/// pending and users are still asked for their own.
+pub fn embedded_keys() -> Option<ApiKeys> {
+    ApiKeys::parse(EMBEDDED_API_ID, EMBEDDED_API_HASH)
+}
+
 /// Returns `None` when no keys were saved yet or the file is unreadable,
 /// in which case the user is simply asked for the keys again.
 pub fn load_keys(dir: &Path) -> Option<ApiKeys> {

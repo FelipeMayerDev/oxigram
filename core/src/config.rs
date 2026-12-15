@@ -1,6 +1,6 @@
 //! User-supplied Telegram API keys, kept in a local config file.
 //!
-//! Oxigram never ships with an `api_id`: every user obtains their own at
+//! Rustgram never ships with an `api_id`: every user obtains their own at
 //! <https://my.telegram.org> and types it into the first-run screen.
 
 use std::fs;

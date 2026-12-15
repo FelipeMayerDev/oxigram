@@ -1,4 +1,4 @@
-//! The local passcode ("Код-пароль"): the key that encrypts Oxigram's data
+//! The local passcode ("Код-пароль"): the key that encrypts Rustgram's data
 //! on disk while a passcode is set.
 //!
 //! * The key is Argon2id(passcode, salt). `lock.json` keeps only the salt,

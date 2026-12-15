@@ -1,4 +1,4 @@
-//! HTTP CONNECT proxies. grammers only speaks SOCKS5, so Oxigram runs a tiny
+//! HTTP CONNECT proxies. grammers only speaks SOCKS5, so Rustgram runs a tiny
 //! SOCKS5 server on 127.0.0.1 that opens each connection through the user's
 //! HTTP proxy (`CONNECT host:port`) and then just relays the bytes. grammers
 //! connects to `socks5://127.0.0.1:<port>` as to any other SOCKS5 proxy.

@@ -128,7 +128,7 @@ const KEYS_SEALED: &str = "keys.enc";
 /// How long sign-out waits for auth.logOut.
 const LOGOUT_WAIT: Duration = Duration::from_secs(2);
 
-/// Marks how long a scope took (OXIGRAM_TIMING).
+/// Marks how long a scope took (RUSTGRAM_TIMING).
 struct Timed(&'static str, std::time::Instant);
 
 impl Drop for Timed {
@@ -551,7 +551,7 @@ impl Telegram {
             }
             Err(std::fs::TryLockError::WouldBlock) => Err(UiError::new(
                 "ALREADY_RUNNING",
-                "Oxigram is already running with this account",
+                "Rustgram is already running with this account",
             )),
             Err(std::fs::TryLockError::Error(err)) => Err(err.into()),
         }

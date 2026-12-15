@@ -81,7 +81,7 @@ impl Notifier for DesktopNotifier {
         // toast, so keep the update-stream task free to receive new messages.
         std::thread::spawn(move || {
             let mut notification = notify_rust::Notification::new();
-            notification.appname("Oxigram").summary(&title).body(&body);
+            notification.appname("Rustgram").summary(&title).body(&body);
             // Sender photo like Telegram: image hint for spec daemons, app icon for mako/dunst.
             if let Some(path) = picture.as_deref().and_then(|p| p.to_str()) {
                 notification.image_path(path).icon(path);

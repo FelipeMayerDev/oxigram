@@ -33,7 +33,7 @@ pub fn show(ctx: &Context, fixture: bool) -> bool {
         .show(ctx, |ui| {
             ui.set_width(390.0);
             ui.horizontal(|ui| {
-                ui.heading("About Oxigram");
+                ui.heading("About Rustgram");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add_sized(vec2(30.0, 28.0), egui::Button::new("×"))
@@ -57,7 +57,7 @@ pub fn show(ctx: &Context, fixture: bool) -> bool {
                     Color32::WHITE,
                 );
                 ui.add_space(7.0);
-                ui.label(egui::RichText::new("Oxigram").size(23.0).strong());
+                ui.label(egui::RichText::new("Rustgram").size(23.0).strong());
                 ui.label(
                     egui::RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION")))
                         .size(12.0)

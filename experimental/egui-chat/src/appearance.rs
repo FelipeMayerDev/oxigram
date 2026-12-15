@@ -10,34 +10,34 @@ use eframe::egui::{
 use crate::theme::{self, Palette, Theme};
 pub use crate::icons::Icon;
 
-pub const STRONG: &str = "Oxigram Semibold";
-pub const STYLE_SMALL: &str = "Oxigram Small";
-pub const STYLE_BODY: &str = "Oxigram Body";
-pub const STYLE_BODY_STRONG: &str = "Oxigram Body Semibold";
-pub const STYLE_BUTTON: &str = "Oxigram Button";
-pub const STYLE_MENU: &str = "Oxigram Menu";
-pub const STYLE_HEADING: &str = "Oxigram Heading";
-pub const STYLE_TITLE: &str = "Oxigram Title";
-pub const STYLE_DIALOG_NAME: &str = "Oxigram Dialog Name";
-pub const STYLE_DIALOG_NAME_STRONG: &str = "Oxigram Dialog Name Semibold";
-pub const STYLE_DIALOG_PREVIEW: &str = "Oxigram Dialog Preview";
-pub const STYLE_DIALOG_DATE: &str = "Oxigram Dialog Date";
-pub const STYLE_MESSAGE: &str = "Oxigram Message";
-pub const STYLE_MESSAGE_STRONG: &str = "Oxigram Message Semibold";
-pub const STYLE_SENDER_NAME: &str = "Oxigram Sender Name";
-pub const STYLE_REPLY_NAME: &str = "Oxigram Reply Name";
-pub const STYLE_REPLY_TEXT: &str = "Oxigram Reply Text";
-pub const STYLE_CAPTION: &str = "Oxigram Caption";
-pub const STYLE_CAPTION_STRONG: &str = "Oxigram Caption Semibold";
-pub const STYLE_METADATA: &str = "Oxigram Metadata";
-pub const STYLE_BADGE: &str = "Oxigram Badge";
-pub const STYLE_TINY: &str = "Oxigram Tiny";
-pub const STYLE_MONOSPACE: &str = "Oxigram Monospace";
+pub const STRONG: &str = "Rustgram Semibold";
+pub const STYLE_SMALL: &str = "Rustgram Small";
+pub const STYLE_BODY: &str = "Rustgram Body";
+pub const STYLE_BODY_STRONG: &str = "Rustgram Body Semibold";
+pub const STYLE_BUTTON: &str = "Rustgram Button";
+pub const STYLE_MENU: &str = "Rustgram Menu";
+pub const STYLE_HEADING: &str = "Rustgram Heading";
+pub const STYLE_TITLE: &str = "Rustgram Title";
+pub const STYLE_DIALOG_NAME: &str = "Rustgram Dialog Name";
+pub const STYLE_DIALOG_NAME_STRONG: &str = "Rustgram Dialog Name Semibold";
+pub const STYLE_DIALOG_PREVIEW: &str = "Rustgram Dialog Preview";
+pub const STYLE_DIALOG_DATE: &str = "Rustgram Dialog Date";
+pub const STYLE_MESSAGE: &str = "Rustgram Message";
+pub const STYLE_MESSAGE_STRONG: &str = "Rustgram Message Semibold";
+pub const STYLE_SENDER_NAME: &str = "Rustgram Sender Name";
+pub const STYLE_REPLY_NAME: &str = "Rustgram Reply Name";
+pub const STYLE_REPLY_TEXT: &str = "Rustgram Reply Text";
+pub const STYLE_CAPTION: &str = "Rustgram Caption";
+pub const STYLE_CAPTION_STRONG: &str = "Rustgram Caption Semibold";
+pub const STYLE_METADATA: &str = "Rustgram Metadata";
+pub const STYLE_BADGE: &str = "Rustgram Badge";
+pub const STYLE_TINY: &str = "Rustgram Tiny";
+pub const STYLE_MONOSPACE: &str = "Rustgram Monospace";
 
 pub fn configure(ctx: &Context, fonts: &mut egui::FontDefinitions) {
     for (name, bytes) in [
         (
-            "Oxigram Regular",
+            "Rustgram Regular",
             include_bytes!("../../../native/fonts/OpenSans-Regular.ttf").as_slice(),
         ),
         (
@@ -53,7 +53,7 @@ pub fn configure(ctx: &Context, fonts: &mut egui::FontDefinitions) {
         .families
         .entry(FontFamily::Proportional)
         .or_default()
-        .insert(0, "Oxigram Regular".into());
+        .insert(0, "Rustgram Regular".into());
     // Colour emoji (Web K look): needs epaint's `color_fonts`. Appended last so text
     // stays Open Sans and only emoji fall through. ponytail: system font only (Linux
     // path); bundling a ~10 MB font or an image atlas is the upgrade if other OSes need it.
@@ -61,8 +61,8 @@ pub fn configure(ctx: &Context, fonts: &mut egui::FontDefinitions) {
         .into_iter()
         .find_map(|path| std::fs::read(path).ok())
     {
-        fonts.font_data.insert("Oxigram Color Emoji".into(), egui::FontData::from_owned(bytes).into());
-        fonts.families.entry(FontFamily::Proportional).or_default().insert(1, "Oxigram Color Emoji".into());
+        fonts.font_data.insert("Rustgram Color Emoji".into(), egui::FontData::from_owned(bytes).into());
+        fonts.families.entry(FontFamily::Proportional).or_default().insert(1, "Rustgram Color Emoji".into());
     }
     let mut bold = fonts.families[&FontFamily::Proportional].clone();
     bold.insert(0, STRONG.into());
@@ -320,14 +320,14 @@ pub fn wallpaper_texture(ctx: &Context, index: u8) -> TextureHandle {
     let image = match wallpaper.png {
         Some(png) => {
             let image = image::load_from_memory(png)
-                .expect("bundled Oxigram wallpaper")
+                .expect("bundled Rustgram wallpaper")
                 .into_rgba8();
             ColorImage::from_rgba_unmultiplied(size, image.as_raw())
         }
         None => ColorImage::new(size, vec![wallpaper.solid.unwrap_or_default()]),
     };
     ctx.load_texture(
-        format!("Oxigram wallpaper {}", index),
+        format!("Rustgram wallpaper {}", index),
         image,
         TextureOptions::LINEAR_REPEAT,
     )
@@ -342,7 +342,7 @@ pub fn wallpaper_mask_texture(ctx: &Context) -> TextureHandle {
     }
     let image = wallpaper_mask_image();
     let texture = ctx.load_texture(
-        "Oxigram wallpaper mask",
+        "Rustgram wallpaper mask",
         ColorImage::from_rgba_unmultiplied([360, 360], image.as_raw()),
         TextureOptions::LINEAR_REPEAT,
     );
@@ -352,7 +352,7 @@ pub fn wallpaper_mask_texture(ctx: &Context) -> TextureHandle {
 
 fn wallpaper_mask_image() -> image::RgbaImage {
     let mut image = image::load_from_memory(include_bytes!("../assets/pattern.png"))
-        .expect("bundled Oxigram wallpaper")
+        .expect("bundled Rustgram wallpaper")
         .into_rgba8();
     let max_alpha = image.pixels().map(|p| p.0[3]).max().unwrap_or(0).max(1) as u32;
     for p in image.pixels_mut() {
@@ -373,7 +373,7 @@ pub fn wallpaper_glass_texture(ctx: &Context) -> TextureHandle {
     let blurred = crate::visual_v2::blur_alpha_wrapping(&alpha, 360, 360, 12);
     let rgba: Vec<u8> = blurred.iter().flat_map(|a| [255, 255, 255, *a]).collect();
     let texture = ctx.load_texture(
-        "Oxigram wallpaper glass",
+        "Rustgram wallpaper glass",
         ColorImage::from_rgba_unmultiplied([360, 360], &rgba),
         TextureOptions::LINEAR_REPEAT,
     );

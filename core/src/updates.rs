@@ -296,7 +296,7 @@ impl UiSink {
         // Updates do not always carry the chat's details; the list has its
         // name, and in a private chat the sender is the chat.
         let title = if !preferences.show_sender {
-            "Oxigram".to_owned()
+            "Rustgram".to_owned()
         } else if peer.kind == "saved" {
             tr!("Saved Messages")
         } else if !peer.title.is_empty() {
@@ -334,7 +334,7 @@ impl UiSink {
         );
     }
 
-    /// Tells the user about an incoming call. Oxigram cannot carry the audio,
+    /// Tells the user about an incoming call. Rustgram cannot carry the audio,
     /// so the call is answered — or not — in Telegram's own app.
     pub fn notify_call(&self, db: &Db, caller_id: i64) {
         let preferences = self.notification_preferences.lock().map_or_else(
@@ -633,7 +633,7 @@ fn apply(db: &Db, ui: &UiSink, update: Update) -> Option<UiEvent> {
 fn raw_event(db: &Db, ui: &UiSink, update: tl::enums::Update) -> Option<UiEvent> {
     use tl::enums::Update as U;
     match update {
-        // A call to this account: Oxigram has no audio stack, so it only says
+        // A call to this account: Rustgram has no audio stack, so it only says
         // who is calling; the call itself is answered in Telegram's app.
         U::PhoneCall(call) => {
             if let tl::enums::PhoneCall::Requested(request) = call.phone_call {

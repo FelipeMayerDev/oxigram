@@ -1388,7 +1388,7 @@ impl Watcher {
                 apply(ctx, theme);
             }
             Err(error) => eprintln!(
-                "Tema do Oxigram ({}) ignorado. {error}",
+                "Tema do Rustgram ({}) ignorado. {error}",
                 self.path.display()
             ),
         }

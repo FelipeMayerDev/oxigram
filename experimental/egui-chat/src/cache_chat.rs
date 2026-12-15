@@ -57,7 +57,7 @@ const MAX_ATTACHMENT_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_POLL_QUESTION_LEN: usize = 255;
 const MAX_POLL_ANSWER_LEN: usize = 100;
 const MAX_POLL_ANSWERS: usize = 12;
-const APP_ID: &str = "app.oxigram.desktop";
+const APP_ID: &str = "app.rustgram.desktop";
 const DEMO_CACHE_SIZE: u64 = 428_000_000;
 
 fn should_hide_to_tray(
@@ -703,10 +703,10 @@ fn synthetic_sessions() -> Vec<privacy::SessionRow> {
     let now = 1_800_000_000_i32;
     [
         (
-            "Oxigram Desktop",
+            "Rustgram Desktop",
             "Linux",
             "omarchy 7.2",
-            "Oxigram",
+            "Rustgram",
             "0.3.3",
             "192.168.7.42",
             "Porto Alegre",
@@ -2153,7 +2153,7 @@ impl Profile {
                 .clone()
                 .or_else(standard)
                 .map(|dir| dir.join(APP_ID))
-                .ok_or_else(|| "Pasta do perfil do Oxigram indisponível.".to_owned())
+                .ok_or_else(|| "Pasta do perfil do Rustgram indisponível.".to_owned())
         };
         Ok(Self {
             config: directory(dirs::config_dir)?,
@@ -2169,13 +2169,13 @@ impl Profile {
 
     fn open(&self) -> Result<Connection, String> {
         if self.protected() {
-            return Err("Este perfil está protegido. Abra-o no cliente Oxigram.".into());
+            return Err("Este perfil está protegido. Abra-o no cliente Rustgram.".into());
         }
         let conn = Connection::open_with_flags(
             self.data.join("oxigram.db"),
             OpenFlags::SQLITE_OPEN_READ_ONLY,
         )
-        .map_err(|_| "Não foi possível abrir o histórico local do Oxigram.".to_owned())?;
+        .map_err(|_| "Não foi possível abrir o histórico local do Rustgram.".to_owned())?;
         oxigram_core::store::crypt::use_key(&conn, None).map_err(|err| err.to_string())?;
         conn.busy_timeout(std::time::Duration::from_millis(500))
             .map_err(|err| err.to_string())?;
@@ -2703,7 +2703,7 @@ impl GroupCreator {
 
     fn fixture() -> Self {
         Self {
-            title: "Equipe Oxigram".into(),
+            title: "Equipe Rustgram".into(),
             query: String::new(),
             selected: HashSet::from([9_000_000_001, 9_000_000_003, 9_000_000_007]),
             waiting: false,
@@ -2747,8 +2747,8 @@ impl ChannelCreator {
 
     fn fixture() -> Self {
         Self {
-            title: "Novidades Oxigram".into(),
-            description: "Novidades e avisos oficiais do Oxigram.".into(),
+            title: "Novidades Rustgram".into(),
+            description: "Novidades e avisos oficiais do Rustgram.".into(),
             public: true,
             username: "oxigram_news".into(),
             waiting: false,
@@ -3380,7 +3380,7 @@ impl AccountProfile {
             name: "Alex Sample".into(),
             username: Some("alex_sample_demo".into()),
             phone: Some("+1 202-555-0147".into()),
-            bio: Some("Synthetic profile for the Oxigram interface preview.".into()),
+            bio: Some("Synthetic profile for the Rustgram interface preview.".into()),
             photo_id: None,
         }
     }
@@ -4315,7 +4315,7 @@ fn send_as_fixture_data() -> (DialogRow, Vec<MessageRow>, Vec<online::SendAsIden
         },
         online::SendAsIdentity {
             id: -1_000_000_000_916,
-            title: "Oxigram Comunidade".into(),
+            title: "Rustgram Comunidade".into(),
             is_self: false,
         },
         online::SendAsIdentity {
@@ -4530,7 +4530,7 @@ fn link_preview_fixture_data() -> (DialogRow, Vec<MessageRow>) {
     large_in.web = Some(chats::WebPreview {
         url: "https://youtu.be/exemplo".into(),
         site: "YouTube".into(),
-        title: "Oxigram: demonstração do aplicativo nativo".into(),
+        title: "Rustgram: demonstração do aplicativo nativo".into(),
         description: "Conheça a versão desktop construída em Rust com egui — leve, rápida e fiel ao visual do Telegram Desktop.".into(),
         video: true,
     });
@@ -4544,7 +4544,7 @@ fn link_preview_fixture_data() -> (DialogRow, Vec<MessageRow>) {
     let dialog = DialogRow {
         id: PEER,
         kind: "group".into(),
-        title: "Equipe Oxigram · demonstração".into(),
+        title: "Equipe Rustgram · demonstração".into(),
         last_text: last.text.clone(),
         last_date: FIXTURE_NOW,
         last_outgoing: false,
@@ -5830,7 +5830,7 @@ fn service_messages_fixture_data(channel: bool) -> (DialogRow, Vec<MessageRow>) 
     let mut history = history;
     if channel {
         for (id, views, text) in [
-            (4, 12_418, "Oxigram 2.4 disponível para todos: visualizador de mídia em tela cheia."),
+            (4, 12_418, "Rustgram 2.4 disponível para todos: visualizador de mídia em tela cheia."),
             (5, 8_063, "A busca global agora cobre também as conversas arquivadas."),
             (6, 1_247, "O contador de visualizações entrou no ar."),
         ] {
@@ -5860,7 +5860,7 @@ fn discussion_header_fixture_data() -> (DialogRow, DialogRow, Vec<MessageRow>, M
     post.reply_to_id = None;
     post.comments = 3;
     post.text =
-        "Oxigram 2.4 no ar: visualizador de mídia em tela cheia, seleção de mensagens \
+        "Rustgram 2.4 no ar: visualizador de mídia em tela cheia, seleção de mensagens \
          e o cabeçalho de discussões que você está vendo agora. Atualizem e contem \
          o que acharam!"
             .into();
@@ -6523,7 +6523,7 @@ fn live_error(error: oxigram_core::error::UiError) -> String {
         "ALREADY_RUNNING" => {
             "O outro cliente está usando esta sessão. Feche-o e clique em Conectar.".into()
         }
-        "LOCKED" => "Este perfil está protegido. Abra-o no cliente Oxigram.".into(),
+        "LOCKED" => "Este perfil está protegido. Abra-o no cliente Rustgram.".into(),
         _ => error.message,
     }
 }
@@ -6825,7 +6825,7 @@ fn online_worker(
                     Ok(UiState::Locked) => sink.publish(Update::Locked),
                     Ok(_) => sink.publish(Update::LoginError {
                         stage: PhoneLoginStage::NeedsKeys,
-                        message: "Profile changed. Reopen Oxigram.".into(),
+                        message: "Profile changed. Reopen Rustgram.".into(),
                     }),
                     Err(error) => sink.publish(Update::LoginError {
                         stage: PhoneLoginStage::NeedsKeys,
@@ -7732,7 +7732,7 @@ fn online_worker(
                 let sink = sink.clone();
                 let telegram = telegram.clone();
                 runtime.spawn(async move {
-                    let Some(dir) = dirs::download_dir().map(|dir| dir.join("Oxigram")) else {
+                    let Some(dir) = dirs::download_dir().map(|dir| dir.join("Rustgram")) else {
                         sink.publish(Update::DocumentSaved(
                             key,
                             Err("Não foi possível localizar a pasta de Downloads.".into()),
@@ -9606,7 +9606,7 @@ fn drawer_night_mode_row(ui: &mut Ui, opacity: f32, night: bool) -> egui::Respon
 }
 
 
-/// The Settings section list in tdesktop's order. Stickers has no Oxigram
+/// The Settings section list in tdesktop's order. Stickers has no Rustgram
 /// counterpart yet; Proxy lives under Advanced like upstream.
 fn settings_nav_items() -> &'static [(&'static str, Icon, &'static str, &'static str)] {
     &[
@@ -9698,7 +9698,7 @@ fn settings_text(source: &str, language: &str) -> String {
         "View and edit your profile name, username, and bio. Phone number is read-only." => {
             "Veja e edite seu nome, nome de usuário e bio. O número de telefone é somente leitura."
         }
-        "Choose how Oxigram starts on this device." => "Escolha como o Oxigram inicia neste dispositivo.",
+        "Choose how Rustgram starts on this device." => "Escolha como o Rustgram inicia neste dispositivo.",
         "Manage privacy rules, sessions, and when this profile locks after inactivity." => {
             "Gerencie regras de privacidade, sessões e o bloqueio do perfil após inatividade."
         }
@@ -9714,8 +9714,8 @@ fn settings_text(source: &str, language: &str) -> String {
         "Follow system" => "Seguir o sistema",
         "English" => "English",
         "Português (Brasil)" => "Português (Brasil)",
-        "Oxigram follows the system language for dates, times, and numbers." => {
-            "O Oxigram usa o idioma do sistema para datas, horários e números."
+        "Rustgram follows the system language for dates, times, and numbers." => {
+            "O Rustgram usa o idioma do sistema para datas, horários e números."
         }
         "Choose a language for the interface and date formatting." => {
             "Escolha o idioma da interface e da formatação de datas."
@@ -14274,7 +14274,7 @@ impl CacheChat {
                     .sum::<u64>();
                 format!("{} – ({unread})", dialog_title(dialog))
             })
-            .unwrap_or_else(|| "Oxigram".to_owned());
+            .unwrap_or_else(|| "Rustgram".to_owned());
         if self.window_title.as_deref() != Some(title.as_str()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.window_title = Some(title);
@@ -15032,7 +15032,7 @@ impl CacheChat {
 
     /// The Privacy & Security rows card, in tdesktop's order: the four
     /// privacy rules, Sessions and Cloud Password, each opening its
-    /// sub-window. Data Settings has no Oxigram backend yet, so its row is
+    /// sub-window. Data Settings has no Rustgram backend yet, so its row is
     /// skipped.
     fn privacy_rows_card(&mut self, ui: &mut Ui, theme: &crate::theme::Theme) {
         egui::Frame::new()
@@ -17314,7 +17314,7 @@ impl CacheChat {
                     self.locked = true;
                     self.passcode_busy = false;
                     self.passcode_error = (!self.unlock_available).then(|| {
-                        "Abra este perfil no cliente Oxigram para desbloqueá-lo.".into()
+                        "Abra este perfil no cliente Rustgram para desbloqueá-lo.".into()
                     });
                     self.clear_locked_view(ctx);
                 }
@@ -25138,7 +25138,7 @@ impl CacheChat {
         let description = if self.settings_account {
             "View and edit your profile name, username, and bio. Phone number is read-only."
         } else if self.settings_general {
-            "Choose how Oxigram starts on this device."
+            "Choose how Rustgram starts on this device."
         } else if self.settings_security {
             "Manage privacy rules, sessions, and when this profile locks after inactivity."
         } else if self.settings_notifications {
@@ -26062,7 +26062,7 @@ impl CacheChat {
                                         self.auto_lock_duration.duration(),
                                     ) {
                                         (false, _) => {
-                                            "Set a passcode in Oxigram to use automatic locking."
+                                            "Set a passcode in Rustgram to use automatic locking."
                                         }
                                         (true, None) => {
                                             "This profile stays unlocked until you lock it with Ctrl+L."
@@ -26616,7 +26616,7 @@ impl CacheChat {
                 ui.add_space(4.0);
                 ui.label(
                     egui::RichText::new(
-                        "Start Oxigram automatically when you sign in to your device.",
+                        "Start Rustgram automatically when you sign in to your device.",
                     )
                     .color(theme.colors.dialogs_text_fg),
                 );
@@ -26744,7 +26744,7 @@ impl CacheChat {
                 ui.label(egui::RichText::new("Connection").size(15.0).strong());
                 ui.add_space(4.0);
                 ui.label(
-                    egui::RichText::new("How Oxigram reaches Telegram on this device.")
+                    egui::RichText::new("How Rustgram reaches Telegram on this device.")
                         .color(theme.colors.dialogs_text_fg),
                 );
                 ui.add_space(12.0);
@@ -27038,7 +27038,7 @@ impl CacheChat {
                                     .or_else(|| account.phone.clone())
                                     .unwrap_or_default(),
                             ),
-                            None => ("Oxigram".to_owned(), "Entre para ver sua conta".to_owned()),
+                            None => ("Rustgram".to_owned(), "Entre para ver sua conta".to_owned()),
                         };
                         let photo = account
                             .as_ref()
@@ -27271,7 +27271,7 @@ impl CacheChat {
                                     ui,
                                     "drawer-about",
                                     Icon::InfoSidebar,
-                                    "Sobre o Oxigram",
+                                    "Sobre o Rustgram",
                                     can_interact,
                                     None,
                                     false,
@@ -27346,7 +27346,7 @@ impl CacheChat {
                                 ui.add_space(8.0);
                                 ui.label(
                                     egui::RichText::new(format!(
-                                        "Oxigram · v{}",
+                                        "Rustgram · v{}",
                                         env!("CARGO_PKG_VERSION")
                                     ))
                                     .size(11.0)
@@ -27582,7 +27582,7 @@ impl CacheChat {
                         let name = account
                             .as_ref()
                             .map(|a| a.name.clone())
-                            .unwrap_or_else(|| "Oxigram".to_owned());
+                            .unwrap_or_else(|| "Rustgram".to_owned());
                         let avatar_center =
                             pos2(profile_rect.left() + 20.0, profile_rect.center().y);
                         let photo = account
@@ -27768,7 +27768,7 @@ impl CacheChat {
                             ui,
                             "v2-about",
                             Icon::InfoSidebar,
-                            "Sobre o Oxigram",
+                            "Sobre o Rustgram",
                             true,
                             false,
                             None,
@@ -27820,7 +27820,7 @@ impl CacheChat {
                 ui.heading(if self.live {
                     "Sair do Telegram?"
                 } else {
-                    "Sair do Oxigram?"
+                    "Sair do Rustgram?"
                 });
                 ui.add_space(8.0);
                 if self.live {
@@ -31866,7 +31866,7 @@ impl CacheChat {
             ui.ctx().request_repaint_after(V2_ONLINES_REFRESH);
         }
         self.request_peer_presence(selected_dialog.as_ref());
-        let title = selected_dialog.as_ref().map_or("Oxigram", dialog_title);
+        let title = selected_dialog.as_ref().map_or("Rustgram", dialog_title);
         let status = if self.connected {
             if selected_dialog.as_ref().is_some_and(|row| row.bot) {
                 "bot".to_owned()
@@ -33601,7 +33601,7 @@ impl CacheChat {
             ui.ctx().request_repaint_after(V2_ONLINES_REFRESH);
         }
         self.request_peer_presence(selected_dialog.as_ref());
-        let title = selected_dialog.as_ref().map_or("Oxigram", dialog_title);
+        let title = selected_dialog.as_ref().map_or("Rustgram", dialog_title);
         let status = if self.connected {
             if let Some(presence) = selected_dialog.as_ref().and_then(|row| row.presence.as_ref()) {
                 crate::rich_text::format_presence(presence).0
@@ -36653,7 +36653,7 @@ impl CacheChat {
                                 } else {
                                     ui.add_space(16.0);
                                     let message = self.passcode_error.as_deref().unwrap_or(
-                                        "Abra este perfil no cliente Oxigram para desbloqueá-lo.",
+                                        "Abra este perfil no cliente Rustgram para desbloqueá-lo.",
                                     );
                                     ui.colored_label(theme.colors.attention_button_fg, message);
                                 }

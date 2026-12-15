@@ -260,251 +260,251 @@ fn main() -> eframe::Result {
         || std::env::args().any(|arg| arg == "--cache");
     let auto_bench = std::env::args().any(|arg| arg == "--benchmark");
     let title = if group_creator_fixture {
-        "Oxigram · egui · novo grupo de demonstração"
+        "Rustgram · egui · novo grupo de demonstração"
     } else if channel_creator_fixture {
-        "Oxigram · egui · novo canal de demonstração"
+        "Rustgram · egui · novo canal de demonstração"
     } else if poll_composer_fixture {
-        "Oxigram · egui · enquete de demonstração"
+        "Rustgram · egui · enquete de demonstração"
     } else if light_theme_fixture {
-        "Oxigram · egui · tema claro de demonstração"
+        "Rustgram · egui · tema claro de demonstração"
     } else if visual_v2_fixture {
-        "Oxigram · egui · Visual v2 preview"
+        "Rustgram · egui · Visual v2 preview"
     } else if locale_formatting_fixture {
-        "Oxigram · egui · prévia de formatação de locale"
+        "Rustgram · egui · prévia de formatação de locale"
     } else if about_fixture {
-        "Oxigram · egui · About preview"
+        "Rustgram · egui · About preview"
     } else if scheduled_message_fixture {
-        "Oxigram · egui · scheduled message preview"
+        "Rustgram · egui · scheduled message preview"
     } else if send_as_fixture {
-        "Oxigram · egui · Send as composer preview"
+        "Rustgram · egui · Send as composer preview"
     } else if history_scrollbar_fixture {
-        "Oxigram · egui · barra de rolagem de demonstração"
+        "Rustgram · egui · barra de rolagem de demonstração"
     } else if tray_menu_fixture {
-        "Oxigram · egui · system tray preview"
+        "Rustgram · egui · system tray preview"
     } else if service_messages_fixture {
-        "Oxigram · egui · mensagens de serviço de demonstração"
+        "Rustgram · egui · mensagens de serviço de demonstração"
     } else if discussion_header_fixture {
-        "Oxigram · egui · cabeçalho de discussão de demonstração"
+        "Rustgram · egui · cabeçalho de discussão de demonstração"
     } else if autostart_settings_fixture {
-        "Oxigram · egui · system startup settings preview"
+        "Rustgram · egui · system startup settings preview"
     } else if settings_sections_fixture {
-        "Oxigram · egui · settings sections preview"
+        "Rustgram · egui · settings sections preview"
     } else if settings_language_fixture {
-        "Oxigram · egui · language settings preview"
+        "Rustgram · egui · language settings preview"
     } else if selection_mode_fixture {
-        "Oxigram · egui · seleção de mensagens de demonstração"
+        "Rustgram · egui · seleção de mensagens de demonstração"
     } else if send_states_fixture {
-        "Oxigram · egui · estados de envio de demonstração"
+        "Rustgram · egui · estados de envio de demonstração"
     } else if sender_avatars_fixture {
-        "Oxigram · egui · avatares de remetente (demonstração)"
+        "Rustgram · egui · avatares de remetente (demonstração)"
     } else if message_search_fixture {
-        "Oxigram · egui · busca na conversa (demonstração)"
+        "Rustgram · egui · busca na conversa (demonstração)"
     } else if album_voice_fixture {
-        "Oxigram · egui · álbum e voz redonda (demonstração)"
+        "Rustgram · egui · álbum e voz redonda (demonstração)"
     } else if my_account_fixture {
-        "Oxigram · egui · My Account preview"
+        "Rustgram · egui · My Account preview"
     } else if blocked_users_fixture {
-        "Oxigram · egui · blocked users settings preview"
+        "Rustgram · egui · blocked users settings preview"
     } else if responsive_columns_fixture {
-        "Oxigram · egui · colunas responsivas de demonstração"
+        "Rustgram · egui · colunas responsivas de demonstração"
     } else if folder_editor_fixture {
-        "Oxigram · egui · editor de pastas sintético"
+        "Rustgram · egui · editor de pastas sintético"
     } else if attachment_queue_fixture {
-        "Oxigram · egui · fila de anexos de demonstração"
+        "Rustgram · egui · fila de anexos de demonstração"
     } else if connection_status_fixture {
-        "Oxigram · egui · status de conexão de demonstração"
+        "Rustgram · egui · status de conexão de demonstração"
     } else if chat_header_fixture {
-        "Oxigram · egui · cabeçalho de demonstração"
+        "Rustgram · egui · cabeçalho de demonstração"
     } else if emoji_picker_fixture {
-        "Oxigram · egui · seletor de emoji de demonstração"
+        "Rustgram · egui · seletor de emoji de demonstração"
     } else if sticker_picker_fixture {
-        "Oxigram · egui · seletor de stickers de demonstração"
+        "Rustgram · egui · seletor de stickers de demonstração"
     } else if login_qr_fixture {
-        "Oxigram · egui · QR sign-in preview"
+        "Rustgram · egui · QR sign-in preview"
     } else if login_password_fixture {
-        "Oxigram · egui · two-step verification preview"
+        "Rustgram · egui · two-step verification preview"
     } else if login_code_fixture {
-        "Oxigram · egui · login code preview"
+        "Rustgram · egui · login code preview"
     } else if login_fixture {
-        "Oxigram · egui · phone sign-in preview"
+        "Rustgram · egui · phone sign-in preview"
     } else if shortcut_editor_fixture {
-        "Oxigram · egui · keyboard shortcuts demo"
+        "Rustgram · egui · keyboard shortcuts demo"
     } else if composer_counter_fixture {
-        "Oxigram · egui · contador do composer de demonstração"
+        "Rustgram · egui · contador do composer de demonstração"
     } else if italic_entities_fixture {
-        "Oxigram · egui · italic typography demo"
+        "Rustgram · egui · italic typography demo"
     } else if viewer_filmstrip_fixture {
-        "Oxigram · egui · visualizador de mídia de demonstração"
+        "Rustgram · egui · visualizador de mídia de demonstração"
     } else if reply_preview_fixture {
-        "Oxigram · egui · resposta de demonstração"
+        "Rustgram · egui · resposta de demonstração"
     } else if link_preview_fixture {
-        "Oxigram · egui · prévia de link de demonstração"
+        "Rustgram · egui · prévia de link de demonstração"
     } else if voice_recording_fixture {
-        "Oxigram · egui · demonstração de gravação de voz"
+        "Rustgram · egui · demonstração de gravação de voz"
     } else if read_state_menu_fixture {
-        "Oxigram · egui · status de leitura de demonstração"
+        "Rustgram · egui · status de leitura de demonstração"
     } else if chat_context_actions_fixture {
-        "Oxigram · egui · ações de conversa de demonstração"
+        "Rustgram · egui · ações de conversa de demonstração"
     } else if reaction_picker_fixture {
-        "Oxigram · egui · seletor de reações sintético"
+        "Rustgram · egui · seletor de reações sintético"
     } else if who_reacted_fixture {
-        "Oxigram · egui · quem reagiu (demonstração)"
+        "Rustgram · egui · quem reagiu (demonstração)"
     } else if sticker_manage_fixture {
-        "Oxigram · egui · gerenciar coleções de stickers"
+        "Rustgram · egui · gerenciar coleções de stickers"
     } else if message_context_menu_fixture {
-        "Oxigram · egui · menu de mensagem sintética"
+        "Rustgram · egui · menu de mensagem sintética"
     } else if chat_confirmation_fixture {
-        "Oxigram · egui · confirmação de demonstração"
+        "Rustgram · egui · confirmação de demonstração"
     } else if sticker_history_fixture {
-        "Oxigram · egui · stickers de demonstração"
+        "Rustgram · egui · stickers de demonstração"
     } else if custom_emoji_fixture {
-        "Oxigram · egui · emoji customizados de demonstração"
+        "Rustgram · egui · emoji customizados de demonstração"
     } else if proxy_settings_fixture {
-        "Oxigram · egui · proxies de demonstração"
+        "Rustgram · egui · proxies de demonstração"
     } else if notifications_fixture {
-        "Oxigram · egui · notificações de demonstração"
+        "Rustgram · egui · notificações de demonstração"
     } else if info_notifications_fixture {
-        "Oxigram · egui · notificações da conversa de demonstração"
+        "Rustgram · egui · notificações da conversa de demonstração"
     } else if info_presence_fixture {
-        "Oxigram · egui · presença de demonstração"
+        "Rustgram · egui · presença de demonstração"
     } else if typing_preview_fixture {
-        "Oxigram · egui · atividade de demonstração"
+        "Rustgram · egui · atividade de demonstração"
     } else if special_media_fixture {
-        "Oxigram · egui · mídia especial de demonstração"
+        "Rustgram · egui · mídia especial de demonstração"
     } else if contacts_fixture {
-        "Oxigram · egui · contatos de demonstração"
+        "Rustgram · egui · contatos de demonstração"
     } else if passcode_lock_fixture {
-        "Oxigram · egui · tela de bloqueio de demonstração"
+        "Rustgram · egui · tela de bloqueio de demonstração"
     } else if passcode_autolock_fixture {
-        "Oxigram · egui · bloqueio automático de demonstração"
+        "Rustgram · egui · bloqueio automático de demonstração"
     } else if passcode_settings_fixture {
-        "Oxigram · egui · configuração de código de demonstração"
+        "Rustgram · egui · configuração de código de demonstração"
     } else if live {
-        "Oxigram · egui + FastFrame · Telegram"
+        "Rustgram · egui + FastFrame · Telegram"
     } else if document_fixture {
-        "Oxigram · egui + FastFrame · documento de demonstração"
+        "Rustgram · egui + FastFrame · documento de demonstração"
     } else if mute_durations_fixture {
-        "Oxigram · egui + FastFrame · silenciamento de demonstração"
+        "Rustgram · egui + FastFrame · silenciamento de demonstração"
     } else if cached {
-        "Oxigram · egui + FastFrame · histórico local"
+        "Rustgram · egui + FastFrame · histórico local"
     } else if cfg!(debug_assertions) {
-        "Oxigram · egui + FastFrame"
+        "Rustgram · egui + FastFrame"
     } else {
-        "Oxigram · egui + FastFrame · release"
+        "Rustgram · egui + FastFrame · release"
     };
     let app_id = if poll_composer_fixture {
-        "app.oxigram.egui.poll-composer-preview"
+        "app.rustgram.egui.poll-composer-preview"
     } else if light_theme_fixture {
-        "app.oxigram.egui.light-theme-preview"
+        "app.rustgram.egui.light-theme-preview"
     } else if visual_v2_fixture {
-        "app.oxigram.egui.visual-v2-preview"
+        "app.rustgram.egui.visual-v2-preview"
     } else if about_fixture {
-        "app.oxigram.egui.about-preview"
+        "app.rustgram.egui.about-preview"
     } else if scheduled_message_fixture {
-        "app.oxigram.egui.scheduled-message-preview"
+        "app.rustgram.egui.scheduled-message-preview"
     } else if send_as_fixture {
-        "app.oxigram.egui.send-as-preview"
+        "app.rustgram.egui.send-as-preview"
     } else if my_account_fixture {
-        "app.oxigram.egui.my-account-preview"
+        "app.rustgram.egui.my-account-preview"
     } else if history_scrollbar_fixture {
-        "app.oxigram.egui.history-scrollbar-preview"
+        "app.rustgram.egui.history-scrollbar-preview"
     } else if tray_menu_fixture {
-        "app.oxigram.egui.tray-menu-preview"
+        "app.rustgram.egui.tray-menu-preview"
     } else if service_messages_fixture {
-        "app.oxigram.egui.service-messages-preview"
+        "app.rustgram.egui.service-messages-preview"
     } else if discussion_header_fixture {
-        "app.oxigram.egui.discussion-header-preview"
+        "app.rustgram.egui.discussion-header-preview"
     } else if autostart_settings_fixture {
-        "app.oxigram.egui.autostart-settings-preview"
+        "app.rustgram.egui.autostart-settings-preview"
     } else if settings_sections_fixture {
-        "app.oxigram.egui.settings-sections-preview"
+        "app.rustgram.egui.settings-sections-preview"
     } else if settings_language_fixture {
-        "app.oxigram.egui.settings-language-preview"
+        "app.rustgram.egui.settings-language-preview"
     } else if selection_mode_fixture {
-        "app.oxigram.egui.selection-mode-preview"
+        "app.rustgram.egui.selection-mode-preview"
     } else if sender_avatars_fixture {
-        "app.oxigram.egui.sender-avatars-preview"
+        "app.rustgram.egui.sender-avatars-preview"
     } else if blocked_users_fixture {
-        "app.oxigram.egui.blocked-users-preview"
+        "app.rustgram.egui.blocked-users-preview"
     } else if privacy_editor_fixture {
-        "app.oxigram.egui.privacy-rule-editor-preview"
+        "app.rustgram.egui.privacy-rule-editor-preview"
     } else if privacy_settings_fixture {
-        "app.oxigram.egui.settings-privacy-preview"
+        "app.rustgram.egui.settings-privacy-preview"
     } else if responsive_columns_fixture {
         match responsive_columns_variant {
-            Some("small") => "app.oxigram.egui.responsive-columns-small-preview",
-            Some("medium") => "app.oxigram.egui.responsive-columns-medium-preview",
-            Some("large") => "app.oxigram.egui.responsive-columns-large-preview",
-            _ => "app.oxigram.egui.responsive-columns-preview",
+            Some("small") => "app.rustgram.egui.responsive-columns-small-preview",
+            Some("medium") => "app.rustgram.egui.responsive-columns-medium-preview",
+            Some("large") => "app.rustgram.egui.responsive-columns-large-preview",
+            _ => "app.rustgram.egui.responsive-columns-preview",
         }
     } else if folder_editor_fixture {
-        "app.oxigram.egui.folder-editor-preview"
+        "app.rustgram.egui.folder-editor-preview"
     } else if attachment_queue_fixture {
-        "app.oxigram.egui.attachment-queue-preview"
+        "app.rustgram.egui.attachment-queue-preview"
     } else if connection_status_fixture {
-        "app.oxigram.egui.connection-status-preview"
+        "app.rustgram.egui.connection-status-preview"
     } else if chat_header_fixture {
-        "app.oxigram.egui.chat-header-preview"
+        "app.rustgram.egui.chat-header-preview"
     } else if login_qr_fixture {
-        "app.oxigram.egui.login-qr-preview"
+        "app.rustgram.egui.login-qr-preview"
     } else if login_password_fixture {
-        "app.oxigram.egui.login-password-preview"
+        "app.rustgram.egui.login-password-preview"
     } else if login_code_fixture {
-        "app.oxigram.egui.login-code-preview"
+        "app.rustgram.egui.login-code-preview"
     } else if login_fixture {
-        "app.oxigram.egui.phone-login-preview"
+        "app.rustgram.egui.phone-login-preview"
     } else if shortcut_editor_fixture {
-        "app.oxigram.egui.shortcut-editor-preview"
+        "app.rustgram.egui.shortcut-editor-preview"
     } else if composer_counter_fixture {
-        "app.oxigram.egui.composer-counter-preview"
+        "app.rustgram.egui.composer-counter-preview"
     } else if italic_entities_fixture {
-        "app.oxigram.egui.italic-entities-preview"
+        "app.rustgram.egui.italic-entities-preview"
     } else if voice_recording_fixture {
-        "app.oxigram.egui.voice-recording-preview"
+        "app.rustgram.egui.voice-recording-preview"
     } else if read_state_menu_fixture {
-        "app.oxigram.egui.read-state-menu-preview"
+        "app.rustgram.egui.read-state-menu-preview"
     } else if send_states_fixture {
-        "app.oxigram.egui.send-states-preview"
+        "app.rustgram.egui.send-states-preview"
     } else if chat_context_actions_fixture {
-        "app.oxigram.egui.chat-context-actions-preview"
+        "app.rustgram.egui.chat-context-actions-preview"
     } else if reaction_picker_fixture {
-        "app.oxigram.egui.reaction-picker-preview"
+        "app.rustgram.egui.reaction-picker-preview"
     } else if who_reacted_fixture {
-        "app.oxigram.egui.who-reacted-preview"
+        "app.rustgram.egui.who-reacted-preview"
     } else if sticker_manage_fixture {
-        "app.oxigram.egui.sticker-manage-preview"
+        "app.rustgram.egui.sticker-manage-preview"
     } else if message_context_menu_fixture {
-        "app.oxigram.egui.message-context-menu-preview"
+        "app.rustgram.egui.message-context-menu-preview"
     } else if chat_confirmation_fixture {
-        "app.oxigram.egui.chat-confirmation-preview"
+        "app.rustgram.egui.chat-confirmation-preview"
     } else if sticker_history_fixture {
-        "app.oxigram.egui.sticker-history-preview"
+        "app.rustgram.egui.sticker-history-preview"
     } else if custom_emoji_fixture {
-        "app.oxigram.egui.custom-emoji-preview"
+        "app.rustgram.egui.custom-emoji-preview"
     } else if proxy_settings_fixture {
-        "app.oxigram.egui.proxy-settings-preview"
+        "app.rustgram.egui.proxy-settings-preview"
     } else if notifications_fixture {
-        "app.oxigram.egui.notifications-preview"
+        "app.rustgram.egui.notifications-preview"
     } else if info_notifications_fixture {
-        "app.oxigram.egui.info-notifications-preview"
+        "app.rustgram.egui.info-notifications-preview"
     } else if info_presence_fixture {
-        "app.oxigram.egui.info-presence-preview"
+        "app.rustgram.egui.info-presence-preview"
     } else if special_media_fixture {
-        "app.oxigram.egui.special-media-preview"
+        "app.rustgram.egui.special-media-preview"
     } else if contacts_fixture {
-        "app.oxigram.egui.contacts-preview"
+        "app.rustgram.egui.contacts-preview"
     } else if passcode_lock_fixture {
-        "app.oxigram.egui.passcode-preview"
+        "app.rustgram.egui.passcode-preview"
     } else if passcode_autolock_fixture {
-        "app.oxigram.egui.passcode-autolock-preview"
+        "app.rustgram.egui.passcode-autolock-preview"
     } else if passcode_settings_fixture {
-        "app.oxigram.egui.passcode-settings-preview"
+        "app.rustgram.egui.passcode-settings-preview"
     } else if live {
-        "app.oxigram.egui.live"
+        "app.rustgram.egui.live"
     } else if cached {
-        "app.oxigram.egui.cache"
+        "app.rustgram.egui.cache"
     } else {
-        "app.oxigram.egui"
+        "app.rustgram.egui"
     };
     eframe::run_native(
         title,

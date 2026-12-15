@@ -38,11 +38,10 @@ fn path(dir: &Path) -> PathBuf {
 }
 
 /// The project's own api credentials, registered at my.telegram.org for
-/// Rustgram — the tdesktop model, where end users never enter keys. Empty
-/// until the registration is approved; once set they back every sign-in
-/// (phone or QR) that has no stored keys of its own.
-pub const EMBEDDED_API_ID: i32 = 0;
-pub const EMBEDDED_API_HASH: &str = "";
+/// Rustgram — the tdesktop model, where end users never enter keys. They
+/// back every sign-in (phone or QR) that has no stored keys of its own.
+pub const EMBEDDED_API_ID: i32 = 20679008;
+pub const EMBEDDED_API_HASH: &str = "cf4e738e485379953ace7a05018a3844";
 
 /// Keys embedded with the app; `None` while the project registration is
 /// pending and users are still asked for their own.

@@ -580,9 +580,11 @@ impl Theme {
         self
     }
 
-    /// Zoom that turns 100 % base values into logical points at `interface_scale`.
+    /// Zoom that matches tdesktop's slider: 150 % renders every design pixel
+    /// (st:: values, Web K CSS px) at 1.5 logical points, exactly like
+    /// tdesktop multiplies its style values by the same percentage.
     pub fn scale_factor(&self, interface_scale: u32) -> f32 {
-        self.metrics.style_scale * interface_scale as f32 / 150.0
+        interface_scale as f32 / 100.0
     }
 }
 
@@ -1579,10 +1581,10 @@ mod tests {
     fn scaled_multiplies_metrics_and_type_by_the_interface_scale() {
         let base = DEFAULT_THEME;
         let same = base.scaled(150);
-        assert_eq!(same.metrics.dialog_row_height, 62.0 * 0.74);
-        assert_eq!(same.typography.body, 13.0 * 0.74);
+        assert_eq!(same.metrics.dialog_row_height, 62.0 * 1.5);
+        assert_eq!(same.typography.body, 13.0 * 1.5);
         let half = base.scaled(75);
-        assert!((half.metrics.top_bar_height - base.metrics.top_bar_height * 0.37).abs() < 1e-5);
+        assert!((half.metrics.top_bar_height - base.metrics.top_bar_height * 0.75).abs() < 1e-5);
     }
 
     #[test]

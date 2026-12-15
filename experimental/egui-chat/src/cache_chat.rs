@@ -34366,7 +34366,7 @@ impl CacheChat {
             )
         });
         let mut scroll = message_history_scroll_area(self.peer, self.history_scroll_multiplier)
-            .stick_to_bottom(true);
+            .stick_to_bottom(self.scroll_to_message.is_none());
         let history_area_rect = ui.available_rect_before_wrap();
         let intentional_history_scroll = ui.input(|input| {
             history_user_scrolled(
@@ -34389,11 +34389,14 @@ impl CacheChat {
         } else {
             None
         };
+        // An in-memory target scrolls with egui's animated scroll_to_rect
+        // (tdesktop glides to the quoted message); a distant target reloads
+        // the page and lands instantly, like the unread jump.
+        let mut animated_target: Option<usize> = None;
         if let Some((_, id)) = scroll_target
             && let Ok(index) = self.history.binary_search_by_key(&id, |row| row.id)
         {
-            let center = self.offsets[index] + self.layout[index].height * 0.5;
-            scroll = scroll.vertical_scroll_offset((center - viewport_height * 0.5).max(0.0));
+            animated_target = Some(index);
         } else if let Some(index) = unread_scroll_target {
             // Web A: open at the "Mensagens não lidas" divider. An explicit
             // offset suspends stick_to_bottom for this frame, and the
@@ -34436,6 +34439,13 @@ impl CacheChat {
         );
         let scroll_output = scroll.show_viewport(ui, |ui, viewport| {
             self.previous_top = viewport.min.y;
+            if let Some(index) = animated_target {
+                let rect = egui::Rect::from_min_size(
+                    egui::pos2(0.0, self.offsets[index]),
+                    egui::vec2(ui.available_width(), self.layout[index].height),
+                );
+                ui.scroll_to_rect(rect, Some(egui::Align::Center));
+            }
             let (rect, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), total), egui::Sense::hover());
             let visible_rows = visible(&self.offsets, viewport.min.y, viewport.max.y);

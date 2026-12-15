@@ -1,10 +1,11 @@
 use eframe::egui::{self, Align2, Color32, Context, FontId, Pos2, Stroke, StrokeKind, vec2};
 
 const LINKS: [(&str, &str, &str); 3] = [
+    // The fork's own home until the repository itself is renamed.
     (
-        "Oxigram on GitHub",
+        "Rustgram on GitHub",
         "Source code and project updates",
-        "https://github.com/Timon2306/oxigram",
+        "https://github.com/FelipeMayerDev/oxigram",
     ),
     (
         "Telegram FAQ",
@@ -13,8 +14,8 @@ const LINKS: [(&str, &str, &str); 3] = [
     ),
     (
         "Report a problem",
-        "Send feedback to the Oxigram project",
-        "https://github.com/Timon2306/oxigram/issues",
+        "Send feedback to the Rustgram project",
+        "https://github.com/FelipeMayerDev/oxigram/issues",
     ),
 ];
 

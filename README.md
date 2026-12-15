@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="native/icons/icon.png" width="120" alt="Oxigram logo">
+<img src="native/icons/icon.png" width="120" alt="Rustgram logo">
 
-# Oxigram
+# Rustgram
 
 **A native Telegram desktop client in Rust that runs in a few dozen MB of RAM.**<br>
 Rust talks MTProto directly and draws its own window. No TDLib, no Electron, no WebView, no Qt.
@@ -16,7 +16,7 @@ Rust talks MTProto directly and draws its own window. No TDLib, no Electron, no 
 ## Why
 
 Official desktop clients keep a lot in memory: a big media cache, a whole UI
-toolkit, sometimes a bundled browser. Oxigram keeps only what is on screen.
+toolkit, sometimes a bundled browser. Rustgram keeps only what is on screen.
 The network, the database and the window are one small Rust program: the
 interface is drawn by [Slint](https://slint.dev)'s software renderer, so there
 is no browser engine and no GPU driver in memory.
@@ -84,7 +84,7 @@ stories, several accounts, recording voice messages, secret chats.
 
 ## Install
 
-Installers are attached to the [releases](https://github.com/Timon2306/oxigram/releases):
+Installers are attached to the [releases](https://github.com/FelipeMayerDev/oxigram/releases):
 
 | File | System |
 |---|---|
@@ -97,16 +97,16 @@ Installers are attached to the [releases](https://github.com/Timon2306/oxigram/r
 | `oxigram-macos-intel-….dmg` | Mac with Intel (macOS 10.13 High Sierra+) |
 
 The builds are not code-signed. On Windows, if SmartScreen warns, choose
-**More info → Run anyway**. On macOS, right-click Oxigram → **Open** the
+**More info → Run anyway**. On macOS, right-click Rustgram → **Open** the
 first time.
 
 ## Getting started
 
-Oxigram ships **without** an `api_id` / `api_hash`; you bring your own.
+Rustgram ships **without** an `api_id` / `api_hash`; you bring your own.
 
 1. Sign in at <https://my.telegram.org> → **API development tools**.
 2. Create an application (any name) and copy `api_id` and `api_hash`.
-3. Start Oxigram, paste them, sign in with your phone number.
+3. Start Rustgram, paste them, sign in with your phone number.
 
 Where Telegram is blocked, first open **Set up proxy** on the first screen
 (the keys can only be checked by connecting): turn on **Обход блокировок
@@ -120,7 +120,7 @@ except Telegram's servers.
 You need [Rust](https://rustup.rs) (stable).
 
 ```sh
-git clone https://github.com/Timon2306/oxigram
+git clone https://github.com/FelipeMayerDev/oxigram
 cd oxigram
 cargo run --release -p oxigram-native
 ```
@@ -176,7 +176,7 @@ native/              the app: Slint window and its Rust side
   vendor/            Slint's software renderer with colour emoji
 ```
 
-Up to version 0.1 Oxigram drew its window with a WebView (Tauri + Svelte); since 0.2 it is fully native.
+Up to version 0.1 Rustgram drew its window with a WebView (Tauri + Svelte); since 0.2 it is fully native.
 
 </details>
 
@@ -202,7 +202,7 @@ To add a language:
 
 ## Playing fair
 
-Oxigram is an unofficial client built on the Telegram API and is not
+Rustgram is an unofficial client built on the Telegram API and is not
 affiliated with Telegram. It follows the
 [API Terms of Service](https://core.telegram.org/api/terms): no "ghost mode",
 no hidden read receipts or typing status, no keeping of deleted or
@@ -212,7 +212,7 @@ self-destructing messages.
 
 [MIT](LICENSE) © Timon2306
 
-Use, change and share Oxigram freely, including in your own projects. The one
+Use, change and share Rustgram freely, including in your own projects. The one
 condition: keep the copyright notice from [LICENSE](LICENSE), crediting
 Timon2306, in every copy and every project based on this code.
 
@@ -224,6 +224,6 @@ Colour country flags come from the "Twemoji Country Flags" font
 ([country-flag-emoji-polyfill](https://github.com/talkjs/country-flag-emoji-polyfill),
 MIT) with art from [Twemoji](https://github.com/twitter/twemoji) under
 [CC-BY 4.0](https://creativecommons.org/licenses/by/4.0/); see
-`native/fonts/OxigramFlags-LICENSE.md`. Open Sans is under the SIL OFL.
+`native/fonts/RustgramFlags-LICENSE.md`. Open Sans is under the SIL OFL.
 
 <a href="https://slint.dev"><img src="https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png" height="48" alt="Made with Slint"></a>

@@ -34779,19 +34779,6 @@ impl CacheChat {
                         egui::StrokeKind::Inside,
                     );
                 }
-                if let (Some(reply_rect), Some(reply_id)) = (output.reply_rect, row.reply_to_id)
-                    && appearance::on_hover_text(
-                        ui.interact(
-                            reply_rect,
-                            ui.scope_id().with((key, "reply")),
-                            egui::Sense::click(),
-                        ),
-                        "Ir para a mensagem respondida",
-                    )
-                        .clicked()
-                {
-                    jump_to_reply = Some((key, reply_id));
-                }
                 if let Some(comments_chip) = output.comments_chip
                     && appearance::on_hover_text(
                         ui.interact(
@@ -35166,29 +35153,47 @@ impl CacheChat {
                 if self.selection.is_empty()
                     && (viewable_media(row) || v2_video_viewable(ui.ctx(), row))
                     && response.clicked()
-                        && output.media_rect.is_some_and(|media_rect| {
-                            ui.input(|input| {
-                                input
-                                    .pointer
-                                    .interact_pos()
-                                    .is_some_and(|pointer| {
-                                        media_rect.contains(pointer)
-                                            && !output
-                                                .video_controls_rect
-                                                .is_some_and(|controls| controls.contains(pointer))
-                                            && !output
-                                                .comments_chip
-                                                .is_some_and(|chip| chip.contains(pointer))
-                                    })
-                            })
+                    && output.media_rect.is_some_and(|media_rect| {
+                        ui.input(|input| {
+                            input
+                                .pointer
+                                .interact_pos()
+                                .is_some_and(|pointer| {
+                                    media_rect.contains(pointer)
+                                        && !output
+                                            .video_controls_rect
+                                            .is_some_and(|controls| controls.contains(pointer))
+                                        && !output
+                                            .comments_chip
+                                            .is_some_and(|chip| chip.contains(pointer))
+                                })
                         })
-                {
-                    self.viewer_transition_at = None;
-                    self.viewer_closing_at = None;
-                    self.media_viewer = Some(key);
-                }
-                if self.connected
-                    || self.message_context_menu_fixture
+                    })
+            {
+                self.viewer_transition_at = None;
+                self.viewer_closing_at = None;
+                self.media_viewer = Some(key);
+            }
+            // Created after the whole-bubble click interact above: egui hands
+            // an overlapping click to the most recently created widget, so
+            // the reply pill must be the last one registered. Selection mode
+            // turns clicks into row toggles, like tdesktop.
+            if let (Some(reply_rect), Some(reply_id)) = (output.reply_rect, row.reply_to_id)
+                && self.selection.is_empty()
+                && appearance::on_hover_text(
+                    ui.interact(
+                        reply_rect,
+                        ui.scope_id().with((key, "reply")),
+                        egui::Sense::click(),
+                    ),
+                    "Ir para a mensagem respondida",
+                )
+                    .clicked()
+            {
+                jump_to_reply = Some((key, reply_id));
+            }
+            if self.connected
+                || self.message_context_menu_fixture
                     || self.reaction_picker_fixture
                     || self.selection_mode_fixture
                 {

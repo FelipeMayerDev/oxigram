@@ -85,7 +85,7 @@ Rust сам говорит с серверами Telegram по MTProto и сам
 
 ## Установка
 
-Установщики лежат в [релизах](https://github.com/FelipeMayerDev/oxigram/releases):
+Установщики лежат в [релизах](https://github.com/FelipeMayerDev/rustgram/releases):
 
 | Файл | Система |
 |---|---|
@@ -122,7 +122,7 @@ SOCKS5 либо HTTP.
 Нужен [Rust](https://rustup.rs) (stable).
 
 ```sh
-git clone https://github.com/FelipeMayerDev/oxigram
+git clone https://github.com/FelipeMayerDev/rustgram
 cd oxigram
 cargo run --release -p rustgram-native
 ```

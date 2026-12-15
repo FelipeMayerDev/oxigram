@@ -5,7 +5,7 @@ const LINKS: [(&str, &str, &str); 3] = [
     (
         "Rustgram on GitHub",
         "Source code and project updates",
-        "https://github.com/FelipeMayerDev/oxigram",
+        "https://github.com/FelipeMayerDev/rustgram",
     ),
     (
         "Telegram FAQ",
@@ -15,7 +15,7 @@ const LINKS: [(&str, &str, &str); 3] = [
     (
         "Report a problem",
         "Send feedback to the Rustgram project",
-        "https://github.com/FelipeMayerDev/oxigram/issues",
+        "https://github.com/FelipeMayerDev/rustgram/issues",
     ),
 ];
 

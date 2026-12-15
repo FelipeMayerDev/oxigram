@@ -84,7 +84,7 @@ stories, several accounts, recording voice messages, secret chats.
 
 ## Install
 
-Installers are attached to the [releases](https://github.com/FelipeMayerDev/oxigram/releases):
+Installers are attached to the [releases](https://github.com/FelipeMayerDev/rustgram/releases):
 
 | File | System |
 |---|---|
@@ -120,7 +120,7 @@ except Telegram's servers.
 You need [Rust](https://rustup.rs) (stable).
 
 ```sh
-git clone https://github.com/FelipeMayerDev/oxigram
+git clone https://github.com/FelipeMayerDev/rustgram
 cd oxigram
 cargo run --release -p rustgram-native
 ```

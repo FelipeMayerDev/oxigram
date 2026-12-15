@@ -21,7 +21,7 @@ use crate::error::UiError;
 use crate::proxy::ProxyConfig;
 
 // The fork's releases until the repository itself is renamed.
-const LATEST: &str = "https://api.github.com/repos/FelipeMayerDev/oxigram/releases/latest";
+const LATEST: &str = "https://api.github.com/repos/FelipeMayerDev/rustgram/releases/latest";
 const SUMS: &str = "SHA256SUMS.txt";
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// GitHub sends assets through one or two redirects.

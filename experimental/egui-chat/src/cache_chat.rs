@@ -25210,14 +25210,17 @@ impl CacheChat {
                     ui.with_layout(
                         egui::Layout::right_to_left(egui::Align::Center),
                         |ui| {
-                            close = ui
-                                .add_sized(
-                                    vec2(34.0, 34.0),
-                                    egui::Button::new(egui::RichText::new("×").size(23.0))
-                                        .fill(theme.colors.filter_input_inactive_bg)
-                                        .corner_radius(17),
-                                )
-                                .clicked();
+                            let (close_rect, _) =
+                                ui.allocate_exact_size(vec2(34.0, 34.0), egui::Sense::hover());
+                            close = appearance::icon_button(
+                                ui,
+                                close_rect,
+                                "settings-close",
+                                Icon::Close,
+                                theme.colors.menu_icon_fg,
+                                true,
+                            )
+                            .clicked();
                         },
                     );
                 });
@@ -25405,33 +25408,69 @@ impl CacheChat {
                                     });
                             });
                     } else {
+                    // tdesktop classic settings: rounded search, one toggle
+                    // row, then contiguous icon rows with an 8px inset.
                     let search_width = ui.available_width();
-                    ui.add_sized(
-                        vec2(search_width, 34.0),
-                        egui::TextEdit::singleline(&mut self.settings_search)
-                        .hint_text(settings_text("Search settings", &self.language)),
-                    );
+                    egui::Frame::new()
+                        .fill(theme.colors.filter_input_inactive_bg)
+                        .corner_radius(10)
+                        .inner_margin(egui::Margin::symmetric(14, 7))
+                        .show(ui, |ui| {
+                            ui.add_sized(
+                                vec2(search_width - 28.0, 24.0),
+                                egui::TextEdit::singleline(&mut self.settings_search)
+                                    .frame(egui::Frame::NONE)
+                                    .hint_text(settings_text(
+                                        "Search settings",
+                                        &self.language,
+                                    )),
+                            );
+                        });
                     ui.add_space(10.0);
                     let mut desired_v2 = self.visual_v2;
-                    ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new(settings_text("Visual v2", &self.language)).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if crate::visual_v2::v2_toggle_switch(
-                                ui,
-                                &mut desired_v2,
-                                theme.colors.window_active_text_fg,
-                                theme.colors.slider_bg_inactive,
+                    let v2_row = ui
+                        .horizontal(|ui| {
+                            ui.set_height(theme.metrics.menu_row_height);
+                            crate::icons::draw(
+                                ui.painter(),
+                                pos2(ui.min_rect().left() + 25.0, ui.min_rect().top() + 17.0),
+                                Icon::Animations,
+                                18.0,
+                                theme.colors.menu_icon_fg,
+                            );
+                            ui.painter().text(
+                                pos2(ui.min_rect().left() + 48.0, ui.min_rect().top() + 17.0),
+                                Align2::LEFT_CENTER,
+                                settings_text("Visual v2", &self.language),
+                                appearance::themed_font(ui.ctx(), appearance::STYLE_MENU),
+                                theme.colors.window_fg,
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    crate::visual_v2::v2_toggle_switch(
+                                        ui,
+                                        &mut desired_v2,
+                                        theme.colors.window_active_text_fg,
+                                        theme.colors.slider_bg_inactive,
+                                    )
+                                    .changed()
+                                },
                             )
-                            .changed()
-                            {
-                                self.set_visual_v2(ui.ctx(), desired_v2);
-                            }
-                        });
-                    });
+                            .inner
+                        })
+                        .inner;
+                    if v2_row {
+                        self.set_visual_v2(ui.ctx(), desired_v2);
+                    }
                     ui.add_space(10.0);
                     egui::ScrollArea::vertical()
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
+                            ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                            egui::Frame::new()
+                                .inner_margin(egui::Margin::symmetric(8, 0))
+                                .show(ui, |ui| {
                             let query = self.settings_search.trim().to_lowercase();
                             let mut shown = 0;
                             for &(id, icon, source_label, keywords) in settings_nav_items() {
@@ -25497,6 +25536,7 @@ impl CacheChat {
                             if shown == 0 {
                                 ui.weak(settings_text("No categories found", &self.language));
                             }
+                            });
                         });
                     }
                 } else {

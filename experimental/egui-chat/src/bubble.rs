@@ -2342,15 +2342,17 @@ impl Bubble {
         // tdesktop overlays the timestamp on the media whenever the bubble
         // has one (caption and reactions ride below, no meta strip), in the
         // classic and Web A layouts alike.
+        // Voice rides the media overlay too: tdesktop paints the duration
+        // (with the unplayed dot) inside the waveform row, no meta strip.
         let overlay_time = bare_sticker
+            || voice_message.is_some()
             || (has_media
                 && !standalone_media
                 && !is_sticker
                 && preview.is_empty()
                 && document_card.is_none()
                 && special_media_card.is_none()
-                && poll_card.is_none()
-                && voice_message.is_none());
+                && poll_card.is_none());
 
         // Inline time if single-line body (or last line of multi-line body) has room on the right.
         let (inline_time, inline_width) = if !has_media
@@ -4793,17 +4795,20 @@ mod tests {
         message.duration = 10;
         message.waveform = vec![0x1F, 0x64, 0x8C, 0x2A, 0xD5, 0x73, 0x90, 0x3B, 0xE1, 0x55];
         let rows = [message];
-        let mut extent = 0.0;
+        let mut height = 0.0;
         ctx.run_ui(egui::RawInput::default(), |ui| {
             let bubble = Bubble::measure(
                 ui, &rows, 0, 420.0, true, false, false, theme, 1.0, true, None, None,
                 &Default::default(),
             );
-            extent = bubble.extent();
+            // tdesktop's ~72 px is the bubble itself; extent() would also count
+            // the day-pill slot this single-row fixture forces (first row gets
+            // a date header) plus the tail gap — not part of the bubble.
+            height = bubble.height;
         });
         assert!(
-            extent <= 100.0,
-            "voice bubble extent {extent}px is taller than tdesktop's compact ~72px"
+            height <= 76.0,
+            "voice bubble height {height}px is taller than tdesktop's compact ~72px"
         );
     }
 

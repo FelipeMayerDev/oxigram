@@ -199,6 +199,12 @@ pub async fn history(
 /// videos, "file", "link", "voice", "round" = round video notes, "audio"),
 /// newest first, older than `before_id`. Not cached: the profile panel asks
 /// for it on demand.
+/// Per-kind counts of the locally indexed history of a chat, for the
+/// shared-media tab labels (tdesktop counts its local index the same way).
+pub async fn cached_media_counts(tg: &Telegram, peer_id: i64) -> Result<Vec<(String, i64)>, UiError> {
+    let Handles { db, .. } = tg.handles().await?;
+    with_db(&db, |conn| cache::media_counts(conn, peer_id))
+}
 pub async fn shared_media(
     tg: &Telegram,
     peer_id: i64,

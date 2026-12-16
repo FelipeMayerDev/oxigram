@@ -4721,6 +4721,36 @@ mod tests {
     }
 
     #[test]
+    fn classic_voice_bubble_extent_matches_tdesktop_compact_height() {
+        // tdesktop renders a 10 s outgoing voice note in a ~72 px bubble
+        // (button + waveform + duration line + inline time). A much taller
+        // row means dead space between the duration label and the time.
+        let ctx = egui::Context::default();
+        let theme = theme::DEFAULT_THEME;
+        appearance::apply_theme(&ctx, theme);
+        let mut message = test_message(1, true, -71, "Você", "");
+        message.kind = "voice".into();
+        message.file_name = "voice-out.wav".into();
+        message.file_size = 56_832;
+        message.playable = true;
+        message.duration = 10;
+        message.waveform = vec![0x1F, 0x64, 0x8C, 0x2A, 0xD5, 0x73, 0x90, 0x3B, 0xE1, 0x55];
+        let rows = [message];
+        let mut extent = 0.0;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let bubble = Bubble::measure(
+                ui, &rows, 0, 420.0, true, false, false, theme, 1.0, true, None, None,
+                &Default::default(),
+            );
+            extent = bubble.extent();
+        });
+        assert!(
+            extent <= 100.0,
+            "voice bubble extent {extent}px is taller than tdesktop's compact ~72px"
+        );
+    }
+
+    #[test]
     fn classic_single_emoji_keeps_reply_group_sender_and_reactions_in_bubble_flow() {
         let ctx = egui::Context::default();
         let theme = theme::DEFAULT_THEME;

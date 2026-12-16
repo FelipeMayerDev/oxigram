@@ -2065,6 +2065,25 @@ impl SharedMediaTab {
         }
     }
 
+    /// Sum of the locally indexed rows a tab would show, from the grouped
+    /// SQL counts. Kind names mirror `MessageRow.kind` writers.
+    fn matches_kind(self, counts: &[(String, i64)]) -> i64 {
+        counts
+            .iter()
+            .filter(|(kind, _)| match self {
+                // ponytail: Photos approximated as kind=="photo"; `includes`
+                // also counts videos-with-preview, SQL groups by kind only.
+                Self::Photos => kind == "photo",
+                Self::Gifs => kind == "gif",
+                Self::Files => kind == "document",
+                Self::Music => kind == "audio",
+                Self::Voice => kind == "voice",
+                _ => false,
+            })
+            .map(|(_, count)| count)
+            .sum()
+    }
+
     fn includes(self, row: &MessageRow) -> bool {
         match self {
             Self::Photos => image_message(row) && row.kind != "gif",
@@ -2461,6 +2480,10 @@ enum Request {
     SharedMedia {
         peer: i64,
         tab: SharedMediaTab,
+        sequence: u64,
+    },
+    MediaCounts {
+        peer: i64,
         sequence: u64,
     },
     Attach {
@@ -3187,6 +3210,11 @@ enum Update {
         tab: SharedMediaTab,
         sequence: u64,
         rows: Result<Vec<MessageRow>, String>,
+    },
+    MediaCounts {
+        peer: i64,
+        sequence: u64,
+        counts: Result<Vec<(String, i64)>, String>,
     },
     PhotoReactions(i64, Result<Vec<String>, String>),
     WhoReacted {
@@ -6435,6 +6463,7 @@ fn worker(
                 | Request::ScheduledMessages { .. }
                 | Request::DeleteScheduled { .. }
                 | Request::SharedMedia { .. }
+                | Request::MediaCounts { .. }
                 | Request::Attach { .. }
                 | Request::CancelAttachments { .. }
                 | Request::PickerMedia(_)
@@ -8063,6 +8092,20 @@ fn online_worker(
                         tab,
                         sequence,
                         rows,
+                    });
+                });
+            }
+            Request::MediaCounts { peer, sequence } => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let counts = online::cached_media_counts(&telegram, peer)
+                        .await
+                        .map_err(live_error);
+                    sink.publish(Update::MediaCounts {
+                        peer,
+                        sequence,
+                        counts,
                     });
                 });
             }
@@ -11484,6 +11527,9 @@ pub struct CacheChat {
     shared_media_pending: HashMap<(i64, SharedMediaTab), u64>,
     shared_media: HashMap<(i64, SharedMediaTab), Result<Vec<MessageRow>, String>>,
     shared_media_sequence: u64,
+    media_counts: HashMap<i64, Vec<(String, i64)>>,
+    media_counts_pending: HashMap<i64, u64>,
+    media_counts_sequence: u64,
     group_members: HashMap<i64, Vec<online::GroupMember>>,
     group_members_requested: HashSet<i64>,
     group_members_errors: HashMap<i64, String>,
@@ -12458,6 +12504,9 @@ impl CacheChat {
             shared_media_pending: HashMap::new(),
             shared_media: HashMap::new(),
             shared_media_sequence: 0,
+            media_counts: HashMap::new(),
+            media_counts_pending: HashMap::new(),
+            media_counts_sequence: 0,
             group_members: HashMap::new(),
             group_members_requested: HashSet::new(),
             group_members_errors: HashMap::new(),
@@ -14749,7 +14798,35 @@ impl CacheChat {
         }
     }
 
+    /// Asks the worker for the locally indexed per-kind counts of a chat
+    /// (one request per chat, like tdesktop's indexed totals).
+    fn load_media_counts(&mut self, peer: i64) {
+        if !self.connected
+            || self.media_counts.contains_key(&peer)
+            || self.media_counts_pending.contains_key(&peer)
+        {
+            return;
+        }
+        self.media_counts_sequence = self.media_counts_sequence.wrapping_add(1);
+        let sequence = self.media_counts_sequence;
+        self.media_counts_pending.insert(peer, sequence);
+        if self
+            .request
+            .send(Request::MediaCounts { peer, sequence })
+            .is_err()
+        {
+            self.media_counts_pending.remove(&peer);
+        }
+    }
+
+    /// Count label for one tab, or None while the index has no answer yet.
+    fn media_count_for(&self, peer: i64, tab: SharedMediaTab) -> Option<i64> {
+        let counts = self.media_counts.get(&peer)?;
+        Some(tab.matches_kind(counts))
+    }
+
     fn load_shared_media(&mut self, peer: i64, tab: SharedMediaTab) {
+        self.load_media_counts(peer);
         if !self.connected {
             return;
         }
@@ -17170,6 +17247,16 @@ impl CacheChat {
                 } if self.shared_media_pending.get(&(peer, tab)) == Some(&sequence) => {
                     self.shared_media_pending.remove(&(peer, tab));
                     self.shared_media.insert((peer, tab), rows);
+                }
+                Update::MediaCounts {
+                    peer,
+                    sequence,
+                    counts,
+                } if self.media_counts_pending.get(&peer) == Some(&sequence) => {
+                    self.media_counts_pending.remove(&peer);
+                    if let Ok(counts) = counts {
+                        self.media_counts.insert(peer, counts);
+                    }
                 }
                 Update::Pinned { peer, sequence, result }
                     if pinned_result_matches(self.peer, self.pinned_sequence, peer, sequence) => match result {
@@ -32706,7 +32793,11 @@ impl CacheChat {
         for tabs in SharedMediaTab::ALL.chunks(3) {
             ui.horizontal(|ui| {
                 for tab in tabs {
-                    ui.selectable_value(&mut self.info_media_tab, *tab, tab.label());
+                    let label = match self.media_count_for(peer, *tab) {
+                        Some(0) | None => tab.label().to_owned(),
+                        Some(count) => format!("{} {}", tab.label(), count),
+                    };
+                    ui.selectable_value(&mut self.info_media_tab, *tab, label);
                 }
             });
         }

@@ -824,6 +824,16 @@ pub fn load_messages(
     .collect()
 }
 
+/// Per-kind message counts of a cached chat history, for the shared-media
+/// tab labels. Counts reflect what is indexed locally, like tdesktop.
+pub fn media_counts(conn: &Connection, peer_id: i64) -> rusqlite::Result<Vec<(String, i64)>> {
+    let mut stmt = conn.prepare(
+        "SELECT kind, COUNT(*) FROM messages WHERE peer_id = ?1 GROUP BY kind",
+    )?;
+    let rows = stmt.query_map(params![peer_id], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))?;
+    rows.collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

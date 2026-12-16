@@ -1719,6 +1719,19 @@ fn latest_outgoing_text(history: &[MessageRow], peer: i64) -> Option<(i32, Strin
 /// Inserts cache rows into an ascending history without replacing an existing
 /// row. Network updates may have refreshed a message while the cache read was
 /// in flight, and local pending rows must keep their current send state.
+/// Fills `forward_from` from the dialog list when Telegram carried only the
+/// peer id on the forward header (plain user forwards). Runs wherever a
+/// history page lands (stash restore, sync read, cached/remote merges).
+fn resolve_forward_names(history: &mut [MessageRow], dialogs: &[DialogRow]) {
+    for row in history {
+        if row.forward_from.is_empty() && row.forward_id != 0 {
+            if let Some(dialog) = dialogs.iter().find(|d| d.id == row.forward_id) {
+                row.forward_from = dialog.title.clone();
+            }
+        }
+    }
+}
+
 fn merge_cached_rows(history: &mut Vec<MessageRow>, rows: Vec<MessageRow>) -> bool {
     let mut inserted = false;
     for row in rows {
@@ -5773,6 +5786,8 @@ fn fixture_message(peer: i64, id: i32, text: &str, date: i64) -> MessageRow {
         reply_to_id: (id == 14).then_some(11),
         comments: 0,
         views: 0,
+        forward_from: String::new(),
+        forward_id: 0,
         entities: Vec::new(),
         web: None,
         buttons: Vec::new(),
@@ -14857,8 +14872,9 @@ impl CacheChat {
             }
         }
         let restored = match self.page_stashes.remove(&peer) {
-            Some(rows) if !rows.is_empty() => {
+            Some(mut rows) if !rows.is_empty() => {
                 self.page_stash_order.retain(|stashed| *stashed != peer);
+                resolve_forward_names(&mut rows, &self.dialogs);
                 self.history = rows;
                 true
             }
@@ -14883,10 +14899,11 @@ impl CacheChat {
         // (tdesktop reads its local storage inline). The worker's CachedPage
         // and network refresh still merge over these rows by id.
         if !restored && self.live && !self.locked {
-            if let Ok(rows) = self.sync_cached_page(peer)
+            if let Ok(mut rows) = self.sync_cached_page(peer)
                 && !rows.is_empty()
             {
                 self.more = rows.len() == PAGE_SIZE;
+                resolve_forward_names(&mut rows, &self.dialogs);
                 self.history = rows;
                 self.history_established = true;
                 self.history_latest_id = self.history.last().map(|row| row.id);
@@ -16121,6 +16138,7 @@ impl CacheChat {
             self.cached_page_peer = None;
             self.cached_page_revision = None;
         }
+        resolve_forward_names(&mut rows, &self.dialogs);
         let establish_history = !self.history_established;
         self.more = rows.len() == PAGE_SIZE;
         if let Some(peer) = self.peer.filter(|_| rows.iter().any(image_message)) {
@@ -18110,6 +18128,8 @@ impl CacheChat {
             reply_to_id: reply,
             comments: 0,
             views: 0,
+            forward_from: String::new(),
+            forward_id: 0,
             entities: Vec::new(),
             web: None,
             buttons: Vec::new(),
@@ -18184,6 +18204,8 @@ impl CacheChat {
                 reply_to_id: reply,
                 comments: 0,
                 views: 0,
+                forward_from: String::new(),
+                forward_id: 0,
                 entities: Vec::new(),
                 web: None,
                 buttons: Vec::new(),

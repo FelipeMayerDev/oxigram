@@ -1771,6 +1771,8 @@ mod tests {
             reply_to_id: None,
             comments: 0,
             views: 0,
+            forward_from: String::new(),
+            forward_id: 0,
             entities: Vec::new(),
             web: None,
             buttons: Vec::new(),

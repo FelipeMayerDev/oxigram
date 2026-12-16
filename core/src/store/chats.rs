@@ -206,6 +206,15 @@ pub struct MessageRow {
     /// Channel-post view counter as the message was fetched; other messages
     /// keep 0. Not cached either (see `waveform`); fresh history brings it.
     pub views: i32,
+    /// Forward attribution: the name Telegram carried on the forward header
+    /// ("from_name", or a channel's "post_author"). The front end resolves
+    /// `forward_id` against its dialog list when this is empty. Not cached
+    /// (see `waveform`); fresh history brings them.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub forward_from: String,
+    /// The original peer of a forwarded message, when Telegram sent one.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub forward_id: i64,
     /// Formatting and links inside `text` (offsets in UTF-16 units, as in
     /// JavaScript strings).
     pub entities: Vec<Entity>,
@@ -811,6 +820,8 @@ pub fn load_messages(
                 duration: row.get(19)?,
                 comments: row.get(20)?,
                 views: 0,
+                forward_from: String::new(),
+                forward_id: 0,
                 waveform: Vec::new(),
                 sender_photo: None,
                 unread_mention: false,
@@ -904,6 +915,8 @@ mod tests {
             reply_to_id: None,
             comments: 0,
             views: 0,
+            forward_from: String::new(),
+            forward_id: 0,
             entities: Vec::new(),
             web: None,
             duration: 0,

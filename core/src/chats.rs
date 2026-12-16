@@ -323,6 +323,8 @@ fn scheduled_row(raw: &tl::types::Message, peer_id: i64) -> MessageRow {
         outgoing: raw.out,
         protected: raw.noforwards,
         edited: false,
+        forward_from: String::new(),
+        forward_id: 0,
         send_state: cache::SendState::Sent,
         image_w: 0,
         image_h: 0,
@@ -884,6 +886,8 @@ fn scheduled_message_row(
         outgoing: true,
         protected: false,
         edited: false,
+        forward_from: String::new(),
+        forward_id: 0,
         send_state: cache::SendState::Sent,
         image_w: 0,
         image_h: 0,
@@ -3082,6 +3086,37 @@ pub fn message_row(message: &Message, peer_id: i64) -> MessageRow {
         // Telegram also stamps an edit date for changes it marks hidden
         // (reactions, for one); official clients do not say "edited" then.
         edited: message.edit_date().is_some() && !message.edit_hide(),
+        // Forward attribution: Telegram sends either a display name
+        // ("from_name", hidden senders) or a channel's "post_author"; a
+        // plain user forward carries only `from_id`, which the front end
+        // resolves against its dialog list.
+        forward_from: match &message.raw {
+            tl::enums::Message::Message(raw) => match raw.fwd_from.as_ref() {
+                Some(tl::enums::MessageFwdHeader::Header(fwd)) => fwd
+                    .from_name
+                    .clone()
+                    .or_else(|| fwd.post_author.clone())
+                    .unwrap_or_default(),
+                _ => String::new(),
+            },
+            _ => String::new(),
+        },
+        forward_id: match &message.raw {
+            tl::enums::Message::Message(raw) => match raw.fwd_from.as_ref() {
+                Some(tl::enums::MessageFwdHeader::Header(fwd)) => fwd
+                    .from_id
+                    .as_ref()
+                    .and_then(|peer| match peer {
+                        tl::enums::Peer::User(user) => PeerId::user(user.user_id),
+                        tl::enums::Peer::Chat(chat) => PeerId::chat(chat.chat_id),
+                        tl::enums::Peer::Channel(channel) => PeerId::channel(channel.channel_id),
+                    })
+                    .map(dialog_id)
+                    .unwrap_or(0),
+                _ => 0,
+            },
+            _ => 0,
+        },
         send_state: cache::SendState::Sent,
         image_w,
         image_h,

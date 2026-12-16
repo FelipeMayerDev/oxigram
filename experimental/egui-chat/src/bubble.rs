@@ -511,6 +511,7 @@ pub struct Bubble {
     service_icon: Option<Icon>,
     pub buttons_height: f32,
     service: Option<Arc<Galley>>,
+    forward: Option<Arc<Galley>>,
     sender: Option<Arc<Galley>>,
     rank: Option<Arc<Galley>>,
     rank_color: Color32,
@@ -1890,6 +1891,7 @@ impl Bubble {
                 buttons_height: 0.0,
                 service: Some(label),
                 service_icon,
+                forward: None,
                 sender: None,
                 rank: None,
                 rank_color: Color32::TRANSPARENT,
@@ -1957,6 +1959,26 @@ impl Bubble {
         let layout_plain =
             |text: &str, font, color, w| ui.painter().layout(text.to_owned(), font, color, w);
 
+        let forward = (!row.forward_from.is_empty() || row.forward_id != 0).then(|| {
+            // tdesktop paints "Forwarded from" in the chat's link color; the
+            // name resolves from the dialog list upstream when Telegram only
+            // carried an id.
+            let label = format!(
+                "Encaminhada de {}",
+                if row.forward_from.is_empty() { "…" } else { row.forward_from.as_str() },
+            );
+            let color = if row.outgoing {
+                colors.history_link_out_fg
+            } else {
+                colors.history_link_in_fg
+            };
+            layout_plain(
+                &label,
+                appearance::themed_font(ui.ctx(), appearance::STYLE_SENDER_NAME),
+                color,
+                inner,
+            )
+        });
         let sender = show_sender.then(|| {
             let name_color = if row.outgoing {
                 colors.history_link_out_fg
@@ -2356,6 +2378,7 @@ impl Bubble {
             (Some(s), None) => s.size().x,
             _ => 0.0,
         };
+        let forward_line_w = forward.as_ref().map_or(0.0, |f| f.size().x);
         let reply_w = match (&reply_name, &reply_text) {
             (Some(n), Some(t)) => n.size().x.max(t.size().x) + 16.0 + if reply_thumb && !is_v2 { 48.0 } else { 0.0 },
             _ => 0.0,
@@ -2369,6 +2392,7 @@ impl Bubble {
         let content_max_w = [
             inline_width,
             sender_line_w,
+            forward_line_w,
             reply_w,
             body.as_ref().map_or(0.0, |b| b.size().x),
             document_card.as_ref().map_or(0.0, |card| card.width),
@@ -2540,6 +2564,9 @@ impl Bubble {
             media
         } else {
             let mut h = pad_y + if classic_media_at_top { 0.0 } else { pad_y };
+            if let Some(f) = &forward {
+                h += f.size().y + 3.0;
+            }
             if let Some(s) = &sender {
                 h += s.size().y + 3.0;
             }
@@ -2606,6 +2633,7 @@ impl Bubble {
             buttons_height,
             service: None,
             service_icon: None,
+            forward,
             sender,
             rank,
             rank_color,
@@ -2844,6 +2872,9 @@ impl Bubble {
             return bubble;
         }
         let mut height = bubble.pad_y * 2.0;
+        if let Some(forward) = &bubble.forward {
+            height += forward.size().y + 3.0;
+        }
         if let Some(sender) = &bubble.sender {
             height += sender.size().y + 3.0;
         }
@@ -3256,6 +3287,10 @@ impl Bubble {
             let inner_w = rect.width() - if bare_sticker { 0.0 } else { self.pad_x * 2.0 };
             let mut y = top + if bare_sticker || classic_media_at_top { 0.0 } else { self.pad_y };
 
+            if let Some(forward) = &self.forward {
+                p.galley(pos2(inner_x, y), forward.clone(), colors.window_active_text_fg);
+                y += forward.size().y + 3.0;
+            }
             if let Some(sender) = &self.sender {
                 p.galley(pos2(inner_x, y), sender.clone(), colors.window_active_text_fg);
                 if let Some(rank) = &self.rank {
@@ -4934,11 +4969,42 @@ mod tests {
             reply_to_id: None,
             comments: 0,
             views: 0,
+            forward_from: String::new(),
+            forward_id: 0,
             entities: Vec::new(),
             web: None,
             buttons: Vec::new(),
             poll: None,
         }
+    }
+
+    #[test]
+    fn forwarded_message_carries_the_forwarded_from_line() {
+        let ctx = egui::Context::default();
+        let theme = theme::DEFAULT_THEME;
+        appearance::apply_theme(&ctx, theme);
+        let mut row = test_message(1, false, 10, "Ana", "repassada");
+        row.forward_from = "Bruna".into();
+        let rows = [row];
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            let bubble = Bubble::measure(
+                ui, &rows, 0, 520.0, false, false, false, theme, 1.0, false, None, None,
+                &Default::default(),
+            );
+            let forward = bubble.forward.as_ref().expect("forward line galley");
+            assert!(forward.text().starts_with("Encaminhada de Bruna"));
+            let plain = {
+                let mut plain_row = rows[0].clone();
+                plain_row.forward_from.clear();
+                plain_row.forward_id = 0;
+                Bubble::measure(
+                    ui, &[plain_row], 0, 520.0, false, false, false, theme, 1.0, false, None,
+                    None, &Default::default(),
+                )
+            };
+            assert!(plain.forward.is_none());
+            assert!(bubble.height > plain.height);
+        });
     }
 
     #[test]

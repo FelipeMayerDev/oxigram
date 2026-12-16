@@ -20102,6 +20102,26 @@ impl CacheChat {
                 );
                 schedule_clicked = can_schedule && schedule.clicked();
             }
+            // tdesktop keeps a dedicated sticker button beside the emoji one;
+            // it opens the picker straight on the stickers tab.
+            let (sticker_rect, _) =
+                ui.allocate_exact_size(vec2(button_size, button_size), egui::Sense::hover());
+            let sticker_button = appearance::on_hover_text(
+                icon_button(
+                    ui,
+                    Rect::from_center_size(sticker_rect.center(), vec2(36.0, 36.0)),
+                    "composer-stickers",
+                    Icon::Sticker,
+                    theme.colors.menu_icon_fg,
+                    self.sending != Some(peer) && !voice_active,
+                ),
+                "Stickers e GIFs",
+            );
+            if sticker_button.clicked() {
+                self.picker.tab = PickerTab::Stickers;
+                self.picker.open(self.connected && send_as_ready, &self.request);
+                egui::Popup::open_id(ui.ctx(), ui.make_persistent_id("composer-picker"));
+            }
             let (emoji_rect, _) =
                 ui.allocate_exact_size(vec2(button_size, button_size), egui::Sense::hover());
             let emoji_button = appearance::on_hover_text(

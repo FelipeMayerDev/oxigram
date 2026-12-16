@@ -1759,6 +1759,7 @@ fn prefetch_page_thumbs(
     pictures: &mut Pictures,
     request: &mpsc::Sender<Request>,
     history: &[MessageRow],
+    auto_download: &crate::layout::AutoDownloadSettings,
 ) {
     let mut wanted = 0usize;
     for row in history.iter().rev() {
@@ -1767,7 +1768,7 @@ fn prefetch_page_thumbs(
         }
         // Same kinds the bubble paint path requests through `Pictures::get`.
         let original = matches!(row.kind.as_str(), "photo" | "gif" | "document" | "sticker");
-        if original {
+        if original && auto_download.allows(&row.kind, row.file_size.max(0) as u64) {
             wanted += 1;
             pictures.want_key(request, (row.peer_id, row.id), original);
         }
@@ -15088,7 +15089,12 @@ impl CacheChat {
                 self.history_latest_id = self.history.last().map(|row| row.id);
             }
         }
-        prefetch_page_thumbs(&mut self.pictures, &self.request, &self.history);
+        prefetch_page_thumbs(
+            &mut self.pictures,
+            &self.request,
+            &self.history,
+            &self.auto_download,
+        );
         self.new_message_count = 0;
         self.new_message_ids.clear();
         self.error = None;
@@ -16346,7 +16352,12 @@ impl CacheChat {
             // A cache page can establish the chat before Telegram returns its
             // fresh page; keep the latest ID aligned with both responses.
             self.history_latest_id = self.history.last().map(|row| row.id);
-            prefetch_page_thumbs(&mut self.pictures, &self.request, &self.history);
+            prefetch_page_thumbs(
+                &mut self.pictures,
+                &self.request,
+                &self.history,
+                &self.auto_download,
+            );
         }
         if before.is_none() && self.at_bottom && self.pending_jump.is_none() {
             // The first frame after open consumed `force_latest` while the
@@ -39874,7 +39885,12 @@ mod tests {
             })
             .collect();
 
-        super::prefetch_page_thumbs(&mut pictures, &request, &rows);
+        super::prefetch_page_thumbs(
+            &mut pictures,
+            &request,
+            &rows,
+            &crate::layout::AutoDownloadSettings::default(),
+        );
         let keys: Vec<_> = requests
             .try_iter()
             .filter_map(|request| match request {
@@ -39899,11 +39915,40 @@ mod tests {
             (7, 10),
             Some(egui::ColorImage::new([1, 1], vec![egui::Color32::WHITE])),
         );
-        super::prefetch_page_thumbs(&mut pictures, &request, &rows);
+        super::prefetch_page_thumbs(
+            &mut pictures,
+            &request,
+            &rows,
+            &crate::layout::AutoDownloadSettings::default(),
+        );
         assert!(
             requests.try_recv().is_err(),
             "cached and in-flight keys must not be requested twice"
         );
+    }
+
+    #[test]
+    fn prefetch_respects_auto_download_settings() {
+        let (request, requests) = std::sync::mpsc::channel();
+        let mut files_off = crate::layout::AutoDownloadSettings::default();
+        files_off.files = false;
+        let mut document = super::fixture_message(7, 3, "", 0);
+        document.kind = "document".into();
+        document.file_size = 248_000;
+        let mut photo = super::fixture_message(7, 2, "", 0);
+        photo.kind = "photo".into();
+        let rows = vec![document, photo];
+
+        let mut pictures = super::Pictures::new();
+        super::prefetch_page_thumbs(&mut pictures, &request, &rows, &files_off);
+        let keys: Vec<_> = requests
+            .try_iter()
+            .filter_map(|request| match request {
+                super::Request::Image { key, .. } => Some(key),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(keys, vec![(7, 2)], "files toggle off skips documents");
     }
 
     #[test]

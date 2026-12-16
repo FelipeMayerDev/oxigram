@@ -9606,6 +9606,19 @@ fn list_line(ui: &Ui, start: Pos2, width: f32, value: &str, font: FontId, color:
 }
 
 /// One clipped line built from coloured runs, e.g. a peer-coloured sender before the preview.
+/// One line right-aligned inside `width`, as in tdesktop's shared-media
+/// file size.
+fn list_line_right(ui: &Ui, start: Pos2, width: f32, value: &str, font: FontId, color: Color32) {
+    if width <= 0.0 {
+        return;
+    }
+    let mut job = egui::text::LayoutJob::simple(value.to_owned(), font, color, width);
+    job.wrap.max_rows = 1;
+    job.halign = egui::Align::RIGHT;
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(start, galley, color);
+}
+
 fn list_line_parts(ui: &Ui, start: Pos2, width: f32, parts: &[(&str, FontId, Color32)]) {
     if width <= 0.0 {
         return;
@@ -32905,6 +32918,9 @@ impl CacheChat {
             } else {
                 format!("{} · {}", row.sender_name, dialog_date(row.date))
             };
+            // tdesktop right-aligns the file size in Files/Music rows.
+            let size_label = (row.file_size > 0)
+                .then(|| download_size(u64::try_from(row.file_size).unwrap_or_default()));
             list_line(
                 ui,
                 rect.left_top() + vec2(58.0, 8.0),
@@ -32913,14 +32929,27 @@ impl CacheChat {
                 appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_PREVIEW),
                 colors.window_fg,
             );
+            // Trailing file size, right-aligned like tdesktop's Files rows;
+            // the detail line stops short of a fixed 90px size column.
+            let size_width = size_label.is_some().then_some(90.0).unwrap_or(0.0);
             list_line(
                 ui,
                 rect.left_top() + vec2(58.0, 28.0),
-                rect.width() - 66.0,
+                rect.width() - 66.0 - size_width,
                 &detail,
                 appearance::themed_font(ui.ctx(), appearance::STYLE_SMALL),
                 colors.dialogs_text_fg,
             );
+            if let Some(label) = size_label.as_ref() {
+                list_line_right(
+                    ui,
+                    rect.left_top() + vec2(58.0, 28.0),
+                    rect.width() - 66.0,
+                    label,
+                    appearance::themed_font(ui.ctx(), appearance::STYLE_SMALL),
+                    colors.dialogs_text_fg,
+                );
+            }
             if response
                 .on_hover_cursor(egui::CursorIcon::PointingHand)
                 .on_hover_text("Abrir esta mensagem no histórico")

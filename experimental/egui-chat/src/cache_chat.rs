@@ -3055,6 +3055,8 @@ impl PrivacyPane {
 }
 
 enum Update {
+        /// The RPC failed: mark the chat cooling down instead of retrying.
+        cooled: bool,
     PasscodeAvailable(bool),
     PasscodeManaged(Result<bool, String>),
     PhoneRequired,
@@ -7994,7 +7996,7 @@ fn online_worker(
                         Ok(rows) => rows,
                         Err(error) => {
                             eprintln!("[check-deleted] erro ({error:?}); ids={ids:?}");
-                            sink.publish(Update::CheckedDeleted { peer, found: Vec::new(), missing: Vec::new() });
+                            sink.publish(Update::CheckedDeleted { peer, found: Vec::new(), missing: Vec::new(), cooled: true });
                             return;
                         }
                     };
@@ -11470,6 +11472,10 @@ pub struct CacheChat {
     peer_onlines: HashMap<i64, Option<i32>>,
     peer_onlines_latest_request: HashMap<i64, u64>,
     peer_onlines_active_peer: Option<i64>,
+    /// Chats whose last `CheckDeleted` RPC failed (FLOOD_WAIT and friends):
+    /// repair retries only after the cooldown, otherwise it refires every
+    /// frame and keeps the session rate-limited.
+    deleted_cooldown: HashMap<i64, std::time::Instant>,
     peer_info_errors: HashMap<i64, String>,
     info_media_tab: SharedMediaTab,
     shared_media_pending: HashMap<(i64, SharedMediaTab), u64>,
@@ -12429,6 +12435,7 @@ impl CacheChat {
             peer_onlines: HashMap::new(),
             peer_onlines_latest_request: HashMap::new(),
             peer_onlines_active_peer: None,
+            deleted_cooldown: HashMap::new(),
             peer_info_errors: HashMap::new(),
             info_media_tab: SharedMediaTab::default(),
             shared_media_pending: HashMap::new(),

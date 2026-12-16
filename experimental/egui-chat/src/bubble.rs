@@ -674,6 +674,8 @@ struct VoiceMessage {
     title: Option<Arc<Galley>>,
     waveform: Vec<u8>,
     classic_voice: bool,
+    /// Bytes, shown next to the duration while unplayed, as tdesktop does.
+    file_size: i64,
 }
 
 #[derive(Clone)]
@@ -1674,27 +1676,41 @@ fn paint_voice_message(
                 pos2(left + bar_width * 0.5, center_y),
                 vec2(bar_width, bar_height),
             );
+            // tdesktop fades the LISTENED part to muted; the not-yet-played
+            // rest keeps the accent color until playback covers it.
             let progress_color = if (index as f32 + 0.5) / bars.len().max(1) as f32 <= fraction {
-                active
-            } else {
                 inactive
+            } else {
+                active
             };
             painter.rect_filled(rect, 1, progress_color);
         }
     }
-    painter.galley(
-        pos2(waveform_x, origin.y + 36.0),
-        painter.layout_no_wrap(
-            if voice.classic_voice && !audio.playing && position == 0.0 {
-                playback_time(duration)
-            } else {
-                format!("{} / {}", playback_time(position), playback_time(duration))
-            },
-            appearance::themed_font(painter.ctx(), appearance::STYLE_CAPTION),
-            active,
-        ),
+    let unplayed = voice.classic_voice && !audio.playing && position == 0.0;
+    let duration_text = if unplayed {
+        let size = if voice.file_size > 0 {
+            format!(", {}", crate::rich_text::format_file_size(voice.file_size))
+        } else {
+            String::new()
+        };
+        format!("{}{size}", playback_time(duration))
+    } else {
+        format!("{} / {}", playback_time(position), playback_time(duration))
+    };
+    let duration_galley = painter.layout_no_wrap(
+        duration_text,
+        appearance::themed_font(painter.ctx(), appearance::STYLE_CAPTION),
         active,
     );
+    painter.galley(pos2(waveform_x, origin.y + 36.0), duration_galley.clone(), active);
+    // tdesktop marks an unheard voice with a small dot after the label.
+    if unplayed {
+        let dot_center = pos2(
+            waveform_x + duration_galley.size().x + 10.0,
+            origin.y + 36.0,
+        );
+        painter.circle_filled(dot_center, 4.0, active);
+    }
     let speed_rect = (audio.available && (!voice.classic_voice || audio.playing || position > 0.0)).then(|| {
         Rect::from_min_size(pos2(origin.x + width - 46.0, origin.y + 32.0), vec2(46.0, 20.0))
     });
@@ -2210,6 +2226,7 @@ impl Bubble {
                     Vec::new()
                 },
                 classic_voice: row.kind == "voice" && !is_v2,
+                file_size: row.file_size,
             }
         });
 

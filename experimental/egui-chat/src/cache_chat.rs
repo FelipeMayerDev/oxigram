@@ -15,6 +15,7 @@ use raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
 use rustgram_core::store::chats::{self, DialogRow, MessageRow};
 use rustgram_core::{
     actions, chats as online,
+    forums,
     groups,
     privacy,
     proxy::ProxyConfig,
@@ -2437,6 +2438,7 @@ enum Request {
     SubmitLoginPassword(String),
     BackToPhone(PhoneLoginStage),
     Dialogs,
+    FetchStories,
     CacheSize,
     CacheUsage,
     ClearCache,
@@ -2660,6 +2662,7 @@ enum Request {
     MyAccount,
     GroupMembers(i64),
     BotCommands(i64),
+    ForumTopics(i64),
     SignOut,
     Page {
         peer: i64,
@@ -3213,6 +3216,8 @@ enum Update {
     LockFailed(String),
     LockUnavailable(String),
     Dialogs(Result<Vec<DialogRow>, String>),
+    /// Answer to `Request::FetchStories`: the sidebar stories bar rows.
+    StoriesBar(Result<Vec<actions::StoriesBarEntry>, String>),
     /// The chat's next unread mention was read; `None` when none is left.
     NextMention {
         peer: i64,
@@ -3243,6 +3248,7 @@ enum Update {
     GroupMembers(i64, Result<Vec<online::GroupMember>, String>),
     SendAsPeers(i64, Result<Vec<online::SendAsIdentity>, String>),
     BotCommands(i64, Result<Vec<(String, String)>, String>),
+    ForumTopics(i64, Result<forums::ForumTopicsPage, String>),
     Page {
         peer: i64,
         revision: u64,
@@ -6564,6 +6570,7 @@ fn worker(
                 | Request::NotificationPreferences(_)
                 | Request::ActiveChat(_)
                 | Request::SaveApiKeys(..)
+            | Request::FetchStories
             | Request::RequestCode(_)
                 | Request::QrLogin
                 | Request::SubmitLoginCode(_)
@@ -6614,6 +6621,7 @@ fn worker(
                 | Request::GroupMembers(_)
                 | Request::SendAs(_)
                 | Request::BotCommands(_)
+                | Request::ForumTopics(_)
                 | Request::Lock
                 | Request::Unlock(_)
                 | Request::ManagePasscode(_)
@@ -7310,6 +7318,10 @@ fn online_worker(
                     runtime.block_on(online::archived_unread_peers(&telegram)),
                 ));
             }
+            Request::FetchStories => {
+                let result = runtime.block_on(actions::stories_bar(&telegram));
+                sink.publish(Update::StoriesBar(result.map_err(live_error)));
+            }
             Request::Contacts => {
                 let contacts = runtime
                     .block_on(actions::contacts(&telegram))
@@ -7414,6 +7426,14 @@ fn online_worker(
                         .await
                         .map_err(live_error);
                     sink.publish(Update::PeerInfo(peer, info));
+                });
+            }
+            Request::ForumTopics(peer) => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let page = forums::forum_topics(&telegram, peer).await.map_err(live_error);
+                    sink.publish(Update::ForumTopics(peer, page));
                 });
             }
             Request::PeerOnlines(peer, request_id) => {
@@ -11668,6 +11688,8 @@ pub struct CacheChat {
     page_requests: Option<PageRequestSender>,
     updates: mpsc::Receiver<Update>,
     dialogs: Vec<DialogRow>,
+    /// Sidebar stories bar rows, newest story first (see `stories_bar_paint`).
+    stories_bar: Vec<actions::StoriesBarEntry>,
     /// Server-side unread chat count of the Archive folder.
     archived_unread_server: Option<i32>,
     dialog_typing: HashMap<i64, Vec<DialogTyping>>,
@@ -11724,6 +11746,9 @@ pub struct CacheChat {
     group_members: HashMap<i64, Vec<online::GroupMember>>,
     group_members_requested: HashSet<i64>,
     group_members_errors: HashMap<i64, String>,
+    forum_topics: HashMap<i64, forums::ForumTopicsPage>,
+    forum_topics_requested: HashSet<i64>,
+    forum_topics_errors: HashMap<i64, String>,
     send_as_identities: HashMap<i64, Vec<online::SendAsIdentity>>,
     send_as_requested: HashSet<i64>,
     send_as_errors: HashMap<i64, String>,
@@ -11927,6 +11952,7 @@ pub struct CacheChat {
     confirm_clear_cache: bool,
     message_text_size: crate::layout::MessageTextSize,
     auto_lock_duration: crate::layout::AutoLockDuration,
+    auto_download: crate::layout::AutoDownloadSettings,
     interface_scale: u32,
     interface_scale_preference: Option<u32>,
     night_mode: bool,
@@ -11942,6 +11968,7 @@ pub struct CacheChat {
     wallpaper_menu_open: bool,
     live: bool,
     info_open: bool,
+    topics_open: bool,
     shortcuts_open: bool,
     chat_menu_open: bool,
     info_menu_open: bool,
@@ -12647,6 +12674,7 @@ impl CacheChat {
         };
         if !synthetic_fixture {
             let _ = request.send(Request::Dialogs);
+            let _ = request.send(Request::FetchStories);
         }
         let (proxy_entries, active_proxy) =
             proxy_settings_ui::initial_proxy_settings(&preferences, proxy_settings_fixture);
@@ -12658,6 +12686,7 @@ impl CacheChat {
             page_requests,
             updates,
             dialogs: Vec::new(),
+            stories_bar: Vec::new(),
             archived_unread_server: None,
             dialog_typing: HashMap::new(),
             filtered: Vec::new(),
@@ -12707,6 +12736,9 @@ impl CacheChat {
             group_members: HashMap::new(),
             group_members_requested: HashSet::new(),
             group_members_errors: HashMap::new(),
+            forum_topics: HashMap::new(),
+            forum_topics_requested: HashSet::new(),
+            forum_topics_errors: HashMap::new(),
             send_as_identities: HashMap::new(),
             send_as_requested: HashSet::new(),
             send_as_errors: HashMap::new(),
@@ -12933,6 +12965,7 @@ impl CacheChat {
             confirm_clear_cache: false,
             message_text_size: preferences.message_text_size,
             auto_lock_duration,
+            auto_download: preferences.auto_download,
             interface_scale,
             interface_scale_preference,
             night_mode: preferences.night_mode,
@@ -12957,6 +12990,7 @@ impl CacheChat {
             shortcuts_open: false,
             chat_menu_open: false,
             info_menu_open: false,
+            topics_open: false,
             connected: false,
             connection_activity: if connection_status_fixture {
                 Some(ConnectionActivity::Updating)
@@ -16397,6 +16431,10 @@ impl CacheChat {
 
     fn request_dialogs(&mut self) -> bool {
         let sent = self.request.send(Request::Dialogs).is_ok();
+        // The stories bar rides along: it refetches whenever dialogs do.
+        if sent && self.live {
+            let _ = self.request.send(Request::FetchStories);
+        }
         if self.live {
             self.connection_activity = if sent {
                 Some(if self.connected {
@@ -16554,6 +16592,10 @@ impl CacheChat {
         self.group_members.clear();
         self.group_members_requested.clear();
         self.group_members_errors.clear();
+        self.forum_topics.clear();
+        self.forum_topics_requested.clear();
+        self.forum_topics_errors.clear();
+        self.topics_open = false;
         self.bot_commands.clear();
         self.bot_commands_requested.clear();
         self.bot_commands_errors.clear();
@@ -16980,6 +17022,7 @@ impl CacheChat {
                     self.connection_activity = None;
                     self.error = Some(err);
                 }
+                Update::StoriesBar(entries) => self.stories_bar = entries.unwrap_or_default(),
                 Update::NextMention { peer, result } => {
                     self.mention_loading = false;
                     let target = match result {
@@ -17225,6 +17268,15 @@ impl CacheChat {
                     }
                     Err(error) => {
                         self.group_members_errors.insert(peer, error);
+                    }
+                },
+                Update::ForumTopics(peer, result) => match result {
+                    Ok(page) => {
+                        self.forum_topics.insert(peer, page);
+                        self.forum_topics_errors.remove(&peer);
+                    }
+                    Err(error) => {
+                        self.forum_topics_errors.insert(peer, error);
                     }
                 },
                 Update::SendAsPeers(peer, result) => {
@@ -18491,6 +18543,11 @@ impl CacheChat {
                     && let Some(item) = progress.items.get_mut(item)
                 {
                     item.uploaded = bytes.min(item.total);
+                }
+            }
+            UiEvent::StoriesChanged => {
+                if self.live && self.connected {
+                    let _ = self.request.send(Request::FetchStories);
                 }
             }
             UiEvent::Typing {
@@ -22835,6 +22892,118 @@ impl CacheChat {
         }
     }
 
+    /// Modal listing the topics of the open forum chat.
+    fn forum_topics_window(&mut self, ctx: &egui::Context) {
+        if !self.topics_open {
+            return;
+        }
+        let Some(peer) = self.peer else {
+            self.topics_open = false;
+            return;
+        };
+        let Some(page) = self.forum_topics.get(&peer) else {
+            self.topics_open = false;
+            return;
+        };
+        if !page.forum {
+            self.topics_open = false;
+            return;
+        }
+        // Copied out before the closure so `self` stays free for it.
+        let rows: Vec<(bool, String, bool, i32)> = page
+            .topics
+            .iter()
+            .map(|topic| {
+                (
+                    topic.pinned,
+                    topic.title.clone(),
+                    topic.closed,
+                    topic.unread_count,
+                )
+            })
+            .collect();
+        let error = self.forum_topics_errors.get(&peer).cloned();
+        let theme = crate::theme::current(ctx);
+        let colors = theme.colors;
+        let modal = egui::Modal::new(egui::Id::unique("forum_topics")).show(ctx, |ui| {
+            ui.set_width(420.0);
+            ui.heading("Tópicos");
+            if let Some(error) = &error {
+                ui.colored_label(colors.attention_button_fg, error);
+            }
+            if rows.is_empty() {
+                ui.weak("Nenhum tópico.");
+            }
+            egui::ScrollArea::vertical()
+                .max_height(420.0)
+                .show(ui, |ui| {
+                    for (pinned, title, closed, unread) in &rows {
+                        ui.horizontal(|ui| {
+                            if *pinned {
+                                let (slot, _) = ui.allocate_exact_size(
+                                    vec2(18.0, ui.spacing().interact_size.y),
+                                    egui::Sense::hover(),
+                                );
+                                crate::icons::draw(
+                                    ui.painter(),
+                                    slot.center(),
+                                    Icon::Pin,
+                                    14.0,
+                                    colors.menu_icon_fg,
+                                );
+                            }
+                            let mut label = egui::RichText::new(title).color(if *closed {
+                                colors.dialogs_text_fg
+                            } else {
+                                colors.window_fg
+                            });
+                            if !closed {
+                                label = label.strong();
+                            }
+                            ui.add(
+                                egui::Label::new(label).wrap_mode(egui::TextWrapMode::Truncate),
+                            );
+                            if *closed {
+                                ui.weak("(fechado)");
+                            }
+                            if *unread > 0 {
+                                let text = if *unread > 999 {
+                                    "999+".to_owned()
+                                } else {
+                                    unread.to_string()
+                                };
+                                let (rect, _) = ui.allocate_at_least(
+                                    vec2(10.0 + 6.0 * text.len() as f32, 18.0),
+                                    egui::Sense::hover(),
+                                );
+                                ui.painter().rect_filled(
+                                    rect,
+                                    9.0,
+                                    colors.attention_button_fg.gamma_multiply(0.85),
+                                );
+                                ui.painter().text(
+                                    rect.center(),
+                                    Align2::CENTER_CENTER,
+                                    text,
+                                    appearance::themed_font(ui.ctx(), appearance::STYLE_SMALL),
+                                    colors.window_bg,
+                                );
+                            }
+                        });
+                    }
+                });
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Fechar").clicked() {
+                    ui.close();
+                }
+            });
+        });
+        if modal.should_close() {
+            self.topics_open = false;
+        }
+    }
+
     fn poll_composer_window(
         &mut self,
         ctx: &egui::Context,
@@ -23744,6 +23913,7 @@ impl CacheChat {
     }
 
     fn action_windows(&mut self, ctx: &egui::Context) {
+        self.forum_topics_window(ctx);
         self.schedule_message_window(ctx);
         self.scheduled_messages_window(ctx);
         self.group_creator_window(ctx);
@@ -26932,6 +27102,96 @@ impl CacheChat {
                                         .color(theme.colors.dialogs_text_fg),
                                     );
                                 });
+                            ui.add_space(14.0);
+                            egui::Frame::new()
+                                .fill(theme.colors.filter_input_inactive_bg)
+                                .stroke(egui::Stroke::new(1.0, theme.colors.border))
+                                .corner_radius(10)
+                                .inner_margin(egui::Margin::same(18))
+                                .show(ui, |ui| {
+                                    ui.label(
+                                        egui::RichText::new("Auto-download media")
+                                            .size(15.0)
+                                            .strong(),
+                                    );
+                                    ui.add_space(4.0);
+                                    ui.label(
+                                        egui::RichText::new(
+                                            "Download media up to the size limit without tapping it.",
+                                        )
+                                        .color(theme.colors.dialogs_text_fg),
+                                    );
+                                    ui.add_space(8.0);
+                                    notification_option(
+                                        ui,
+                                        &mut self.auto_download.photos,
+                                        "Photos",
+                                        "Download photos as soon as they appear on screen.",
+                                        theme.colors.dialogs_text_fg,
+                                    );
+                                    notification_option(
+                                        ui,
+                                        &mut self.auto_download.videos,
+                                        "Videos",
+                                        "Download videos (and GIFs) as soon as they appear on screen.",
+                                        theme.colors.dialogs_text_fg,
+                                    );
+                                    notification_option(
+                                        ui,
+                                        &mut self.auto_download.voices,
+                                        "Voice messages",
+                                        "Download voice notes and audio for instant playback.",
+                                        theme.colors.dialogs_text_fg,
+                                    );
+                                    notification_option(
+                                        ui,
+                                        &mut self.auto_download.files,
+                                        "Files",
+                                        "Download document attachments automatically.",
+                                        theme.colors.dialogs_text_fg,
+                                    );
+                                    ui.separator();
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            egui::RichText::new("Up to")
+                                                .color(theme.colors.dialogs_text_fg),
+                                        );
+                                        let limits = [1, 5, 10, 30, 50, 100, 0];
+                                        let selected = self.auto_download.limit_mb;
+                                        egui::ComboBox::from_id_salt("auto-download-limit")
+                                            .width(90.0)
+                                            .selected_text(if selected == 0 {
+                                                "No limit".to_owned()
+                                            } else {
+                                                format!("{selected} MB")
+                                            })
+                                            .show_ui(ui, |ui| {
+                                                for limit in limits {
+                                                    let label = if limit == 0 {
+                                                        "No limit".to_owned()
+                                                    } else {
+                                                        format!("{limit} MB")
+                                                    };
+                                                    if ui
+                                                        .selectable_label(
+                                                            selected == limit,
+                                                            label,
+                                                        )
+                                                        .clicked()
+                                                    {
+                                                        self.auto_download.limit_mb = limit;
+                                                    }
+                                                }
+                                            });
+                                    });
+                                    // FOLLOW-UP (gap M): the toggles above only
+                                    // feed `Preferences::auto_download`
+                                    // (`AutoDownloadSettings::allows`). Media is
+                                    // still fetched when a row renders
+                                    // (`Request::Image`, `Request::Audio`); a
+                                    // global prefetch pass over newly loaded
+                                    // pages consulting `allows` is next.
+                                });
                         } else if self.settings_proxy {
                             self.proxy_settings_contents(ui);
                         } else if self.settings_notifications {
@@ -29931,6 +30191,77 @@ impl CacheChat {
         }
     }
 
+    /// tdesktop's thin stories strip at the top of the chat list: circular
+    /// avatars with an accent ring while stories are unseen. Clicking opens
+    /// that peer's chat; a dedicated story viewer is a later gap.
+    fn stories_bar_paint(&mut self, ui: &mut Ui, theme: &crate::theme::Theme) {
+        if self.stories_bar.is_empty() {
+            return;
+        }
+        let entries = self.stories_bar.clone();
+        let colors = theme.colors;
+        let avatar = crate::visual_v2::WebV2Metrics::from_theme(theme).avatar_dialog;
+        let height = avatar + 18.0;
+        egui::ScrollArea::horizontal().show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for entry in &entries {
+                    let unseen = entry.max_story_id > entry.max_read_id;
+                    let (rect, _) = ui.allocate_exact_size(
+                        vec2(avatar + 8.0, height),
+                        egui::Sense::hover(),
+                    );
+                    let center = rect.center();
+                    let radius = avatar * 0.5;
+                    ui.painter_at(rect).circle_stroke(
+                        center,
+                        radius + 3.0,
+                        egui::Stroke::new(
+                            if unseen { 2.5 } else { 1.5 },
+                            if unseen {
+                                colors.dialogs_unread_bg
+                            } else {
+                                colors.placeholder_fg
+                            },
+                        ),
+                    );
+                    let texture = if entry.photo != 0 {
+                        self.request_avatar_photo(entry.peer, entry.photo)
+                    } else {
+                        None
+                    };
+                    match texture {
+                        Some(texture) => {
+                            let area = Rect::from_center_size(center, vec2(avatar, avatar));
+                            egui::Image::new((texture.id(), area.size()))
+                                .corner_radius(radius.round() as u8)
+                                .paint_at(ui, area);
+                        }
+                        None => appearance::draw_initials_avatar(
+                            &ui.painter_at(rect),
+                            center,
+                            radius,
+                            entry.peer,
+                            &entry.name,
+                        ),
+                    }
+                    if ui.interact(
+                        rect,
+                        ui.make_persistent_id(("stories-bar", entry.peer)),
+                        egui::Sense::click(),
+                    )
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(&entry.name)
+                    .clicked()
+                    {
+                        self.open(entry.peer);
+                    }
+                }
+            });
+        });
+    }
+
     /// Visual v2 (Telegram Web K `rounded-sections`) sidebar:
     /// `56px` header (`40×40` circular hamburger + `44px` search pill),
     /// folder tabs, `8px`-inset `72px` rounded-`16px` chat rows (`54×54` avatar,
@@ -29943,6 +30274,7 @@ impl CacheChat {
         let v2_metrics = crate::visual_v2::WebV2Metrics::from_theme(&theme);
         let sidebar_rect = ui.max_rect();
 
+        self.stories_bar_paint(ui, &theme);
         self.chats_v2_header(ui, &theme, &v2_metrics);
         self.chats_v2_folder_tabs(ui, &theme);
         self.chats_v2_archived_row(ui, &theme, &v2_metrics);
@@ -32203,6 +32535,18 @@ impl CacheChat {
             ctx.request_repaint();
             ui.set_opacity(0.35 + 0.65 * crate::motion::ease(t));
         }
+        // Forum chats list their topics; one probe per open chat tells the
+        // header whether to show the topics button.
+        if self.connected
+            && let Some(peer) = self.peer
+            && self
+                .dialogs
+                .iter()
+                .any(|row| row.id == peer && matches!(row.kind.as_str(), "group" | "supergroup"))
+            && self.forum_topics_requested.insert(peer)
+        {
+            let _ = self.request.send(Request::ForumTopics(peer));
+        }
         self.conversation(ui, show_back, can_open_info);
     }
 
@@ -32860,6 +33204,30 @@ impl CacheChat {
                     "Chamadas ainda não são suportadas",
                 );
                 right_edge = call_rect.left() - 2.0;
+            }
+            if let Some(dialog) = selected_dialog.as_ref()
+                && self.forum_topics.get(&dialog.id).is_some_and(|page| page.forum)
+            {
+                let topics_rect =
+                    Rect::from_min_size(pos2(right_edge - btn_size, btn_y), vec2(btn_size, btn_size));
+                if appearance::on_hover_text(
+                    icon_button(
+                        ui,
+                        topics_rect,
+                        "chat-topics",
+                        Icon::Menu,
+                        colors.menu_icon_fg,
+                        true,
+                    ),
+                    "Tópicos",
+                )
+                .clicked()
+                {
+                    // Re-fetch on open; the response overwrites the cached page.
+                    self.forum_topics_requested.remove(&dialog.id);
+                    self.topics_open = true;
+                }
+                right_edge = topics_rect.left() - 2.0;
             }
             let search_rect = Rect::from_min_size(
                 pos2(right_edge - btn_size, btn_y),
@@ -38639,6 +39007,7 @@ impl eframe::App for CacheChat {
                 autostart: self.autostart,
                 shortcut_bindings: self.shortcut_bindings.clone(),
                 auto_lock_duration: self.auto_lock_duration,
+                auto_download: self.auto_download,
             },
         );
         eframe::set_value(storage, SEARCH_RECENTS_KEY, &self.global_recents);

@@ -2356,6 +2356,133 @@ pub async fn import_contact(
     })
 }
 
+/// One peer row of the sidebar stories bar: their newest story against the
+/// highest one already read on any device.
+#[derive(Clone)]
+pub struct StoriesBarEntry {
+    pub peer: i64,
+    pub name: String,
+    /// `0` when the peer has no avatar photo yet.
+    pub photo: i64,
+    /// Highest live story id; stories above `max_read_id` are unseen.
+    pub max_story_id: i32,
+    pub max_read_id: i32,
+}
+
+/// The sidebar stories bar: peers with stories, newest story first, from
+/// `stories.getAllStories`. Read state changes arrive as
+/// [`crate::updates::UiEvent::StoriesChanged`], which refetches this.
+pub async fn stories_bar(tg: &Telegram) -> Result<Vec<StoriesBarEntry>, UiError> {
+    use grammers_session::{Session, types::{PeerId, PeerInfo}};
+
+    let handles = tg.handles().await?;
+    let request = tl::functions::stories::GetAllStories {
+        next: false,
+        hidden: false,
+        state: None,
+    };
+    let tl::enums::stories::AllStories::Stories(all) = handles.client.invoke(&request).await?
+    else {
+        return Ok(Vec::new());
+    };
+    handles
+        .session
+        .cache_peers(
+            all.users
+                .iter()
+                .cloned()
+                .map(PeerInfo::from)
+                .chain(all.chats.iter().cloned().map(PeerInfo::from))
+                .collect(),
+        )
+        .await
+        .map_err(UiError::internal)?;
+
+    // Both maps are a handful of rows; a linear scan beats a HashMap here.
+    let mut rows: Vec<(StoriesBarEntry, i32)> = Vec::new();
+    for wrapped in all.peer_stories {
+        let stories = match wrapped {
+            tl::enums::PeerStories::Stories(stories) => stories,
+        };
+        let peer_id = chats::dialog_id(PeerId::from(&stories.peer));
+        let newest = stories
+            .stories
+            .iter()
+            .filter_map(|story| match story {
+                tl::enums::StoryItem::Item(item) => Some(item.date),
+                tl::enums::StoryItem::Skipped(item) => Some(item.date),
+                tl::enums::StoryItem::Deleted(_) => None,
+            })
+            .max()
+            .unwrap_or(0);
+        if newest == 0 {
+            continue;
+        }
+        let (name, photo) = match &stories.peer {
+            tl::enums::Peer::User(user_id) => all
+                .users
+                .iter()
+                .find_map(|user| match user {
+                    tl::enums::User::User(user) if user.id == user_id.user_id => {
+                        let name = [user.first_name.as_deref(), user.last_name.as_deref()]
+                            .into_iter()
+                            .flatten()
+                            .filter(|part| !part.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let photo = match &user.photo {
+                            Some(tl::enums::UserProfilePhoto::Photo(photo)) => photo.photo_id,
+                            _ => 0,
+                        };
+                        Some((name, photo))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default(),
+            tl::enums::Peer::Chat(chat_id) => all
+                .chats
+                .iter()
+                .find_map(|chat| match chat {
+                    tl::enums::Chat::Chat(chat) if chat.id == chat_id.chat_id => Some((
+                        chat.title.clone(),
+                        match &chat.photo {
+                            tl::enums::ChatPhoto::Photo(photo) => photo.photo_id,
+                            _ => 0,
+                        },
+                    )),
+                    _ => None,
+                })
+                .unwrap_or_default(),
+            tl::enums::Peer::Channel(_) => all
+                .chats
+                .iter()
+                .find_map(|chat| match chat {
+                    tl::enums::Chat::Channel(channel) => Some((
+                        channel.title.clone(),
+                        match &channel.photo {
+                            tl::enums::ChatPhoto::Photo(photo) => photo.photo_id,
+                            _ => 0,
+                        },
+                    )),
+                    _ => None,
+                })
+                .unwrap_or_default(),
+        };
+        rows.push((
+            StoriesBarEntry {
+                peer: peer_id,
+                name,
+                photo,
+                max_story_id: stories.stories.iter().map(|s| s.id()).max().unwrap_or(0),
+                max_read_id: stories.max_read_id.unwrap_or(0),
+            },
+            newest,
+        ));
+    }
+    rows.sort_by(|a, b| b.1.cmp(&a.1));
+    Ok(rows.into_iter().map(|(entry, _)| entry).collect())
+}
+
 #[cfg(test)]
 mod account_contacts_tests {
     use super::{is_valid_username, json_number, normalize_contact_phone, tl};

@@ -155,6 +155,9 @@ pub enum UiEvent {
         peer_id: i64,
         presence: Presence,
     },
+    /// A peer posted a story or one was read: the sidebar stories bar
+    /// refetches.
+    StoriesChanged,
 }
 
 /// Where events go: the window's queue.
@@ -710,6 +713,8 @@ fn raw_event(db: &Db, ui: &UiSink, update: tl::enums::Update) -> Option<UiEvent>
             peer_id: chats::dialog_id(PeerId::user(status.user_id)?),
             presence: chats::presence(&status.status),
         }),
+        // A peer posted a story or its read cursor moved: the bar refetches.
+        U::Story(_) | U::ReadStories(_) => Some(UiEvent::StoriesChanged),
         _ => None,
     }
 }

@@ -7,6 +7,7 @@ pub mod actions;
 pub mod chats;
 pub mod config;
 pub mod error;
+pub mod forums;
 pub mod groups;
 pub mod i18n;
 pub mod login;

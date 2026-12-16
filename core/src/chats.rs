@@ -1988,6 +1988,12 @@ pub async fn desktop_group_onlines(
         let tl::enums::ChatFull::ChannelFull(full) = full.full_chat else {
             return Ok(None);
         };
+        // tdesktop's "N online" is the server-computed online_count from the
+        // full channel info; participant statuses arrive stale, so counting
+        // them here drifts from the official client. Shown raw like tdesktop.
+        if let Some(online) = full.online_count.filter(|count| *count > 0) {
+            return Ok(Some(online));
+        }
         if !full.can_view_participants
             || full
                 .participants_count

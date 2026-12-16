@@ -3106,8 +3106,9 @@ enum Update {
         peer: i64,
         found: Vec<(i32, MessageRow)>,
         missing: Vec<i32>,
-        /// The RPC failed: mark the chat cooling down instead of retrying.
-        cooled: bool,
+    /// The RPC failed: seconds the repair must wait (Telegram's FLOOD_WAIT,
+    /// or a floor) before retrying. 0 when the check succeeded.
+    cool_seconds: u32,
     },
     PasscodeAvailable(bool),
     PasscodeManaged(Result<bool, String>),
@@ -8061,7 +8062,8 @@ fn online_worker(
                         Ok(rows) => rows,
                         Err(error) => {
                             eprintln!("[check-deleted] erro ({error:?}); ids={ids:?}");
-                            sink.publish(Update::CheckedDeleted { peer, found: Vec::new(), missing: Vec::new(), cooled: true });
+                            let wait = error.wait_seconds.unwrap_or(0);
+                            sink.publish(Update::CheckedDeleted { peer, found: Vec::new(), missing: Vec::new(), cool_seconds: wait });
                             return;
                         }
                     };
@@ -8072,7 +8074,7 @@ fn online_worker(
                     let found_ids: Vec<i32> = found.iter().map(|(id, _)| *id).collect();
                     let missing: Vec<i32> =
                         ids.iter().filter(|id| !found_ids.contains(id)).copied().collect();
-                    sink.publish(Update::CheckedDeleted { peer, found, missing, cooled: false });
+                    sink.publish(Update::CheckedDeleted { peer, found, missing, cool_seconds: 0 });
                 });
             }
             Request::DiscussionRoot { peer, id } => {
@@ -11582,7 +11584,9 @@ pub struct CacheChat {
     /// Chats whose last `CheckDeleted` RPC failed (FLOOD_WAIT and friends):
     /// repair retries only after the cooldown, otherwise it refires every
     /// frame and keeps the session rate-limited.
-    deleted_cooldown: HashMap<i64, std::time::Instant>,
+    /// Peer → (cooldown started at, cooldown seconds). Repeated failures
+    /// double the window; a FLOOD_WAIT pins it to Telegram's wait.
+    deleted_cooldown: HashMap<i64, (std::time::Instant, u64)>,
     peer_info_errors: HashMap<i64, String>,
     info_media_tab: SharedMediaTab,
     shared_media_pending: HashMap<(i64, SharedMediaTab), u64>,
@@ -17455,9 +17459,15 @@ impl CacheChat {
                         self.error = Some(error);
                     }
                 },
-                Update::CheckedDeleted { peer, found, missing, cooled } if self.peer == Some(peer) => {
-                    if cooled {
-                        self.deleted_cooldown.insert(peer, std::time::Instant::now());
+                Update::CheckedDeleted { peer, found, missing, cool_seconds } if self.peer == Some(peer) => {
+                    if cool_seconds > 0 {
+                        let base = self
+                            .deleted_cooldown
+                            .get(&peer)
+                            .map_or(60, |(_, secs)| *secs);
+                        let secs = base.min(600).saturating_mul(2).max(60).max(u64::from(cool_seconds) + 5);
+                        self.deleted_cooldown
+                            .insert(peer, (std::time::Instant::now(), secs));
                     }
                     for id in &missing {
                         if let Some(entry) = self.deleted_ids.get_mut(&peer) {
@@ -34820,7 +34830,9 @@ impl CacheChat {
             let cooled = self
                 .deleted_cooldown
                 .get(&peer)
-                .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(60));
+                .is_some_and(|(at, secs)| {
+                    at.elapsed() < std::time::Duration::from_secs(*secs)
+                });
             if !ids.is_empty() && !cooled {
                 self.request.send(Request::CheckDeleted { peer, ids });
             }

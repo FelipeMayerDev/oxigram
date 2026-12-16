@@ -1976,11 +1976,14 @@ impl Bubble {
             } else {
                 colors.msg_in_reply_bar_color
             };
-            let reply_thumb_sticker = target.is_some_and(|t| t.kind == "sticker");
-            let reply_thumb = target.is_some_and(|t| {
-                (t.kind == "sticker" && !is_v2)
-                    || (t.kind != "sticker" && t.image_w > 0 && t.image_h > 0)
-            });
+            let reply_thumb_sticker =
+                !deleted_target && target.is_some_and(|t| t.kind == "sticker");
+            // tdesktop shows no media preview on a deleted original.
+            let reply_thumb = !deleted_target
+                && target.is_some_and(|t| {
+                    (t.kind == "sticker" && !is_v2)
+                        || (t.kind != "sticker" && t.image_w > 0 && t.image_h > 0)
+                });
             let name = target
                 .map(|t| {
                     if t.sender_name.is_empty() {

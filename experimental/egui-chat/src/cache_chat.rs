@@ -1208,24 +1208,6 @@ enum ChatSearchFilter {
 }
 
 impl ChatSearchFilter {
-    const ALL: [Self; 5] = [
-        Self::All,
-        Self::Text,
-        Self::Media,
-        Self::Links,
-        Self::Files,
-    ];
-
-    fn label(self) -> &'static str {
-        match self {
-            Self::All => "Todos",
-            Self::Text => "Texto",
-            Self::Media => "Mídia",
-            Self::Links => "Links",
-            Self::Files => "Arquivos",
-        }
-    }
-
     fn matches(self, row: &MessageRow) -> bool {
         match self {
             Self::All => true,
@@ -9632,37 +9614,6 @@ fn list_line_highlighted(
     ui.painter().galley(start, galley, color);
 }
 
-/// A small square chevron button, as in tdesktop's search "N of M" bar.
-fn chevron_button(ui: &mut Ui, up: bool) -> bool {
-    let (rect, response) = ui.allocate_exact_size(vec2(24.0, 22.0), egui::Sense::click());
-    let colors = crate::theme::current(ui.ctx()).colors;
-    let color = if response.hovered() {
-        ui.painter().rect_filled(rect, 4, colors.dialogs_bg_over);
-        colors.window_active_text_fg
-    } else {
-        colors.menu_icon_fg
-    };
-    let center = rect.center();
-    let (apex, left, right) = if up {
-        (
-            pos2(center.x, center.y - 3.0),
-            pos2(center.x - 4.5, center.y + 3.0),
-            pos2(center.x + 4.5, center.y + 3.0),
-        )
-    } else {
-        (
-            pos2(center.x, center.y + 3.0),
-            pos2(center.x - 4.5, center.y - 3.0),
-            pos2(center.x + 4.5, center.y - 3.0),
-        )
-    };
-    let stroke = egui::Stroke::new(1.6, color);
-    ui.painter().line_segment([left, apex], stroke);
-    ui.painter().line_segment([apex, right], stroke);
-    response
-        .on_hover_cursor(egui::CursorIcon::PointingHand)
-        .clicked()
-}
 
 fn drawer_row(
     ui: &mut Ui,
@@ -14936,7 +14887,10 @@ impl CacheChat {
     }
 
     /// Every occurrence of the current query in the fetched results, as
-    /// (message id, occurrence in that message), oldest last.
+    /// (message id, occurrence in that message), oldest last. A result whose
+    /// text does not contain the query verbatim (e.g. the hit is inside a
+    /// link URL) still counts as one match, so the counter and the chevrons
+    /// can cycle through every fetched row.
     fn search_match_list(&self) -> Vec<(i32, usize)> {
         let query = self.message_query.trim();
         if query.is_empty() {
@@ -14948,8 +14902,14 @@ impl CacheChat {
             .iter()
             .filter(|row| self.search_filter.matches(row))
         {
-            for (ordinal, _) in search_match_ranges(&row.text, query).into_iter().enumerate() {
-                matches.push((row.id, ordinal));
+            let mut ordinals = search_match_ranges(&row.text, query)
+                .into_iter()
+                .enumerate();
+            match ordinals.next() {
+                Some((ordinal, _)) => matches.push((row.id, ordinal)),
+                // The server matched this row somewhere outside `row.text`;
+                // keep it cycleable instead of showing a bogus "0 de 0".
+                None => matches.push((row.id, 0)),
             }
         }
         matches
@@ -19372,7 +19332,7 @@ impl CacheChat {
         // composer: a printable key focuses the editor and lands the text.
         // Only when no other field owns the keyboard (search, dialogs) and
         // the editor itself is not focused, or the TextEdit would double it.
-        if !editing && self.search.is_empty() {
+        if !editing && self.search.is_empty() && !self.search_open {
             let typed: String = ui.input(|input| {
                 input
                     .events
@@ -23111,141 +23071,6 @@ impl CacheChat {
         self.scheduled_messages_window(ctx);
         self.group_creator_window(ctx);
         self.channel_creator_window(ctx);
-        if self.search_open
-            && let Some(peer) = self.peer
-        {
-            let theme = crate::theme::current(ctx);
-            let colors = theme.colors;
-            let mut open = true;
-            let mut jumped = None;
-            let mut stepped = None;
-            egui::Window::new("Buscar na conversa")
-                .default_width(400.0)
-                .open(&mut open)
-                .show(ctx, |ui| {
-                    let query = self.message_query.trim().to_owned();
-                    if !self.search_results.is_empty() {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
-                            for chip in ChatSearchFilter::ALL {
-                                let selected = self.search_filter == chip;
-                                let count = self
-                                    .search_results
-                                    .iter()
-                                    .filter(|row| chip.matches(row))
-                                    .count();
-                                let text = if chip == ChatSearchFilter::All || count == 0 {
-                                    chip.label().to_owned()
-                                } else {
-                                    format!("{} ({count})", chip.label())
-                                };
-                                let button = egui::Button::new(
-                                    egui::RichText::new(text)
-                                        .size(theme.typography.small)
-                                        .color(if selected {
-                                            colors.window_active_text_fg
-                                        } else {
-                                            colors.window_fg
-                                        }),
-                                )
-                                .fill(if selected {
-                                    colors.dialogs_bg_active
-                                } else {
-                                    colors.filter_input_inactive_bg
-                                })
-                                .corner_radius(12.0);
-                                if ui.add(button).clicked() && self.search_filter != chip {
-                                    self.search_filter = chip;
-                                    self.search_active = None;
-                                }
-                            }
-                        });
-                        ui.add_space(4.0);
-                    }
-                    if !query.is_empty() {
-                        // "N of M" over every occurrence in the results.
-                        let matches = self.search_match_list();
-                        let total = matches.len();
-                        let current = self
-                            .search_active
-                            .and_then(|active| matches.iter().position(|m| *m == active))
-                            .map(|index| index + 1);
-                        ui.horizontal(|ui| {
-                            ui.label(match (current, total) {
-                                (Some(current), total) if total > 0 => {
-                                    format!("{current} de {total}")
-                                }
-                                _ => if total > 0 { format!("de {total}") } else { "0 de 0".to_owned() },
-                            });
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if chevron_button(ui, false) {
-                                    stepped = Some(1);
-                                }
-                                if chevron_button(ui, true) {
-                                    stepped = Some(-1);
-                                }
-                                if self.search_pending {
-                                    ui.spinner();
-                                }
-                            });
-                        });
-                    } else {
-                        let ready = !self.search_pending;
-                        if ui.add_enabled(ready, egui::Button::new("Buscar")).clicked() {
-                            self.submit_message_search(peer);
-                        }
-                        if self.search_pending {
-                            ui.spinner();
-                        }
-                    }
-                    egui::ScrollArea::vertical()
-                        .max_height(300.0)
-                        .show(ui, |ui| {
-                            let mut visible = 0usize;
-                            for row in self
-                                .search_results
-                                .iter()
-                                .filter(|row| self.search_filter.matches(row))
-                            {
-                                visible += 1;
-                                let masked = chats::mask_spoilers(&row.text, &row.entities);
-                                let excerpt: String = masked.chars().take(120).collect();
-                                let active =
-                                    self.search_active.is_some_and(|(id, _)| id == row.id);
-                                let label = egui::RichText::new(format!(
-                                    "{}  {excerpt}",
-                                    local_time(row.date)
-                                ))
-                                .color(if active { colors.window_active_text_fg } else { colors.window_fg });
-                                if ui
-                                    .add(egui::Button::new(label).fill(if active {
-                                        colors.dialogs_bg_active
-                                    } else {
-                                        Color32::TRANSPARENT
-                                    }))
-                                    .clicked()
-                                {
-                                    jumped = Some(row.id);
-                                }
-                            }
-                            if visible == 0 && !self.search_results.is_empty() {
-                                ui.weak("Nenhum resultado para este filtro.");
-                            }
-                        });
-                });
-            if open {
-                self.search_open = true;
-            } else {
-                self.cancel_message_search();
-            }
-            if let Some(step) = stepped {
-                self.goto_search_match(step, ctx);
-            }
-            if let Some(id) = jumped {
-                self.search_active = Some((id, 0));
-                self.navigate_to_message(peer, id, ctx);
-            }
-        }
         if let Some(confirm) = self.confirm_delete.clone() {
             let ConfirmDelete {
                 peer,
@@ -32501,8 +32326,9 @@ impl CacheChat {
                     self.cancel_message_search();
                     edit.surrender_focus();
                 }
-                if edit.lost_focus()
-                    && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                if ui.input(|input| input.key_pressed(egui::Key::Enter))
+                    && (edit.has_focus()
+                        || ui.ctx().memory(|memory| memory.focused().is_none()))
                     && let Some(peer) = self.peer
                 {
                     let shift = ui.input(|input| input.modifiers.shift);
@@ -32515,6 +32341,9 @@ impl CacheChat {
                     } else if !query.is_empty() {
                         self.submit_message_search(peer);
                     }
+                    // tdesktop keeps the caret in the search field after
+                    // Enter; without this the composer steals the keyboard.
+                    edit.request_focus();
                 }
                 if icon_button(
                     ui,
@@ -34207,8 +34036,9 @@ impl CacheChat {
                     self.cancel_message_search();
                     edit.surrender_focus();
                 }
-                if edit.lost_focus()
-                    && ui.input(|input| input.key_pressed(egui::Key::Enter))
+                if ui.input(|input| input.key_pressed(egui::Key::Enter))
+                    && (edit.has_focus()
+                        || ui.ctx().memory(|memory| memory.focused().is_none()))
                     && let Some(peer) = self.peer
                 {
                     // Enter searches a new query and steps through an old one;
@@ -34223,6 +34053,9 @@ impl CacheChat {
                     } else if !query.is_empty() {
                         self.submit_message_search(peer);
                     }
+                    // tdesktop keeps the caret in the search field after
+                    // Enter; without this the composer steals the keyboard.
+                    edit.request_focus();
                 }
                 if icon_button(
                     ui,
@@ -37486,8 +37319,21 @@ impl eframe::App for CacheChat {
             && !self.contacts_open
             && self.peer.is_some()
             && self.consume_shortcut(ui.ctx(), crate::shortcuts::ShortcutAction::SearchInChat);
-        if search_in_chat {
-            self.open_message_search();
+        // tdesktop closes the in-chat search on Esc no matter which widget
+        // owns the keyboard; the field-level handler only sees Esc while the
+        // field itself is focused.
+        if search_in_chat
+            || (can_use_global_shortcut
+                && self.search_open
+                && self.peer.is_some()
+                && ui.input(|input| input.key_pressed(egui::Key::Escape)))
+        {
+            if self.search_open {
+                self.cancel_message_search();
+            }
+            if !search_in_chat {
+                self.open_message_search();
+            }
         }
         let can_navigate_chat = can_use_global_shortcut;
         let previous_chat = can_navigate_chat

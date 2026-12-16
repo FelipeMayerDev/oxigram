@@ -33787,43 +33787,22 @@ impl CacheChat {
             } else {
                 match selected_dialog.as_ref().map(|row| row.kind.as_str()) {
                     Some(kind @ ("group" | "supergroup" | "channel")) => {
-                        // tdesktop appends the participant count when known.
-                        let is_group = selected_dialog.as_ref().is_some_and(|row| {
-                            dialog_has_group_members(row, self.peer_info.get(&row.id))
-                        });
-                        let label = if kind == "channel" && !is_group {
-                            ("Canal", "inscritos")
-                        } else {
-                            ("Grupo", "participantes")
-                        };
-                        let members = selected_dialog
+                        // Same "13 membros, 2 online" shape the v2 header
+                        // and tdesktop use; "Grupo"/"Canal" while unknown.
+                        let info = selected_dialog
                             .as_ref()
-                            .and_then(|row| self.peer_info.get(&row.id))
-                            .and_then(|info| info.members);
-                        match members {
-                            Some(members) => {
-                                let online = selected_dialog
-                                    .as_ref()
-                                    .filter(|row| dialog_has_group_members(
-                                        row,
-                                        self.peer_info.get(&row.id),
-                                    ))
-                                    .and_then(|row| self.peer_onlines.get(&row.id).copied().flatten());
-                                match online {
-                                    Some(online) => {
-                                        format!("{} · {members} {} · {online} online", label.0, label.1)
-                                    }
-                                    None => format!("{} · {members} {}", label.0, label.1),
-                                }
-                            }
-                            None => selected_dialog
+                            .and_then(|row| self.peer_info.get(&row.id));
+                        member_subtitle(
+                            if info.is_some_and(|info| info.is_group) {
+                                "supergroup"
+                            } else {
+                                kind
+                            },
+                            info.and_then(|info| info.members),
+                            selected_dialog
                                 .as_ref()
-                                .filter(|row| is_group && self.peer_onlines.contains_key(&row.id))
-                                .and_then(|row| self.peer_onlines.get(&row.id).copied().flatten())
-                                .map_or_else(|| label.0.to_owned(), |online| {
-                                    format!("{} · {online} online", label.0)
-                                }),
-                        }
+                                .and_then(|row| self.peer_onlines.get(&row.id).copied().flatten()),
+                        )
                     }
                     Some("bot") => "Bot".to_owned(),
                     // tdesktop: a hidden last-seen reads as "last seen a long

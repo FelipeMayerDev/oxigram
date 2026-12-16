@@ -33,7 +33,10 @@ use crate::photo_menu;
 mod proxy_settings_ui;
 
 const PAGE_SIZE: usize = 80;
-const THUMB_LIMIT: usize = 48;
+/// Decoded picture textures kept in memory (LRU). 48 forced re-decodes
+/// (and placeholder flashes) after short scrolls; 512 keeps a long
+/// session of chat switches fully warm, like tdesktop's media cache.
+const THUMB_LIMIT: usize = 512;
 const THUMB_IN_FLIGHT: usize = 16;
 // 3.3 / 1.35 scales the measured 40px Wayland wheel step to about 98px.
 const MESSAGE_HISTORY_WHEEL_SCROLL_MULTIPLIER: f32 = 3.3;

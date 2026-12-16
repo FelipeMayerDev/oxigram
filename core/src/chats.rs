@@ -1123,6 +1123,10 @@ pub async fn messages_by_id(
     for chunk in ids.chunks(100) {
         let found = handles.client.get_messages_by_id(peer, chunk).await?;
         for (id, message) in chunk.iter().zip(found) {
+            // Deleted messages come back as `MessageEmpty` stubs; callers use
+            // `None` to mean "gone", so never surface them as rows.
+            let message =
+                message.filter(|m| !matches!(m.raw, tl::enums::Message::Empty(_)));
             out.push((*id, message.map(|m| message_row(&m, peer_id))));
         }
     }

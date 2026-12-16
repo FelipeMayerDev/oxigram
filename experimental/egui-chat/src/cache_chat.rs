@@ -2374,6 +2374,12 @@ impl Drop for PageRequestReceiver {
 pub(crate) mod mcp;
 
 enum Request {
+    /// Resolves reply targets missing from the local store: found rows come
+    /// back as messages, absent ids as deleted.
+    CheckDeleted {
+        peer: i64,
+        ids: Vec<i32>,
+    },
     Mcp(mcp::Call),
     Lock,
     Unlock(PasscodeSecret),
@@ -3081,8 +3087,15 @@ impl PrivacyPane {
 }
 
 enum Update {
+    /// Answer to `Request::CheckDeleted`: fetched reply targets and ids the
+    /// server no longer has.
+    CheckedDeleted {
+        peer: i64,
+        found: Vec<(i32, MessageRow)>,
+        missing: Vec<i32>,
         /// The RPC failed: mark the chat cooling down instead of retrying.
         cooled: bool,
+    },
     PasscodeAvailable(bool),
     PasscodeManaged(Result<bool, String>),
     PhoneRequired,
@@ -6497,6 +6510,7 @@ fn worker(
                 | Request::ManagePasscode(_)
                 | Request::SetProxy(_)
                 | Request::SignOut
+                | Request::CheckDeleted { .. }
                 | Request::Discussion { .. }
                 | Request::DiscussionRoot { .. }
                 | Request::PollVote { .. }
@@ -8021,6 +8035,10 @@ fn online_worker(
                     sink.publish(Update::Discussion { peer, result });
                 });
             }
+            Request::CheckDeleted { peer, ids } => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
                     // An RPC failure must NOT read as "all deleted": publish no
                     // missing ids so the repair retries another frame.
                     let rows = online::messages_by_id(&telegram, peer, &ids).await;
@@ -8032,6 +8050,16 @@ fn online_worker(
                             return;
                         }
                     };
+                    let found: Vec<(i32, MessageRow)> = rows
+                        .into_iter()
+                        .filter_map(|(found, row)| row.map(|r| (found, r)))
+                        .collect();
+                    let found_ids: Vec<i32> = found.iter().map(|(id, _)| *id).collect();
+                    let missing: Vec<i32> =
+                        ids.iter().filter(|id| !found_ids.contains(id)).copied().collect();
+                    sink.publish(Update::CheckedDeleted { peer, found, missing, cooled: false });
+                });
+            }
             Request::DiscussionRoot { peer, id } => {
                 let sink = sink.clone();
                 let telegram = telegram.clone();
@@ -11531,6 +11559,11 @@ pub struct CacheChat {
     peer_onlines: HashMap<i64, Option<i32>>,
     peer_onlines_latest_request: HashMap<i64, u64>,
     peer_onlines_active_peer: Option<i64>,
+    /// Messages known deleted, per chat: replies to them label the chip
+    /// "Mensagem apagada" instead of a generic fallback.
+    deleted_ids: HashMap<i64, std::collections::HashSet<i32>>,
+    /// Reply ids already sent to `CheckDeleted`, per chat.
+    deleted_pending: std::collections::HashSet<(i64, i32)>,
     /// Chats whose last `CheckDeleted` RPC failed (FLOOD_WAIT and friends):
     /// repair retries only after the cooldown, otherwise it refires every
     /// frame and keeps the session rate-limited.
@@ -12511,6 +12544,8 @@ impl CacheChat {
             peer_onlines: HashMap::new(),
             peer_onlines_latest_request: HashMap::new(),
             peer_onlines_active_peer: None,
+            deleted_ids: HashMap::new(),
+            deleted_pending: std::collections::HashSet::new(),
             deleted_cooldown: HashMap::new(),
             peer_info_errors: HashMap::new(),
             info_media_tab: SharedMediaTab::default(),
@@ -14297,6 +14332,99 @@ impl CacheChat {
     }
 
     /// tdesktop's recent searches, shown while the query is empty.
+    /// tdesktop's "Frequent contacts": the first dialogs of the list as an
+    /// avatar strip; clicking one opens the chat straight away.
+    fn global_frequent_section(&mut self, ui: &mut Ui) {
+        let dialogs: Vec<DialogRow> = self
+            .dialogs
+            .iter()
+            .filter(|dialog| !dialog.archived && dialog.kind != "saved")
+            .take(12)
+            .cloned()
+            .collect();
+        if dialogs.is_empty() {
+            return;
+        }
+        let theme = crate::theme::current(ui.ctx());
+        let colors = theme.colors;
+        ui.add_space(14.0);
+        ui.weak("Contatos frequentes");
+        ui.add_space(6.0);
+        let cell = 68.0;
+        let avatar_size = 54.0;
+        let mut opened = None;
+        egui::ScrollArea::horizontal()
+            .id_salt("frequent-contacts")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
+                    for dialog in &dialogs {
+                        let (rect, response) = ui.allocate_exact_size(
+                            vec2(cell, cell + 16.0),
+                            egui::Sense::click(),
+                        );
+                        if response.hovered() {
+                            ui.painter().rect_filled(
+                                rect,
+                                theme.metrics.popup_radius,
+                                colors.dialogs_bg_over,
+                            );
+                        }
+                        let center = pos2(rect.center().x, rect.top() + avatar_size * 0.5 + 4.0);
+                        if let Some(photo) = self.request_avatar(dialog) {
+                            let area = Rect::from_center_size(center, vec2(avatar_size, avatar_size));
+                            egui::Image::new((photo.id(), area.size()))
+                                .corner_radius((avatar_size * 0.5).round() as u8)
+                                .paint_at(ui, area);
+                        } else {
+                            appearance::draw_initials_avatar(
+                                ui.painter(),
+                                center,
+                                avatar_size * 0.5,
+                                dialog.id,
+                                &dialog.title,
+                            );
+                        }
+                        // Online dot, like the chat list rows: presence rides
+                        // the live dialog rows.
+                        if dialog
+                            .presence
+                            .as_ref()
+                            .is_some_and(|presence| presence.kind == "online")
+                        {
+                            let dot = center + vec2(avatar_size * 0.32, avatar_size * 0.32);
+                            ui.painter().circle_filled(dot, 5.0, colors.window_bg);
+                            ui.painter().circle_filled(dot, 3.8, ONLINE_GREEN);
+                        }
+                        let name = egui::WidgetText::from(&dialog.title);
+                        let galley = name
+                            .into_galley(
+                                ui,
+                                Some(egui::TextWrapMode::Truncate),
+                                cell,
+                                egui::FontSelection::Default,
+                            );
+                        ui.painter().galley(
+                            pos2(rect.left(), rect.bottom() - galley.size().y - 2.0),
+                            galley,
+                            colors.dialogs_text_fg,
+                        );
+                        if response
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            opened = Some(dialog.id);
+                        }
+                    }
+                });
+            });
+        if let Some(peer) = opened {
+            self.open(peer);
+            self.close_global_search();
+        }
+    }
+
     fn global_recents_section(&mut self, ui: &mut Ui) {
         if self.global_recents.is_empty() {
             return;
@@ -17309,6 +17437,25 @@ impl CacheChat {
                         self.error = Some(error);
                     }
                 },
+                Update::CheckedDeleted { peer, found, missing, cooled } if self.peer == Some(peer) => {
+                    if cooled {
+                        self.deleted_cooldown.insert(peer, std::time::Instant::now());
+                    }
+                    for id in &missing {
+                        if let Some(entry) = self.deleted_ids.get_mut(&peer) {
+                            entry.insert(*id);
+                        }
+                    }
+                    self.deleted_pending.retain(|(p, id)| {
+                        !(p == &peer && (missing.contains(id) || found.iter().any(|(fid, _)| fid == id)))
+                    });
+                    if !missing.is_empty() {
+                        self.layout.clear();
+                    }
+                    for (_, row) in found {
+                        self.upsert(row);
+                    }
+                }
                 Update::DiscussionRoot {
                     peer,
                     id,
@@ -18230,6 +18377,15 @@ impl CacheChat {
                 self.load_pinned(peer_id);
             }
             UiEvent::Deleted { peer_id, ids } if peer_id.is_none() || peer_id == self.peer => {
+                let known_peer = peer_id.or(self.peer);
+                if let Some(peer) = known_peer {
+                    let entry = self.deleted_ids.entry(peer).or_default();
+                    for id in &ids {
+                        if entry.insert(*id) && entry.len() > 10_000 {
+                            entry.clear();
+                        }
+                    }
+                }
                 if peer_id.is_some() || self.peer.is_some_and(|peer| !channel_peer(peer)) {
                     self.selection.retain(|id| !ids.contains(id));
                     if self.selection.is_empty() {
@@ -28962,11 +29118,12 @@ impl CacheChat {
             vec2(ui.available_width(), theme.metrics.top_bar_height),
             egui::Sense::hover(),
         );
+        // tdesktop keeps the hamburger in the corner; it leaves the search.
         let back = icon_button(
             ui,
             Rect::from_center_size(header.left_center() + vec2(27.0, 0.0), vec2(36.0, 36.0)),
             "global-search-back",
-            Icon::Back,
+            Icon::Menu,
             colors.menu_icon_fg,
             true,
         );
@@ -29008,7 +29165,7 @@ impl CacheChat {
                 edit_rect,
                 egui::TextEdit::singleline(&mut self.global_query)
                     .id(ui.make_persistent_id("global-search-query"))
-                    .hint_text("Search chats or messages")
+                    .hint_text("Pesquisar")
                     .background_color(Color32::TRANSPARENT)
                     .frame(egui::Frame::NONE)
                     .align(Align2::LEFT_CENTER)
@@ -29060,21 +29217,59 @@ impl CacheChat {
         }
         ui.add_space(8.0);
         let mut selected_tab = None;
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 4.0);
-            for tab in GlobalSearchTab::ALL {
-                let selected = self.global_tab == tab;
-                if ui
-                    .selectable_label(
-                        selected,
-                        egui::RichText::new(tab.label()).size(theme.typography.small),
-                    )
-                    .clicked()
-                {
-                    selected_tab = Some(tab);
-                }
-            }
-        });
+        // tdesktop's search tabs are one line that scrolls sideways instead
+        // of wrapping.
+        egui::ScrollArea::horizontal()
+            .id_salt("global-search-tabs")
+            .auto_shrink([false, true])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                    for tab in GlobalSearchTab::ALL {
+                        // tdesktop's tabs: plain text, the active one colored
+                        // with a short underline hugging its bottom.
+                        let selected = self.global_tab == tab;
+                        let galley = ui
+                            .painter()
+                            .layout_no_wrap(
+                                tab.label().to_string(),
+                                egui::FontId::proportional(theme.typography.small),
+                                Color32::WHITE,
+                            );
+                        let pad_x = 10.0;
+                        let size = vec2(galley.size().x + 2.0 * pad_x, 34.0);
+                        let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+                        let text_color = if selected {
+                            colors.window_active_text_fg
+                        } else if response.hovered() {
+                            colors.window_active_text_fg
+                        } else {
+                            colors.window_fg
+                        };
+                        ui.painter().galley(
+                            pos2(rect.center().x - galley.size().x * 0.5, rect.center().y - galley.size().y * 0.5),
+                            galley.clone(),
+                            text_color,
+                        );
+                        if selected {
+                            ui.painter().rect_filled(
+                                Rect::from_min_max(
+                                    pos2(rect.center().x - galley.size().x * 0.5, rect.bottom() - 3.0),
+                                    pos2(rect.center().x + galley.size().x * 0.5, rect.bottom()),
+                                ),
+                                2,
+                                colors.window_active_text_fg,
+                            );
+                        }
+                        if response
+                            .on_hover_cursor(egui::CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            selected_tab = Some(tab);
+                        }
+                    }
+                });
+            });
         if let Some(tab) = selected_tab {
             self.global_tab = tab;
             self.schedule_global_search(ui.ctx());
@@ -29092,10 +29287,9 @@ impl CacheChat {
             .show(ui, |ui| {
                 ui.add_space(6.0);
                 if self.global_query.trim().chars().count() < 2 {
-                    ui.add_space(18.0);
-                    ui.vertical_centered(|ui| {
-                        ui.weak("Type at least 2 characters to search.");
-                    });
+                    // tdesktop's landing state: tabs plus frequent contacts
+                    // and recents, no typing needed.
+                    self.global_frequent_section(ui);
                     self.global_recents_section(ui);
                 } else if self.global_pending || self.global_due.is_some() {
                     ui.add_space(18.0);
@@ -30229,11 +30423,10 @@ impl CacheChat {
             edit.request_focus();
             self.list_search_focus = false;
         }
+        // tdesktop: entering the sidebar search input jumps straight to the
+        // global search screen, with tabs, frequent contacts and recents.
         if edit.gained_focus() && self.live && self.connected {
-            self.request_contacts();
-        }
-        if edit.changed() {
-            self.filter();
+            self.enter_global_search();
         }
         if edit.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Escape)) {
             if !self.search.is_empty() {
@@ -30692,11 +30885,10 @@ impl CacheChat {
                     edit.request_focus();
                     self.list_search_focus = false;
                 }
+                // tdesktop: focusing the sidebar search field opens the global
+                // search screen with its tabs and frequent contacts.
                 if edit.gained_focus() && self.live && self.connected {
-                    self.request_contacts();
-                }
-                if edit.changed() {
-                    self.filter();
+                    self.enter_global_search();
                 }
                 if let Some(clear_rect) = clear_rect
                     && icon_button(
@@ -34474,6 +34666,11 @@ impl CacheChat {
             self.layout_message_text_size = self.message_text_size;
             self.layout_large_emoji = self.large_emoji;
             let revealed = &self.revealed_spoilers;
+            let deleted = self
+                .deleted_ids
+                .get(&self.peer.unwrap_or_default())
+                .cloned()
+                .unwrap_or_default();
             let full_rebuild = resize || self.layout.is_empty() || unread_index.is_some();
             let mut rebuild_end = if full_rebuild {
                 self.history.len()
@@ -34526,6 +34723,7 @@ impl CacheChat {
                         self.large_emoji,
                         unread_index,
                         search.as_ref(),
+                        &deleted,
                     );
                     measured.push(album.clone());
                     measured
@@ -34545,6 +34743,7 @@ impl CacheChat {
                         self.large_emoji,
                         unread_index,
                         search.as_ref(),
+                        &deleted,
                     ));
                     index += 1;
                 }
@@ -34562,6 +34761,46 @@ impl CacheChat {
             for layout in &self.layout {
                 self.offsets
                     .push(self.offsets.last().unwrap() + layout.extent());
+            }
+        }
+        // Reply targets absent from the local store (deleted elsewhere, or
+        // never synced): ask the server once per id so the chip can say
+        // "Mensagem apagada" instead of a generic fallback. Webpage rows
+        // saved before the embed-size fix carry degenerate dims and get
+        // re-described the same way.
+        if self.live && self.connected {
+            let peer = self.peer.unwrap_or_default();
+            let mut ids: Vec<i32> = self
+                .history
+                .iter()
+                .filter(|row| {
+                    row.kind == "text"
+                        && row.duration > 0
+                        && (row.image_w <= 0 || (row.image_w <= 320 && row.image_h <= 320))
+                })
+                .map(|row| row.id)
+                .collect();
+            ids.extend(
+                self.history
+                    .iter()
+                    .filter_map(|row| row.reply_to_id)
+                    .filter(|id| {
+                        // Re-check every reply target: rows cached before the
+                        // original was deleted keep living in the local store.
+                        !self
+                            .deleted_ids
+                            .get(&peer)
+                            .is_some_and(|set| set.contains(id))
+                    }),
+            );
+            ids.retain(|id| self.deleted_pending.insert((peer, *id)));
+            ids.truncate(50);
+            let cooled = self
+                .deleted_cooldown
+                .get(&peer)
+                .is_some_and(|at| at.elapsed() < std::time::Duration::from_secs(60));
+            if !ids.is_empty() && !cooled {
+                self.request.send(Request::CheckDeleted { peer, ids });
             }
         }
         if self.more {
@@ -34897,6 +35136,11 @@ impl CacheChat {
             let mut open_mention_message = None;
             let mut masked_confirmation_to_open = None;
             let selection_mode = self.selection_active();
+            let deleted = self
+                .deleted_ids
+                .get(&self.peer.unwrap_or_default())
+                .cloned()
+                .unwrap_or_default();
             'targets: for (index, output, has_spoiler) in interaction_targets {
                 let row = &self.history[index];
                 let row_id = row.id;
@@ -35604,6 +35848,7 @@ impl CacheChat {
             // turns clicks into row toggles, like tdesktop.
             if let (Some(reply_rect), Some(reply_id)) = (output.reply_rect, row.reply_to_id)
                 && self.selection.is_empty()
+                && !deleted.contains(&reply_id)
                 && appearance::on_hover_text(
                     ui.interact(
                         reply_rect,

@@ -738,7 +738,7 @@ mod tests {
 
     #[test]
     fn groups_cache_files_by_type_markers() {
-        let root = std::env::temp_dir().join(format!("oxigram-cache-usage-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("rustgram-cache-usage-{}", std::process::id()));
         for (dir, name) in [
             ("messages", "77_1.jpg"),
             ("messages", "77_2.webp"),

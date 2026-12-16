@@ -26,9 +26,9 @@
 //!
 //! Frame identity rides in [`MessageRow`] (`peer_id` + `id`) for history
 //! bubbles and in `ComposerMedia::id` for the sticker panel, so the render
-//! call sites stay call-site swaps. `OXIGRAM_STICKER_PERF=1` prints rolling
-//! render/upload timings; `OXIGRAM_STICKER_FIXTURE_TGS=<file>` (Lottie) and
-//! `OXIGRAM_STICKER_FIXTURE_WEBM=<file>` (video stickers) animate the
+//! call sites stay call-site swaps. `RUSTGRAM_STICKER_PERF=1` prints rolling
+//! render/upload timings; `RUSTGRAM_STICKER_FIXTURE_TGS=<file>` (Lottie) and
+//! `RUSTGRAM_STICKER_FIXTURE_WEBM=<file>` (video stickers) animate the
 //! fixture stickers from local files without a connection.
 
 use std::collections::HashMap;
@@ -248,14 +248,14 @@ struct Manager {
 static MANAGER: OnceLock<Mutex<Manager>> = OnceLock::new();
 /// The first failure explains the static fallback; later ones stay quiet.
 static FALLOUT_LOGGED: AtomicBool = AtomicBool::new(false);
-/// Rolling per-second averages, printed while `OXIGRAM_STICKER_PERF` is set.
+/// Rolling per-second averages, printed while `RUSTGRAM_STICKER_PERF` is set.
 static PERF_LOG: AtomicBool = AtomicBool::new(false);
 static LAST_PERF_LOG: OnceLock<Mutex<(Instant, u32, u64)>> = OnceLock::new();
 
 fn manager() -> &'static Mutex<Manager> {
     MANAGER.get_or_init(|| {
         PERF_LOG.store(
-            std::env::var_os("OXIGRAM_STICKER_PERF").is_some(),
+            std::env::var_os("RUSTGRAM_STICKER_PERF").is_some(),
             Ordering::Relaxed,
         );
         Mutex::new(Manager {
@@ -281,14 +281,14 @@ pub fn init(telegram: Arc<Telegram>, io: tokio::runtime::Handle) {
 
 /// The demo file animates fixture stickers when one is configured.
 fn fixture_file() -> Option<PathBuf> {
-    let path = PathBuf::from(std::env::var_os("OXIGRAM_STICKER_FIXTURE_TGS")?);
+    let path = PathBuf::from(std::env::var_os("RUSTGRAM_STICKER_FIXTURE_TGS")?);
     path.is_file().then_some(path)
 }
 
 /// Same fixture trick for video stickers: a local `.webm` animates the
 /// fixture stickers without a connection.
 fn webm_fixture_file() -> Option<PathBuf> {
-    let path = PathBuf::from(std::env::var_os("OXIGRAM_STICKER_FIXTURE_WEBM")?);
+    let path = PathBuf::from(std::env::var_os("RUSTGRAM_STICKER_FIXTURE_WEBM")?);
     path.is_file().then_some(path)
 }
 
@@ -1039,7 +1039,7 @@ fn to_color_image(surface: &rlottie::Surface, size: (u32, u32)) -> ColorImage {
     ColorImage::from_rgba_premultiplied([size.0 as usize, size.1 as usize], &pixels)
 }
 
-/// Rolling per-second averages, printed while `OXIGRAM_STICKER_PERF` is set.
+/// Rolling per-second averages, printed while `RUSTGRAM_STICKER_PERF` is set.
 fn log_perf() {
     let last = LAST_PERF_LOG.get_or_init(|| Mutex::new((Instant::now(), 0u32, 0u64)));
     let mut last = last.lock().unwrap();

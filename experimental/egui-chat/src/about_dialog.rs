@@ -27,7 +27,7 @@ pub fn show(ctx: &Context, fixture: bool) -> bool {
         .corner_radius(10)
         .stroke(Stroke::new(1.0, theme.colors.border));
     let mut close = false;
-    let modal = egui::Modal::new(egui::Id::unique("oxigram-about-dialog"))
+    let modal = egui::Modal::new(egui::Id::unique("rustgram-about-dialog"))
         .frame(frame)
         .backdrop_color(Color32::from_black_alpha(176))
         .show(ctx, |ui| {

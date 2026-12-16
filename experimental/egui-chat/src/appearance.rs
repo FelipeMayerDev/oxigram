@@ -336,7 +336,7 @@ pub fn wallpaper_texture(ctx: &Context, index: u8) -> TextureHandle {
 /// The default doodle as a full-strength alpha mask (the bundled PNG peaks at
 /// alpha 17), so Web A's gradient tint shows at its sampled colors. Cached in ctx.
 pub fn wallpaper_mask_texture(ctx: &Context) -> TextureHandle {
-    let id = eframe::egui::Id::new("oxigram-wallpaper-mask");
+    let id = eframe::egui::Id::new("rustgram-wallpaper-mask");
     if let Some(texture) = ctx.data(|d| d.get_temp::<TextureHandle>(id)) {
         return texture;
     }
@@ -364,7 +364,7 @@ fn wallpaper_mask_image() -> image::RgbaImage {
 /// `wallpaper_mask_texture` pre-blurred once (the glass surfaces' stand-in for
 /// `backdrop-filter: blur`). Cached in ctx.
 pub fn wallpaper_glass_texture(ctx: &Context) -> TextureHandle {
-    let id = eframe::egui::Id::new("oxigram-wallpaper-glass");
+    let id = eframe::egui::Id::new("rustgram-wallpaper-glass");
     if let Some(texture) = ctx.data(|d| d.get_temp::<TextureHandle>(id)) {
         return texture;
     }

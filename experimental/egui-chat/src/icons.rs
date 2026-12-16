@@ -194,7 +194,7 @@ fn source(icon: Icon) -> Option<Source> {
 fn texture(p: &Painter, icon: Icon, size: f32) -> Option<TextureHandle> {
     let pixels = (size * p.pixels_per_point()).round().clamp(1.0, 512.0) as u16;
     let key = (icon, pixels);
-    let cache_id = egui::Id::unique("oxigram.telegram-desktop-svg-icons");
+    let cache_id = egui::Id::unique("rustgram.telegram-desktop-svg-icons");
     if let Some(texture) = p.ctx().data_mut(|data| {
         data.get_temp_mut_or_default::<SvgTextureCache>(cache_id)
             .0

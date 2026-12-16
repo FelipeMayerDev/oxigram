@@ -190,7 +190,7 @@ impl AttachmentMediaCache {
         let tx = self.completed_tx.clone();
         let worker_path = key.clone();
         let spawn = thread::Builder::new()
-            .name("oxigram-media".to_owned())
+            .name("rustgram-media".to_owned())
             .spawn(move || {
                 let preview = inspect_attachment(&worker_path);
                 let _ = tx.send(Completion {

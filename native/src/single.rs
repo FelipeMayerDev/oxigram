@@ -1,10 +1,10 @@
 //! One copy per profile. The first copy holds an exclusive lock on
-//! `oxigram.single` in the config folder and listens on a loopback TCP port
-//! (written to `oxigram.port`); a later launch fails to take the lock, sends
+//! `rustgram.single` in the config folder and listens on a loopback TCP port
+//! (written to `rustgram.port`); a later launch fails to take the lock, sends
 //! "show" to that port and exits, and the running copy brings its window to
 //! the front, even from the tray. The lock dies with the process, so a crash
-//! leaves nothing stale. The core's `oxigram.lock` stays as a safety net.
-//! The folder is per user (and per OXIGRAM_HOME), so users never meet.
+//! leaves nothing stale. The core's `rustgram.lock` stays as a safety net.
+//! The folder is per user (and per RUSTGRAM_HOME), so users never meet.
 
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{Read, Write};
@@ -17,10 +17,10 @@ use slint::ComponentHandle;
 
 use crate::{AppWindow, tray};
 
-const LOCK_FILE: &str = "oxigram.single";
-const PORT_FILE: &str = "oxigram.port";
+const LOCK_FILE: &str = "rustgram.single";
+const PORT_FILE: &str = "rustgram.port";
 /// First word of the port file and the message that wakes the window.
-const MAGIC: &str = "oxigram-show";
+const MAGIC: &str = "rustgram-show";
 
 /// Keeps the lock for the life of the process.
 static HELD: Mutex<Option<(File, TcpListener)>> = Mutex::new(None);
@@ -108,7 +108,7 @@ mod tests {
 
     #[test]
     fn second_claim_finds_the_first() {
-        let dir = std::env::temp_dir().join(format!("oxigram-single-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rustgram-single-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         assert!(matches!(claim(&dir), Role::First));
         // A separate handle in the same process sees the lock as taken.

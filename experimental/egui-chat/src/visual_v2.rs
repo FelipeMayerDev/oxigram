@@ -304,7 +304,7 @@ pub fn wallpaper_gradient(night: bool) -> &'static [(f32, Color32)] {
 /// Rect of the full-window v2 shell wallpaper, stored each frame by
 /// `draw_v2_shell_wallpaper` (absent for custom/solid wallpapers).
 pub fn wallpaper_area_id() -> egui::Id {
-    egui::Id::new("oxigram-v2-wallpaper-area")
+    egui::Id::new("rustgram-v2-wallpaper-area")
 }
 
 /// Web A glass fill (`rgba(33,33,33,.73)` night / `rgba(255,255,255,.733)` day).

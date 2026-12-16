@@ -223,10 +223,10 @@ fn portable_home() -> Option<std::path::PathBuf> {
 }
 
 fn main() {
-    // A portable copy keeps everything next to its executable; OXIGRAM_HOME
+    // A portable copy keeps everything next to its executable; RUSTGRAM_HOME
     // does the same for tests and measurements that never touch the real
     // account. Otherwise the usual per-user folders are used.
-    let home = portable_home().or_else(|| std::env::var_os("OXIGRAM_HOME").map(std::path::PathBuf::from));
+    let home = portable_home().or_else(|| std::env::var_os("RUSTGRAM_HOME").map(std::path::PathBuf::from));
     let dirs = match home {
         Some(home) => (Some(home.clone()), Some(home.clone()), Some(home)),
         None => (dirs::config_dir(), dirs::data_dir(), dirs::cache_dir()),
@@ -310,7 +310,7 @@ fn main() {
             dialogs_epoch: 0,
         })
     });
-    let bench = std::env::var_os("OXIGRAM_BENCH").is_some();
+    let bench = std::env::var_os("RUSTGRAM_BENCH").is_some();
     ui.set_bench(bench);
     // In the benchmark, a 1 ms timer measures the event loop's longest
     // stalls: a slow frame (or row creation) delays the next tick. Average
@@ -1129,7 +1129,7 @@ fn load_older() {
                         let started = std::time::Instant::now();
                         let count = rows.len();
                         app.prepend(rows);
-                        if std::env::var_os("OXIGRAM_BENCH").is_some() {
+                        if std::env::var_os("RUSTGRAM_BENCH").is_some() {
                             eprintln!("prepend {count} rows: {} ms", started.elapsed().as_millis());
                         }
                     }

@@ -49,7 +49,7 @@ pub struct RenderableVectorGlyph {
     pub alpha_map: Rc<[u8]>,
     pub pixel_stride: u16,
     pub glyph_origin_x: f32,
-    /// OXIGRAM: true when `alpha_map` holds premultiplied RGBA8 (colour emoji).
+    /// RUSTGRAM: true when `alpha_map` holds premultiplied RGBA8 (colour emoji).
     pub is_color: bool,
 }
 

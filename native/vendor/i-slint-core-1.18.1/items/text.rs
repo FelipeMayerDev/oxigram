@@ -306,7 +306,7 @@ impl Item for StyledTextItem {
                 None,
             )
         };
-        // OXIGRAM patch: only a link takes the mouse (left button and hover).
+        // RUSTGRAM patch: only a link takes the mouse (left button and hover).
         // Upstream accepted every event over the whole text, so a right click
         // or a click beside a link never reached the elements below (the
         // message's context menu, selection mode).

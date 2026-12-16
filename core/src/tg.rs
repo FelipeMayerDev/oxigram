@@ -996,7 +996,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn passcode_seals_and_restores_the_data() {
         let _turn = vault::MEDIA_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("oxigram-pin-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rustgram-pin-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (config_dir, data_dir, cache_dir) = (dir.join("config"), dir.join("data"), dir.join("cache"));
         std::fs::create_dir_all(&data_dir).unwrap();
@@ -1063,7 +1063,7 @@ mod tests {
     /// messages or pictures; the API keys stay.
     #[tokio::test(flavor = "multi_thread")]
     async fn sign_out_forgets_the_account() {
-        let dir = std::env::temp_dir().join(format!("oxigram-signout-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rustgram-signout-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (config_dir, data_dir, cache_dir) = (dir.join("config"), dir.join("data"), dir.join("cache"));
         std::fs::create_dir_all(&data_dir).unwrap();
@@ -1113,7 +1113,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs network access to Telegram"]
     async fn made_up_keys_are_refused_when_requesting_a_code() {
-        let dir = std::env::temp_dir().join(format!("oxigram-tg-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rustgram-tg-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let telegram = Telegram::new(dir.join("config"), dir.join("data"), dir.join("cache"));
 

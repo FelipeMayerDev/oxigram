@@ -121,7 +121,7 @@ fn install() {
         window.set_update_progress(0.0);
         window.set_update_status(tr!("Downloading…").into());
     }
-    let dir = std::env::temp_dir().join("oxigram-update");
+    let dir = std::env::temp_dir().join("rustgram-update");
     let proxy = tg().proxy();
     let total = asset.size;
     let last = Arc::new(AtomicI32::new(-1));

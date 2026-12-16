@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: ["oxigram-bin", "oxigram"]
+        package: ["rustgram-bin", "rustgram"]
     runs-on: ubuntu-latest
     container: archlinux:base-devel
     steps:

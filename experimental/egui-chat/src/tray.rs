@@ -152,14 +152,14 @@ fn badge_fonts() -> &'static Mutex<Fonts> {
     FONTS.get_or_init(|| {
         let mut definitions = FontDefinitions::empty();
         definitions.font_data.insert(
-            "oxigram-tray-badge".to_owned(),
+            "rustgram-tray-badge".to_owned(),
             FontData::from_static(BADGE_FONT).into(),
         );
         definitions
             .families
             .entry(FontFamily::Proportional)
             .or_default()
-            .push("oxigram-tray-badge".to_owned());
+            .push("rustgram-tray-badge".to_owned());
         let options = egui::epaint::TextOptions {
             max_texture_side: 1024,
             ..Default::default()
@@ -534,7 +534,7 @@ pub fn preview(ui: &mut egui::Ui) {
         painter.text(
             pos2(bounds.left() + 72.0, bounds.top() + 72.0),
             Align2::LEFT_CENTER,
-            "OXIGRAM",
+            "RUSTGRAM",
             FontId::proportional(13.0),
             accent,
         );

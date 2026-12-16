@@ -984,12 +984,12 @@ mod tests {
         assert_eq!(item(&m).kind, 0);
     }
 
-    /// `OXIGRAM_AUDIO_SAMPLES=<dir>` with 3 s files (ogg/opus, mp3, m4a, ...):
+    /// `RUSTGRAM_AUDIO_SAMPLES=<dir>` with 3 s files (ogg/opus, mp3, m4a, ...):
     /// each must decode to about 3 s and survive a seek.
     #[test]
     #[ignore]
     fn decodes_sample_files() {
-        let dir = std::env::var("OXIGRAM_AUDIO_SAMPLES").expect("set OXIGRAM_AUDIO_SAMPLES");
+        let dir = std::env::var("RUSTGRAM_AUDIO_SAMPLES").expect("set RUSTGRAM_AUDIO_SAMPLES");
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             let mut src = Source::open(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));

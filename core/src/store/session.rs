@@ -622,7 +622,7 @@ mod tests {
 
     #[test]
     fn survives_reopen_and_wipe() {
-        let path = std::env::temp_dir().join(format!("oxigram-session-test-{}.db", std::process::id()));
+        let path = std::env::temp_dir().join(format!("rustgram-session-test-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let dc_option = DcOption {
             id: 4,

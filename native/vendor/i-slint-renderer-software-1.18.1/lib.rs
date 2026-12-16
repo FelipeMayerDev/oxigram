@@ -3397,7 +3397,7 @@ impl<T: ProcessScene> sharedparley::GlyphRenderer for SceneBuilder<'_, T> {
             let data = {
                 let source_rect = euclid::rect(0, 0, glyph.width.0, glyph.height.0);
                 if is_color {
-                    // OXIGRAM: colour emoji, drawn as a premultiplied RGBA image.
+                    // RUSTGRAM: colour emoji, drawn as a premultiplied RGBA image.
                     let buf = SharedPixelBuffer::<i_slint_core::graphics::Rgba8Pixel>::clone_from_slice(
                         &glyph.alpha_map,
                         glyph.pixel_stride as u32,

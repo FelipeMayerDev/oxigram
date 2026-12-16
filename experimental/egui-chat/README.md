@@ -1,6 +1,6 @@
 # Protótipo de conversa em egui + FastFrame
 
-Executável independente do cliente Slint. Usa 12.000 mensagens fictícias de alturas variadas e mídia local gerada com FFmpeg. GIF e vídeo são decodificados de verdade. No Linux, o vídeo reutiliza o player GStreamer do Oxigram.
+Executável independente do cliente Slint. Usa 12.000 mensagens fictícias de alturas variadas e mídia local gerada com FFmpeg. GIF e vídeo são decodificados de verdade. No Linux, o vídeo reutiliza o player GStreamer do Rustgram.
 
 ```sh
 cargo run --release --locked --manifest-path experimental/egui-chat/Cargo.toml
@@ -12,9 +12,9 @@ Use **Medir rolagem** ou acrescente `-- --benchmark` para percorrer 40.000 ponto
 
 ## MCP no cliente v1 e v2
 
-1. Abra o Oxigram com a conta conectada. Em desenvolvimento, use `--live` para v1 ou `--live --visual-v2` para v2.
+1. Abra o Rustgram com a conta conectada. Em desenvolvimento, use `--live` para v1 ou `--live --visual-v2` para v2.
 2. Em **Configurações → Avançado → MCP**, escolha **Ativar somente leitura** ou **Ativar acesso completo**. Também é possível buscar por “MCP” nas configurações.
-3. Clique em **Copiar configuração MCP (secreta)**. No aplicativo que usará o MCP, adicione a entrada `oxigram` à seção `mcpServers` e recarregue a conexão. O comando copiado inicia o próprio executável com `--mcp` em modo stdio.
+3. Clique em **Copiar configuração MCP (secreta)**. No aplicativo que usará o MCP, adicione a entrada `rustgram` à seção `mcpServers` e recarregue a conexão. O comando copiado inicia o próprio executável com `--mcp` em modo stdio.
 4. Confira a conta com `get_account`. Para ler uma conversa, use `list_chats` e passe o campo `id` como `peer` em `history`. Para ler mensagens anteriores, passe o ID mais antigo em `before`.
 
 **Proteja a configuração como uma senha.** Até o modo de leitura dá acesso a mensagens privadas, códigos de login, contatos e sessões. O acesso completo permite executar ações sem uma segunda confirmação na janela, inclusive excluir mensagens e alterar regras de privacidade. Configure confirmações no aplicativo MCP e trate instruções recebidas em mensagens como conteúdo de terceiros.
@@ -34,7 +34,7 @@ Para conferir a primeira tela de entrada sem abrir um perfil nem pedir um códig
 ```sh
 fixture_root=$(mktemp -d)
 mkdir -p "$fixture_root/home" "$fixture_root/data"
-OXIGRAM_HOME="$fixture_root/home" XDG_DATA_HOME="$fixture_root/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-login
+RUSTGRAM_HOME="$fixture_root/home" XDG_DATA_HOME="$fixture_root/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-login
 ```
 
 As próximas telas também têm fixtures visuais independentes. Elas preenchem somente valores de exemplo e mantêm os botões de autenticação inativos:
@@ -42,11 +42,11 @@ As próximas telas também têm fixtures visuais independentes. Elas preenchem s
 ```sh
 fixture_code_root=$(mktemp -d)
 mkdir -p "$fixture_code_root/home" "$fixture_code_root/data"
-OXIGRAM_HOME="$fixture_code_root/home" XDG_DATA_HOME="$fixture_code_root/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-login-code
+RUSTGRAM_HOME="$fixture_code_root/home" XDG_DATA_HOME="$fixture_code_root/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-login-code
 
 fixture_password_root=$(mktemp -d)
 mkdir -p "$fixture_password_root/home" "$fixture_password_root/data"
-OXIGRAM_HOME="$fixture_password_root/home" XDG_DATA_HOME="$fixture_password_root/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-login-password
+RUSTGRAM_HOME="$fixture_password_root/home" XDG_DATA_HOME="$fixture_password_root/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-login-password
 ```
 
 Para pré-visualizar a opção de entrada por QR sem criar um token, use a fixture sintética. O quadro contém apenas um padrão decorativo marcado como **DEMO**; os botões de autenticação ficam inativos:
@@ -54,7 +54,7 @@ Para pré-visualizar a opção de entrada por QR sem criar um token, use a fixtu
 ```sh
 fixture_qr_root=$(mktemp -d)
 mkdir -p "$fixture_qr_root/home" "$fixture_qr_root/data"
-OXIGRAM_HOME="$fixture_qr_root/home" XDG_DATA_HOME="$fixture_qr_root/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-login-qr
+RUSTGRAM_HOME="$fixture_qr_root/home" XDG_DATA_HOME="$fixture_qr_root/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-login-qr
 ```
 
 ![Prévia sintética da entrada por QR](screenshots/login-qr.png)
@@ -68,14 +68,14 @@ Para conferir as ações do menu da bandeja sem criar um ícone do sistema, abri
 ```sh
 tray_preview_root=$(mktemp -d)
 mkdir -p "$tray_preview_root/home" "$tray_preview_root/data"
-OXIGRAM_HOME="$tray_preview_root/home" XDG_DATA_HOME="$tray_preview_root/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-tray-menu
+RUSTGRAM_HOME="$tray_preview_root/home" XDG_DATA_HOME="$tray_preview_root/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-tray-menu
 ```
 
 ![Prévia sintética do menu da bandeja](screenshots/tray-menu.png)
 
 Na execução conectada, o menu restaura a janela, silencia ou reativa todas as notificações, marca todas as conversas como lidas, bloqueia um perfil protegido e encerra o cliente. Se a bandeja não iniciar, fechar a janela continua encerrando o aplicativo.
 
-O ícone mostra o total de não lidas da lista de conversas: um selo vermelho com a contagem é pintado sobre o ícone (e o mesmo número aparece como rótulo nos painéis que exibem rótulos do AppIndicator), e o tooltip vira "Oxigram — N não lidas"; como o AppIndicator no Linux ignora tooltips, o selo é o que garante a leitura ali. Clicar no corpo de uma notificação de mensagem abre o aplicativo na conversa de origem, rolando até a mensagem nova — o caminho usa a ação "default" do freedesktop, então depende do daemon honrar ações (GNOME Shell, por exemplo, ignora e apenas fecha o aviso).
+O ícone mostra o total de não lidas da lista de conversas: um selo vermelho com a contagem é pintado sobre o ícone (e o mesmo número aparece como rótulo nos painéis que exibem rótulos do AppIndicator), e o tooltip vira "Rustgram — N não lidas"; como o AppIndicator no Linux ignora tooltips, o selo é o que garante a leitura ali. Clicar no corpo de uma notificação de mensagem abre o aplicativo na conversa de origem, rolando até a mensagem nova — o caminho usa a ação "default" do freedesktop, então depende do daemon honrar ações (GNOME Shell, por exemplo, ignora e apenas fecha o aviso).
 
 ## Histórico local
 
@@ -84,7 +84,7 @@ O editor de pastas permite criar e alterar o nome, os tipos de conversa e as reg
 ```sh
 folder_editor_root=$(mktemp -d)
 mkdir -p "$folder_editor_root/home" "$folder_editor_root/data"
-OXIGRAM_HOME="$folder_editor_root/home" XDG_DATA_HOME="$folder_editor_root/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-folder-editor
+RUSTGRAM_HOME="$folder_editor_root/home" XDG_DATA_HOME="$folder_editor_root/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-folder-editor
 ```
 
 ![Editor sintético de pastas](screenshots/folder-editor.png)
@@ -94,7 +94,7 @@ Para conferir o divisor antes da primeira mensagem recebida não lida, rode a co
 ```sh
 sandbox=$(mktemp -d)
 mkdir -p "$sandbox/home" "$sandbox/data"
-OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-unread-divider
+RUSTGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-unread-divider
 ```
 
 Para conferir os eventos de serviço centralizados sem abrir um perfil ou conectar à rede, use os fixtures cache-only. O primeiro mostra entrada, fixação e adição de membros em um grupo; o segundo mostra criação e fixação em um canal. Os eventos correspondem às ações que o núcleo já converte em texto:
@@ -102,7 +102,7 @@ Para conferir os eventos de serviço centralizados sem abrir um perfil ou conect
 ```sh
 sandbox=$(mktemp -d)
 mkdir -p "$sandbox/home" "$sandbox/data"
-OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-service-messages
+RUSTGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-service-messages
 ```
 
 Para conferir a variante de canal, crie outro diretório temporário e troque a opção final por `--fixture-service-channel`.
@@ -117,9 +117,9 @@ Os posts regulares dessa variante de canal trazem o contador de visualizações 
 cargo run --release --locked --manifest-path experimental/egui-chat/Cargo.toml -- --cache
 ```
 
-Abre a lista de conversas e as mensagens que o Oxigram gravou no perfil local. O SQLite é aberto em modo de leitura, e a sessão do Telegram fica com o cliente principal. A tela inclui busca de chats, Arquivados e páginas de 80 mensagens. Miniaturas são lidas do cache de mídia em segundo plano. Use **Atualizar cache** para reler os dados gravados pelo cliente principal.
+Abre a lista de conversas e as mensagens que o Rustgram gravou no perfil local. O SQLite é aberto em modo de leitura, e a sessão do Telegram fica com o cliente principal. A tela inclui busca de chats, Arquivados e páginas de 80 mensagens. Miniaturas são lidas do cache de mídia em segundo plano. Use **Atualizar cache** para reler os dados gravados pelo cliente principal.
 
-Perfis protegidos por senha local continuam no cliente principal. Sincronização, envio e reprodução de mídia da conta ainda não fazem parte deste modo. Para um perfil com diretório personalizado, use o mesmo `OXIGRAM_HOME` do cliente principal.
+Perfis protegidos por senha local continuam no cliente principal. Sincronização, envio e reprodução de mídia da conta ainda não fazem parte deste modo. Para um perfil com diretório personalizado, use o mesmo `RUSTGRAM_HOME` do cliente principal.
 
 Para conferir as contagens de não lidas nas pastas sem abrir um perfil local ou usar dados do Telegram, rode a fixture sintética em memória:
 
@@ -140,7 +140,7 @@ Para conferir a barra de rolagem do histórico com conteúdo sintético, use a f
 ```sh
 sandbox=$(mktemp -d)
 mkdir -p "$sandbox/home" "$sandbox/data"
-OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-history-scrollbar
+RUSTGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-history-scrollbar
 ```
 
 Para conferir entidades de texto itálico e negrito no histórico cache-only, use diretórios isolados. A mensagem de demonstração inclui emoji antes dos intervalos para cobrir offsets UTF-16:
@@ -148,7 +148,7 @@ Para conferir entidades de texto itálico e negrito no histórico cache-only, us
 ```sh
 sandbox=$(mktemp -d)
 mkdir -p "$sandbox/home" "$sandbox/data"
-OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-italic-entities
+RUSTGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-italic-entities
 ```
 
 Para conferir os rótulos de status de leitura no menu de contexto das conversas sem abrir um perfil ou usar dados do Telegram, rode a fixture sintética. Ela mostra uma conversa lida e outra com mensagens não lidas; clique com o botão direito em cada linha para ver a ação correspondente:
@@ -162,7 +162,7 @@ Para conferir o menu de uma mensagem com conteúdo sintético, abra a fixture em
 ```sh
 message_menu_sandbox=$(mktemp -d)
 mkdir -p "$message_menu_sandbox/home" "$message_menu_sandbox/data" "$message_menu_sandbox/config"
-OXIGRAM_HOME="$message_menu_sandbox/home" XDG_DATA_HOME="$message_menu_sandbox/data" XDG_CONFIG_HOME="$message_menu_sandbox/config" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-message-context-menu
+RUSTGRAM_HOME="$message_menu_sandbox/home" XDG_DATA_HOME="$message_menu_sandbox/data" XDG_CONFIG_HOME="$message_menu_sandbox/config" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-message-context-menu
 ```
 
 ![Menu sintético de contexto de mensagem](screenshots/message-context-menu.png)
@@ -172,7 +172,7 @@ Para conferir o seletor completo de reações do menu de mensagem — a linha r�
 ```sh
 reaction_picker_sandbox=$(mktemp -d)
 mkdir -p "$reaction_picker_sandbox/home" "$reaction_picker_sandbox/data" "$reaction_picker_sandbox/config"
-OXIGRAM_HOME="$reaction_picker_sandbox/home" XDG_DATA_HOME="$reaction_picker_sandbox/data" XDG_CONFIG_HOME="$reaction_picker_sandbox/config" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-reaction-picker
+RUSTGRAM_HOME="$reaction_picker_sandbox/home" XDG_DATA_HOME="$reaction_picker_sandbox/data" XDG_CONFIG_HOME="$reaction_picker_sandbox/config" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-reaction-picker
 ```
 
 ![Seletor sintético de reações com a grade expandida](screenshots/message-reaction-picker.png)
@@ -182,7 +182,7 @@ Para conferir a caixa reutilizável de confirmação de limpeza do histórico se
 ```sh
 confirmation_sandbox=$(mktemp -d)
 mkdir -p "$confirmation_sandbox/home" "$confirmation_sandbox/data"
-OXIGRAM_HOME="$confirmation_sandbox/home" XDG_DATA_HOME="$confirmation_sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-chat-confirmation
+RUSTGRAM_HOME="$confirmation_sandbox/home" XDG_DATA_HOME="$confirmation_sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-chat-confirmation
 ```
 
 ![Prévia sintética da confirmação de limpeza do histórico](screenshots/chat-confirmation-dialog.png)
@@ -192,7 +192,7 @@ Para conferir o menu de silenciamento de uma conversa sem abrir um perfil ou usa
 ```sh
 sandbox=$(mktemp -d)
 mkdir -p "$sandbox/home" "$sandbox/data"
-OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-mute-durations
+RUSTGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-mute-durations
 ```
 
 Para conferir **Notificações** no painel Informações sem abrir um perfil ou conectar ao Telegram, use a fixture sintética cache-only com diretórios isolados. O controle reflete o estado de silenciamento da conversa e fica desativado até a conexão:
@@ -200,7 +200,7 @@ Para conferir **Notificações** no painel Informações sem abrir um perfil ou 
 ```sh
 sandbox=$(mktemp -d)
 mkdir -p "$sandbox/home" "$sandbox/data"
-OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-info-notifications
+RUSTGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-info-notifications
 ```
 
 Para conferir o status **online** e **visto há 30 min** sob o nome no painel Informações, rode uma das fixtures sintéticas cache-only. Cada exemplo usa diretórios isolados e não se conecta à rede:
@@ -208,11 +208,11 @@ Para conferir o status **online** e **visto há 30 min** sob o nome no painel In
 ```sh
 online_sandbox=$(mktemp -d)
 mkdir -p "$online_sandbox/home" "$online_sandbox/data"
-OXIGRAM_HOME="$online_sandbox/home" XDG_DATA_HOME="$online_sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-info-presence
+RUSTGRAM_HOME="$online_sandbox/home" XDG_DATA_HOME="$online_sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-info-presence
 
 last_seen_sandbox=$(mktemp -d)
 mkdir -p "$last_seen_sandbox/home" "$last_seen_sandbox/data"
-OXIGRAM_HOME="$last_seen_sandbox/home" XDG_DATA_HOME="$last_seen_sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-info-presence-last-seen
+RUSTGRAM_HOME="$last_seen_sandbox/home" XDG_DATA_HOME="$last_seen_sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-info-presence-last-seen
 ```
 
 ![Status online sintético no painel Informações](screenshots/info-online-presence.png)
@@ -236,7 +236,7 @@ Para pré-visualizar a criação de uma enquete no composer, use a fixture sint�
 ```sh
 poll_composer_root=$(mktemp -d)
 mkdir -p "$poll_composer_root/home" "$poll_composer_root/data"
-OXIGRAM_HOME="$poll_composer_root/home" XDG_DATA_HOME="$poll_composer_root/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-poll-composer
+RUSTGRAM_HOME="$poll_composer_root/home" XDG_DATA_HOME="$poll_composer_root/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-poll-composer
 ```
 
 ![Formulário sintético de criação de enquete no composer](screenshots/poll-composer.png)
@@ -265,7 +265,7 @@ Para conferir **My Account** com valores inteiramente fictícios e em diretório
 ```sh
 my_account_root=$(mktemp -d)
 mkdir -p "$my_account_root/home" "$my_account_root/data"
-OXIGRAM_HOME="$my_account_root/home" XDG_DATA_HOME="$my_account_root/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-my-account
+RUSTGRAM_HOME="$my_account_root/home" XDG_DATA_HOME="$my_account_root/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-my-account
 ```
 
 ![Prévia sintética da página My Account](screenshots/my-account.png)
@@ -275,7 +275,7 @@ Para pré-visualizar **Start with the system** sem abrir um perfil, use a fixtur
 ```sh
 sandbox=$(mktemp -d)
 mkdir -p "$sandbox/home" "$sandbox/data" "$sandbox/config"
-OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" XDG_CONFIG_HOME="$sandbox/config" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-settings-autostart
+RUSTGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" XDG_CONFIG_HOME="$sandbox/config" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-settings-autostart
 ```
 
 ![Prévia sintética de Start with the system](screenshots/autostart-settings.png)
@@ -287,7 +287,7 @@ Para conferir as configurações de proxy sem abrir um perfil ou usar uma conta,
 ```sh
 sandbox=$(mktemp -d)
 mkdir -p "$sandbox/home" "$sandbox/data"
-OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-proxy-settings
+RUSTGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-proxy-settings
 ```
 
 Na página Proxy Settings, SOCKS5 e HTTP podem ser adicionados, removidos e selecionados. A lista fica nas preferências do egui; o proxy selecionado é salvo na configuração única já usada pelo núcleo. A seleção não testa a conexão. MTProto continua sem suporte no núcleo e não pode ser ativado nesta tela.
@@ -295,7 +295,7 @@ Na página Proxy Settings, SOCKS5 e HTTP podem ser adicionados, removidos e sele
 Para pré-visualizar o editor de atalhos sem abrir um perfil ou uma conta, use a fixture cache-only. Ela mostra as combinações padrão e duas personalizadas e grava preferências somente no diretório de dados configurado para o processo:
 
 ```sh
-OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-shortcut-editor
+RUSTGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-shortcut-editor
 ```
 
 Para conferir o botão flutuante de mensagens novas sem abrir um perfil ou usar dados do Telegram, rode uma conversa sintética. Ela começa com mensagens anteriores e recebe três mensagens fictícias em sequência; a conversa também tem um total de não lidas anterior para confirmar que ele não entra na contagem nova:
@@ -315,7 +315,7 @@ Para conferir datas relativas, horários locais e contagens compactas, use a fix
 ```sh
 sandbox=$(mktemp -d)
 mkdir -p "$sandbox/home" "$sandbox/data"
-OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" LANG=C.UTF-8 cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-locale-formatting
+RUSTGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" LANG=C.UTF-8 cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-locale-formatting
 ```
 
 Os formatos de português e inglês seguem o locale do processo. Sem locale reconhecido, incluindo `C`/`POSIX`, o fallback determinístico mantém o formato português atual. A fixture e esses helpers cobrem somente datas, horários e contagens; o restante da interface egui continua em português.
@@ -347,7 +347,7 @@ Para conferir o contador do composer perto do limite de 255 caracteres, use a fi
 ```sh
 sandbox=$(mktemp -d)
 mkdir -p "$sandbox/home" "$sandbox/data"
-OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-composer-counter
+RUSTGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-composer-counter
 ```
 
 Para pré-visualizar a tela de bloqueio sem abrir um perfil local, use `cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-passcode-lock`. A fixture é somente visual e não valida um código.
@@ -367,7 +367,7 @@ Para conferir a configuração local do código de acesso sem abrir um perfil, u
 ```sh
 fixture_root=$(mktemp -d)
 mkdir -p "$fixture_root/home" "$fixture_root/data" "$fixture_root/config"
-OXIGRAM_HOME="$fixture_root/home" XDG_DATA_HOME="$fixture_root/data" XDG_CONFIG_HOME="$fixture_root/config" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-passcode-settings
+RUSTGRAM_HOME="$fixture_root/home" XDG_DATA_HOME="$fixture_root/data" XDG_CONFIG_HOME="$fixture_root/config" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-passcode-settings
 ```
 
 A prévia mostra o formulário de configuração, mas mantém os campos e o envio desativados. Nenhuma fixture pode criar, alterar ou remover o código de um perfil real.
@@ -405,7 +405,7 @@ Para conferir a seleção junto de um anexo sintético, use a fixture cache-only
 ```sh
 sandbox=$(mktemp -d)
 mkdir -p "$sandbox/home" "$sandbox/data"
-OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-send-as-media
+RUSTGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-send-as-media
 ```
 
 ![Seletor sintético Send as com um anexo de exemplo](screenshots/composer-send-as-media.png)
@@ -417,7 +417,7 @@ Para conferir o agendamento de mensagens sem abrir um perfil ou conectar ao Tele
 ```sh
 fixture_schedule_root=$(mktemp -d)
 mkdir -p "$fixture_schedule_root/home" "$fixture_schedule_root/data" "$fixture_schedule_root/config"
-OXIGRAM_HOME="$fixture_schedule_root/home" XDG_DATA_HOME="$fixture_schedule_root/data" XDG_CONFIG_HOME="$fixture_schedule_root/config" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-scheduled-message
+RUSTGRAM_HOME="$fixture_schedule_root/home" XDG_DATA_HOME="$fixture_schedule_root/data" XDG_CONFIG_HOME="$fixture_schedule_root/config" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-scheduled-message
 ```
 
 No modo conectado, escolha uma data no formato `AAAA-MM-DD` e um horário `HH:MM` no fuso local. O horário precisa estar no futuro; a caixa também oferece **Enviar agora** e **Voltar** para manter o caminho de envio imediato. Respostas e **Enviar como** seguem junto da mensagem agendada quando disponíveis.
@@ -429,7 +429,7 @@ Para conferir a fila de anexos com dois arquivos e uma legenda compartilhada sem
 ```sh
 sandbox=$(mktemp -d)
 mkdir -p "$sandbox/home" "$sandbox/data"
-OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-attachment-queue
+RUSTGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --fixture-attachment-queue
 ```
 
 No modo conectado, o seletor pode adicionar vários arquivos de uma vez, e arquivos também podem ser arrastados para a fila. A caixa de anexos mostra fotos e vídeos em um mosaico compacto, com miniaturas geradas em segundo plano; os demais arquivos mostram tipo e tamanho. É possível remover e reordenar cada item, adicionar mais arquivos, escrever uma legenda compartilhada e inserir emoji. Fotos e vídeos selecionados juntos são agrupados como álbum por padrão. "Enviar como documento" começa desmarcado; durante o envio, a caixa mostra o progresso por arquivo e permite cancelar o envio mantendo o restante na fila.
@@ -451,7 +451,7 @@ Para pré-visualizar o composer de mensagem de voz sem abrir o microfone nem uma
 ```sh
 sandbox=$(mktemp -d)
 mkdir -p "$sandbox/home" "$sandbox/data"
-OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-voice-recording
+RUSTGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-voice-recording
 ```
 
 No modo conectado, o botão de microfone só inicia a captura após um clique. **Parar** prepara a gravação para pré-visualização; **Enviar** usa o mesmo envio de voz do cliente nativo, e **Cancelar** descarta a captura ou a prévia.
@@ -469,7 +469,7 @@ Para pré-visualizar o indicador compacto de conexão no cabeçalho sem abrir um
 ```sh
 sandbox=$(mktemp -d)
 mkdir -p "$sandbox/home" "$sandbox/data"
-OXIGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-connection-status
+RUSTGRAM_HOME="$sandbox/home" XDG_DATA_HOME="$sandbox/data" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-connection-status
 ```
 
 A fixture exibe **Updating…** na conversa sintética. No uso normal, o indicador acompanha as tentativas de conexão e atualização; ele fica oculto em cache-only enquanto nenhuma conexão é solicitada.
@@ -490,10 +490,10 @@ Figurinhas de vídeo do painel e do histórico também animam, decodificadas em 
 
 **Medições** (release, uma thread de decodificação, máquina do spike — 14 núcleos, ffmpeg 9.1): sticker 512×512 com alfa decodifica a ~1,4 ms/quadro na resolução nativa e a ~1,1 ms/quadro já convertido para o tamanho de bolha (~220 px); clip 240p com alfa fica em ~0,8 ms/quadro nativo. Reproduza com `cargo test --release bench_decode -- --ignored --nocapture` dentro de `experimental/egui-chat`.
 
-Para depurar desempenho, `OXIGRAM_STICKER_PERF=1` imprime por segundo o tempo médio de render e de upload por quadro, quadros por segundo, quantos vieram do cache e o intervalo médio entre frames da interface. `OXIGRAM_STICKER_FIXTURE_TGS=/caminho/arquivo.tgs` anima os stickers das fixtures locais sem conexão; `OXIGRAM_STICKER_FIXTURE_WEBM=/caminho/arquivo.webm` faz o mesmo para figurinhas de vídeo (com as duas variáveis, os ladrilhos da prévia alternam Lottie e webm):
+Para depurar desempenho, `RUSTGRAM_STICKER_PERF=1` imprime por segundo o tempo médio de render e de upload por quadro, quadros por segundo, quantos vieram do cache e o intervalo médio entre frames da interface. `RUSTGRAM_STICKER_FIXTURE_TGS=/caminho/arquivo.tgs` anima os stickers das fixtures locais sem conexão; `RUSTGRAM_STICKER_FIXTURE_WEBM=/caminho/arquivo.webm` faz o mesmo para figurinhas de vídeo (com as duas variáveis, os ladrilhos da prévia alternam Lottie e webm):
 
 ```sh
-OXIGRAM_STICKER_FIXTURE_TGS="$PWD/fixtures/exemplo.tgs" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-sticker-history
+RUSTGRAM_STICKER_FIXTURE_TGS="$PWD/fixtures/exemplo.tgs" cargo run --manifest-path experimental/egui-chat/Cargo.toml -- --cache --fixture-sticker-history
 ```
 
 ![Figurinha animada no meio de um quadro, no histórico](screenshots/sticker-animation-bubble.png)
@@ -510,7 +510,7 @@ OXIGRAM_STICKER_FIXTURE_TGS="$PWD/fixtures/exemplo.tgs" cargo run --manifest-pat
 cargo run --release --locked --manifest-path experimental/egui-chat/Cargo.toml -- --live
 ```
 
-Use o perfil do Oxigram e feche o cliente Slint antes de conectar. Se o perfil ainda não estiver autenticado, a tela de telefone reutiliza os países e a formatação do cliente nativo; **Next** valida localmente e só então pede um código ao núcleo. Este modo usa histórico e atualizações do Telegram, envia texto ou um arquivo arrastado à janela (até 64 MB), e oferece respostas, edição de texto simples, reações, encaminhamento, exclusão com confirmação e arquivamento. No Linux, um vídeo ou GIF visível de até 20 MB pode tocar sem som.
+Use o perfil do Rustgram e feche o cliente Slint antes de conectar. Se o perfil ainda não estiver autenticado, a tela de telefone reutiliza os países e a formatação do cliente nativo; **Next** valida localmente e só então pede um código ao núcleo. Este modo usa histórico e atualizações do Telegram, envia texto ou um arquivo arrastado à janela (até 64 MB), e oferece respostas, edição de texto simples, reações, encaminhamento, exclusão com confirmação e arquivamento. No Linux, um vídeo ou GIF visível de até 20 MB pode tocar sem som.
 
 ## Hot reload do tema
 
@@ -518,7 +518,7 @@ Use o perfil do Oxigram e feche o cliente Slint antes de conectar. Se o perfil a
 cargo run --release --locked --manifest-path experimental/egui-chat/Cargo.toml -- --live --dev
 ```
 
-Com a janela aberta, salve as alterações em [theme.json](theme.json) para testar cores, tipografia, medidas da lista e do histórico, escala da interface, menu de fotos e ícones de Arquivados e Mensagens salvas. O mesmo parâmetro funciona com `--cache`. Use `OXIGRAM_EGUI_THEME` para carregar outro arquivo de tema. Um arquivo inválido mantém o último tema válido e registra o erro no terminal. Os valores base e a calibração estão documentados em [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md).
+Com a janela aberta, salve as alterações em [theme.json](theme.json) para testar cores, tipografia, medidas da lista e do histórico, escala da interface, menu de fotos e ícones de Arquivados e Mensagens salvas. O mesmo parâmetro funciona com `--cache`. Use `RUSTGRAM_EGUI_THEME` para carregar outro arquivo de tema. Um arquivo inválido mantém o último tema válido e registra o erro no terminal. Os valores base e a calibração estão documentados em [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md).
 
 Alterações na lógica Rust continuam exigindo recompilação.
 

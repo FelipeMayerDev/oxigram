@@ -1,14 +1,14 @@
 # AUR packages
 
-- `oxigram-bin`: the prebuilt binary from the release `.deb`.
-- `oxigram`: built from the release source with cargo.
+- `rustgram-bin`: the prebuilt binary from the release `.deb`.
+- `rustgram`: built from the release source with cargo.
 
 To publish or update (needs an AUR account with an SSH key):
 
 ```sh
-git clone ssh://aur@aur.archlinux.org/oxigram-bin.git
-cp packaging/aur/oxigram-bin/PKGBUILD oxigram-bin/
-cd oxigram-bin
+git clone ssh://aur@aur.archlinux.org/rustgram-bin.git
+cp packaging/aur/rustgram-bin/PKGBUILD rustgram-bin/
+cd rustgram-bin
 makepkg --printsrcinfo > .SRCINFO
 git add PKGBUILD .SRCINFO && git commit -m "Update to <version>" && git push
 ```

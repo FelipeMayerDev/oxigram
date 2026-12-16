@@ -1,6 +1,6 @@
 fn main() {
     // Translations: English in the sources, the rest in translations/<lang>/
-    // LC_MESSAGES/oxigram-native.po. No context per component, so texts made
+    // LC_MESSAGES/rustgram-native.po. No context per component, so texts made
     // in Rust (src/i18n.rs) share the same entries.
     println!("cargo:rerun-if-changed=translations");
     let config = slint_build::CompilerConfiguration::new()
@@ -15,8 +15,8 @@ fn main() {
         println!("cargo:rerun-if-changed=icons/icon.ico");
         let mut res = tauri_winres::WindowsResource::new();
         res.set_icon("icons/icon.ico");
-        res.set("ProductName", "Oxigram");
-        res.set("FileDescription", "Oxigram");
+        res.set("ProductName", "Rustgram");
+        res.set("FileDescription", "Rustgram");
         res.compile().expect("failed to embed the Windows icon");
     }
 }

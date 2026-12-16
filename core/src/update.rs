@@ -92,8 +92,8 @@ pub fn is_newer(latest: &str, current: &str) -> bool {
 }
 
 /// The installer for this system among the release's files:
-/// oxigram-{windows-x64,windows-x86,windows-arm64}-…-setup.exe,
-/// oxigram-macos-{apple-silicon,intel}-….dmg, oxigram-linux-x64-….AppImage
+/// rustgram-{windows-x64,windows-x86,windows-arm64}-…-setup.exe,
+/// rustgram-macos-{apple-silicon,intel}-….dmg, rustgram-linux-x64-….AppImage
 /// (or .deb when not running as an AppImage).
 fn pick_asset<'a>(names: impl Iterator<Item = &'a str>, prefix: &str, suffix: &str) -> Option<&'a str> {
     names.into_iter().find(|n| n.starts_with(prefix) && n.ends_with(suffix))
@@ -103,20 +103,20 @@ fn pick_asset<'a>(names: impl Iterator<Item = &'a str>, prefix: &str, suffix: &s
 pub fn platform() -> Option<(&'static str, &'static str)> {
     if cfg!(target_os = "windows") {
         let prefix = if cfg!(target_arch = "x86_64") {
-            "oxigram-windows-x64-"
+            "rustgram-windows-x64-"
         } else if cfg!(target_arch = "x86") {
-            "oxigram-windows-x86-"
+            "rustgram-windows-x86-"
         } else if cfg!(target_arch = "aarch64") {
-            "oxigram-windows-arm64-"
+            "rustgram-windows-arm64-"
         } else {
             return None;
         };
         Some((prefix, "-setup.exe"))
     } else if cfg!(target_os = "macos") {
-        Some((if cfg!(target_arch = "aarch64") { "oxigram-macos-apple-silicon-" } else { "oxigram-macos-intel-" }, ".dmg"))
+        Some((if cfg!(target_arch = "aarch64") { "rustgram-macos-apple-silicon-" } else { "rustgram-macos-intel-" }, ".dmg"))
     } else if cfg!(target_os = "linux") && cfg!(target_arch = "x86_64") {
         let appimage = std::env::var_os("APPIMAGE").is_some();
-        Some(("oxigram-linux-x64-", if appimage { ".AppImage" } else { ".deb" }))
+        Some(("rustgram-linux-x64-", if appimage { ".AppImage" } else { ".deb" }))
     } else {
         None
     }
@@ -419,12 +419,12 @@ mod tests {
             draft: false,
             prerelease: false,
             assets: vec![
-                RawAsset { name: "oxigram-windows-x86-0.3.1-setup.exe".into(), browser_download_url: "https://a/x86".into(), size: 1 },
-                RawAsset { name: "oxigram-windows-x64-0.3.1-setup.exe".into(), browser_download_url: "https://a/x64".into(), size: 2 },
+                RawAsset { name: "rustgram-windows-x86-0.3.1-setup.exe".into(), browser_download_url: "https://a/x86".into(), size: 1 },
+                RawAsset { name: "rustgram-windows-x64-0.3.1-setup.exe".into(), browser_download_url: "https://a/x64".into(), size: 2 },
                 RawAsset { name: "SHA256SUMS.txt".into(), browser_download_url: "https://a/sums".into(), size: 3 },
             ],
         };
-        let release = release_from(raw, Some(("oxigram-windows-x64-", "-setup.exe"))).unwrap();
+        let release = release_from(raw, Some(("rustgram-windows-x64-", "-setup.exe"))).unwrap();
         assert_eq!(release.version, "0.3.1");
         assert_eq!(release.asset.unwrap().url, "https://a/x64");
         assert_eq!(release.sums.as_deref(), Some("https://a/sums"));
@@ -438,9 +438,9 @@ mod tests {
 
     #[test]
     fn sums_file() {
-        let sums = format!("{}  oxigram-a.exe\n{} *oxigram-b.dmg\n", "a".repeat(64), "B".repeat(64));
-        assert_eq!(expected_sum(&sums, "oxigram-a.exe"), Some("a".repeat(64)));
-        assert_eq!(expected_sum(&sums, "oxigram-b.dmg"), Some("B".repeat(64)));
+        let sums = format!("{}  rustgram-a.exe\n{} *rustgram-b.dmg\n", "a".repeat(64), "B".repeat(64));
+        assert_eq!(expected_sum(&sums, "rustgram-a.exe"), Some("a".repeat(64)));
+        assert_eq!(expected_sum(&sums, "rustgram-b.dmg"), Some("B".repeat(64)));
         assert_eq!(expected_sum(&sums, "other"), None);
     }
 
@@ -466,7 +466,7 @@ mod tests {
     async fn downloads_an_asset() {
         let release = check(&ProxyConfig::default(), "0.0.1").await.unwrap().expect("a release");
         let asset = release.asset.expect("an installer for this system");
-        let path = std::env::temp_dir().join("oxigram-update-test.bin");
+        let path = std::env::temp_dir().join("rustgram-update-test.bin");
         let digest = get_to(&ProxyConfig::default(), &asset.url, &path, &|_| {}).await.unwrap();
         let size = std::fs::metadata(&path).unwrap().len();
         let _ = std::fs::remove_file(&path);

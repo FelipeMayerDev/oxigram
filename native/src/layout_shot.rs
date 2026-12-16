@@ -1,6 +1,6 @@
 //! Renders the main window offscreen to PNG files, to check the layout at a
 //! given window size without a screen. Run by hand:
-//! `OXIGRAM_SHOT_DIR=some/folder cargo test -p rustgram-native layout_shot -- --ignored`
+//! `RUSTGRAM_SHOT_DIR=some/folder cargo test -p rustgram-native layout_shot -- --ignored`
 
 use std::rc::Rc;
 
@@ -38,7 +38,7 @@ fn save(window: &MinimalSoftwareWindow, width: u32, height: u32, path: &std::pat
 #[test]
 #[ignore]
 fn layout_shot() {
-    let Ok(dir) = std::env::var("OXIGRAM_SHOT_DIR") else { return };
+    let Ok(dir) = std::env::var("RUSTGRAM_SHOT_DIR") else { return };
     let dir = std::path::PathBuf::from(dir);
     let window = MinimalSoftwareWindow::new(RepaintBufferType::NewBuffer);
     slint::platform::set_platform(Box::new(Offscreen(window.clone()))).unwrap();

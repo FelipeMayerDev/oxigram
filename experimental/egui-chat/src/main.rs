@@ -145,7 +145,7 @@ fn main() -> eframe::Result {
         std::env::args().any(|arg| arg == "--fixture-scheduled-message");
     // Packaged binaries open the real client on double-click. Explicit
     // arguments retain the fixture, benchmark and classic launch modes.
-    let packaged = option_env!("OXIGRAM_PACKAGE").is_some() && std::env::args_os().len() == 1;
+    let packaged = option_env!("RUSTGRAM_PACKAGE").is_some() && std::env::args_os().len() == 1;
     let live = packaged || !std::env::args().any(|arg| arg.starts_with("--fixture-"))
         && std::env::args().any(|arg| arg == "--live");
     let dev = std::env::args().any(|arg| arg == "--dev");

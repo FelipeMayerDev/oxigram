@@ -25,11 +25,11 @@ pub const ROUND_BUTTON_MIN_HEIGHT: f32 = 34.0;
 pub const ROUND_BUTTON_CORNER_RADIUS: u8 = 17;
 
 fn user_interface_scale_id() -> Id {
-    Id::unique("oxigram-user-interface-scale")
+    Id::unique("rustgram-user-interface-scale")
 }
 
 fn classic_night_theme_id() -> Id {
-    Id::unique("oxigram-classic-night-theme")
+    Id::unique("rustgram-classic-night-theme")
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
@@ -1178,11 +1178,11 @@ pub fn set_user_interface_scale(ctx: &Context, scale: u32) {
 }
 
 fn night_mode_id() -> Id {
-    Id::unique("oxigram-night-mode")
+    Id::unique("rustgram-night-mode")
 }
 
 fn visual_v2_id() -> Id {
-    Id::unique("oxigram-visual-v2")
+    Id::unique("rustgram-visual-v2")
 }
 
 /// True while the night palette is active. The app ships dark-first, so a
@@ -1331,7 +1331,7 @@ pub struct Watcher {
 impl Watcher {
     pub fn new() -> Self {
         Self {
-            path: std::env::var_os("OXIGRAM_EGUI_THEME")
+            path: std::env::var_os("RUSTGRAM_EGUI_THEME")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("theme.json")),
             next_check: Instant::now(),

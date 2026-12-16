@@ -203,7 +203,7 @@ mod tests {
 
     #[test]
     fn a_damaged_file_is_replaced_and_still_opens() {
-        let dir = std::env::temp_dir().join(format!("oxigram-damaged-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rustgram-damaged-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("rustgram.db");
@@ -235,7 +235,7 @@ mod tests {
     /// must still leave a working database.
     #[test]
     fn a_damaged_file_held_open_is_emptied_in_place() {
-        let dir = std::env::temp_dir().join(format!("oxigram-held-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rustgram-held-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("rustgram.db");

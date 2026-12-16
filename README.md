@@ -7,6 +7,8 @@
 **A native Telegram desktop client in Rust that runs in a few dozen MB of RAM.**<br>
 Rust talks MTProto directly and draws its own window. No TDLib, no Electron, no WebView, no Qt.
 
+Rustgram is the continuation of the **Oxigram** project, reborn with its own identity.
+
 [![License: MIT](https://img.shields.io/badge/license-MIT-2a8cf0?style=flat-square)](LICENSE) [![Rust](https://img.shields.io/badge/Rust-grammers-dea584?style=flat-square&logo=rust&logoColor=white)](https://codeberg.org/Lonami/grammers) [![Slint](https://img.shields.io/badge/UI-Slint-2379f4?style=flat-square)](https://slint.dev) [![Platforms](https://img.shields.io/badge/platforms-Windows%20·%20Linux%20·%20macOS-0078d4?style=flat-square)](#install)
 
 **English** · [Русский](README.ru.md)
@@ -88,13 +90,13 @@ Installers are attached to the [releases](https://github.com/FelipeMayerDev/rust
 
 | File | System |
 |---|---|
-| `oxigram-windows-x64-…-setup.exe` | Windows 10/11, 64-bit |
-| `oxigram-windows-x86-…-setup.exe` | Windows 10/11, 32-bit |
-| `oxigram-windows-arm64-…-setup.exe` | Windows 11 on ARM |
-| `oxigram-linux-x64-….deb` | Ubuntu 20.04+, Debian 11+, Mint |
-| `oxigram-linux-x64-….AppImage` | other distributions (glibc 2.31+: ALT p10, Fedora 33 and newer) |
-| `oxigram-macos-apple-silicon-….dmg` | Mac with M1/M2/M3/M4 (macOS 11+) |
-| `oxigram-macos-intel-….dmg` | Mac with Intel (macOS 10.13 High Sierra+) |
+| `rustgram-windows-x64-…-setup.exe` | Windows 10/11, 64-bit |
+| `rustgram-windows-x86-…-setup.exe` | Windows 10/11, 32-bit |
+| `rustgram-windows-arm64-…-setup.exe` | Windows 11 on ARM |
+| `rustgram-linux-x64-….deb` | Ubuntu 20.04+, Debian 11+, Mint |
+| `rustgram-linux-x64-….AppImage` | other distributions (glibc 2.31+: ALT p10, Fedora 33 and newer) |
+| `rustgram-macos-apple-silicon-….dmg` | Mac with M1/M2/M3/M4 (macOS 11+) |
+| `rustgram-macos-intel-….dmg` | Mac with Intel (macOS 10.13 High Sierra+) |
 
 The builds are not code-signed. On Windows, if SmartScreen warns, choose
 **More info → Run anyway**. On macOS, right-click Rustgram → **Open** the
@@ -121,7 +123,7 @@ You need [Rust](https://rustup.rs) (stable).
 
 ```sh
 git clone https://github.com/FelipeMayerDev/rustgram
-cd oxigram
+cd rustgram
 cargo run --release -p rustgram-native
 ```
 

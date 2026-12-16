@@ -87,13 +87,13 @@ impl LayoutWithoutLineBreaksBuilder {
                 .into_iter()
                 .map(parley::style::FontFamilyName::Generic);
 
-            // OXIGRAM patch: "Oxigram Flags" (Twemoji country flags, bundled
+            // RUSTGRAM patch: "Rustgram Flags" (Twemoji country flags, bundled
             // by the app) comes right after the requested family, so pairs of
             // regional indicators and the England / Scotland / Wales tag
             // sequences draw as colour flags. Segoe UI Emoji has no flags and
             // drew them as letters ("RU"). The font covers nothing else, so all
             // other text still falls back as before.
-            let flags = parley::style::FontFamilyName::named("Oxigram Flags");
+            let flags = parley::style::FontFamilyName::named("Rustgram Flags");
             let font_families: &[parley::style::FontFamilyName] = if let Some(family) =
                 &font_request.family
             {
@@ -221,7 +221,7 @@ impl LayoutWithoutLineBreaksBuilder {
                         builder.push(parley::StyleProperty::Underline(true), span.range);
                     }
                     Style::Link => {
-                        // OXIGRAM patch: links are coloured, not underlined, as
+                        // RUSTGRAM patch: links are coloured, not underlined, as
                         // in Telegram Desktop.
                         builder.push(
                             parley::StyleProperty::Brush(Brush {

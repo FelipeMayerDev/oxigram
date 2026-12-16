@@ -1196,7 +1196,7 @@ pub fn show_mini_player(
 
 /// Enriches the `--fixture-audio-playback` chat with a multi-track music queue
 /// (one with album cover art, two with peer-color fallback tiles) alongside the
-/// separate voice message. Setting `OXIGRAM_MUSIC_FIXTURE=mini-player` appends
+/// separate voice message. Setting `RUSTGRAM_MUSIC_FIXTURE=mini-player` appends
 /// conversation messages below the tracks so the playing track starts scrolled
 /// out of view with the mini-player docked at the bottom.
 pub fn enhance_audio_fixture(history: &mut Vec<MessageRow>, audio_sample_len: usize) {
@@ -1243,7 +1243,7 @@ pub fn enhance_audio_fixture(history: &mut Vec<MessageRow>, audio_sample_len: us
     third.playable = true;
     history.push(third);
 
-    if std::env::var("OXIGRAM_MUSIC_FIXTURE").ok().as_deref() == Some("mini-player") {
+    if std::env::var("RUSTGRAM_MUSIC_FIXTURE").ok().as_deref() == Some("mini-player") {
         let lines = [
             "Curti bastante essa seleção para trabalhar hoje.",
             "A transição entre Debussy e Satie ficou bem suave.",
@@ -1298,7 +1298,7 @@ pub fn seed_audio_fixture_files(files_dir: &Path, audio_sample: &[u8]) -> std::i
 }
 
 /// Loads the fixture album cover art texture and optionally starts track 2
-/// (`(-82, 3)`) when `OXIGRAM_MUSIC_FIXTURE` is set (`"bubble"` or
+/// (`(-82, 3)`) when `RUSTGRAM_MUSIC_FIXTURE` is set (`"bubble"` or
 /// `"mini-player"`) for deterministic visual inspection.
 pub fn finish_audio_fixture(
     ctx: &Context,
@@ -1316,7 +1316,7 @@ pub fn finish_audio_fixture(
         );
         ((-82, 3), texture)
     });
-    let mode = std::env::var("OXIGRAM_MUSIC_FIXTURE").ok();
+    let mode = std::env::var("RUSTGRAM_MUSIC_FIXTURE").ok();
     if matches!(mode.as_deref(), Some("bubble" | "mini-player")) {
         let key = (-82, 3);
         music_queue.sync_chat(key, history, cache_root);

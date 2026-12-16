@@ -1,4 +1,4 @@
-# Spike: decoding webm/VP9 in Oxigram (video stickers & video)
+# Spike: decoding webm/VP9 in Rustgram (video stickers & video)
 
 **Status**: evidence for the follow-up declared by PR #143. Nothing here is
 wired into the app; the spike lives in `spike/webm-decode` (own Cargo

@@ -855,7 +855,7 @@ mod tests {
     /// and the reader must see committed rows (issue #174 chat-open path).
     #[test]
     fn ui_sync_read_runs_while_worker_writes() {
-        let dir = std::env::temp_dir().join(format!("oxigram-concurrent-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rustgram-concurrent-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("rustgram.db");

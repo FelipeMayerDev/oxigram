@@ -1260,7 +1260,7 @@ fn save() {
         return;
     };
     let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("jpg").to_owned();
-    let target = free_name(&dir, &format!("oxigram_{id}"), &ext);
+    let target = free_name(&dir, &format!("rustgram_{id}"), &ext);
     match std::fs::copy(&file, &target) {
         Ok(_) => {
             with_app(|app| {

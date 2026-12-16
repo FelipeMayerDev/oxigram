@@ -106,7 +106,7 @@ mod tests {
 
     #[test]
     fn save_load_clear_roundtrip() {
-        let dir = std::env::temp_dir().join(format!("oxigram-config-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rustgram-config-test-{}", std::process::id()));
         let keys = ApiKeys::parse(42, "0123456789abcdef0123456789abcdef").unwrap();
 
         assert!(load_keys(&dir).is_none());

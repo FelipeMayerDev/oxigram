@@ -89,13 +89,13 @@ Rust сам говорит с серверами Telegram по MTProto и сам
 
 | Файл | Система |
 |---|---|
-| `oxigram-windows-x64-…-setup.exe` | Windows 10/11, 64 бита |
-| `oxigram-windows-x86-…-setup.exe` | Windows 10/11, 32 бита |
-| `oxigram-windows-arm64-…-setup.exe` | Windows 11 на ARM |
-| `oxigram-linux-x64-….deb` | Ubuntu 20.04+, Debian 11+, Mint |
-| `oxigram-linux-x64-….AppImage` | другие дистрибутивы (glibc 2.31+: ALT p10, Fedora 33 и новее) |
-| `oxigram-macos-apple-silicon-….dmg` | Mac на M1/M2/M3/M4 (macOS 11+) |
-| `oxigram-macos-intel-….dmg` | Mac на Intel (macOS 10.13 High Sierra+) |
+| `rustgram-windows-x64-…-setup.exe` | Windows 10/11, 64 бита |
+| `rustgram-windows-x86-…-setup.exe` | Windows 10/11, 32 бита |
+| `rustgram-windows-arm64-…-setup.exe` | Windows 11 на ARM |
+| `rustgram-linux-x64-….deb` | Ubuntu 20.04+, Debian 11+, Mint |
+| `rustgram-linux-x64-….AppImage` | другие дистрибутивы (glibc 2.31+: ALT p10, Fedora 33 и новее) |
+| `rustgram-macos-apple-silicon-….dmg` | Mac на M1/M2/M3/M4 (macOS 11+) |
+| `rustgram-macos-intel-….dmg` | Mac на Intel (macOS 10.13 High Sierra+) |
 
 Сборки без цифровой подписи. В Windows, если SmartScreen предупреждает:
 **Подробнее → Выполнить в любом случае**. В macOS при первом запуске: правый
@@ -123,7 +123,7 @@ SOCKS5 либо HTTP.
 
 ```sh
 git clone https://github.com/FelipeMayerDev/rustgram
-cd oxigram
+cd rustgram
 cargo run --release -p rustgram-native
 ```
 

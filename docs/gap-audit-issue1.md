@@ -72,7 +72,7 @@ Headline: the entire PR #132 top-10 roadmap is closed. What remains is (a) secon
 | Photo / GIF | 🟡 | EXISTS — GIF badge + play/pause overlay, video duration badge, YouTube/web play overlay | GIF decode capped 240 frames (`chat_playback.rs:35`); crop-fill only |
 | Video | 🟡 | EXISTS-fidelity — controls with play/pause, seek, time, speed `VIDEO_SPEEDS`, unmute + volume, fullscreen action + viewport state (`cache_chat.rs:22991,23193-23227`) | GStreamer/Linux only; no PiP; no round video *(declared)* |
 | Voice / audio | ❌ | EXISTS-fidelity — waveform bubble + round voice bubble (`paint_round_voice` `bubble.rs:954,1085`), separate `VOICE_SPEEDS` 1–3× (`chat_playback.rs`), audio controls | No cover art/performer; no music queue/mini-player *(declared)* |
-| File/document | ❌ | EXISTS — `DocumentCard` (`bubble.rs:188`) with per-type icon color; `Request::DownloadDocument` to Downloads/Oxigram with progress + cancel (`draw_download_progress` `cache_chat.rs:8080`) | No open-after-download; no download for other media kinds; export path fixed |
+| File/document | ❌ | EXISTS — `DocumentCard` (`bubble.rs:188`) with per-type icon color; `Request::DownloadDocument` to Downloads/Rustgram with progress + cancel (`draw_download_progress` `cache_chat.rs:8080`) | No open-after-download; no download for other media kinds; export path fixed |
 | Sticker | ❌ | EXISTS-fidelity — static + animated `.tgs` (`rlottie`, `sticker_anim.rs:631`) and `.webm` (`webm_decode::StickerDecoder`, `sticker_anim.rs:726`) sticker render (`sticker_anim::bubble_frame` `bubble.rs:2314,2496`) | No pack/set name tooltip/click; not added/removed from bubble |
 | Album | ❌ | EXISTS — `album_end` grouping (`cache_chat.rs:22422`) + tdesktop ratio layouts (`album_layout_two/three/four/complex` `bubble.rs:595-771`) | One checkbox per album *(declared)* |
 | Poll / contact / location / dice | ❌ | EXISTS-fidelity — `PollCard` (`bubble.rs:269`) with clickable voting (`Request::PollVote` `cache_chat.rs:1429,5599,22933`), `SpecialMediaCard` (`458`), poll composer window | Contact/location are text tiles (no avatar/map); invoice MISSING |
@@ -112,7 +112,7 @@ Headline: the entire PR #132 top-10 roadmap is closed. What remains is (a) secon
 | Video controls | ❌ | EXISTS — speed/unmute/volume/fullscreen (`cache_chat.rs:22991,23193`) | Linux-only backend; PiP; round video *(declared)* |
 | Audio/voice | ❌ | EXISTS-fidelity — playback speeds, seek; download to disk | Music queue/mini-player *(declared)*; album art/performer |
 | Download progress / cancel | ❌ | EXISTS — `draw_download_progress` `cache_chat.rs:8080` (bar + Cancelar button) | Photos/GIFs export separately; no open-after-save |
-| Save file | ❌ | EXISTS — photo Save/Copy via `photo_menu` actions → `Request::ExportPhoto`; documents to Downloads/Oxigram | No Save-as path dialog; document "open" missing |
+| Save file | ❌ | EXISTS — photo Save/Copy via `photo_menu` actions → `Request::ExportPhoto`; documents to Downloads/Rustgram | No Save-as path dialog; document "open" missing |
 | Album grid | ❌ | EXISTS — tdesktop ratio layouts (`bubble.rs:595-771`) | Per-cell badges |
 | Shared media tabs (Info) | — | EXISTS — 7 tabs incl. Pinned (`SharedMediaTab` `cache_chat.rs:1083`); Photos/GIFs 3-column tile grid (`shared_media_grid` `21377`) | No pagination *(declared)*; no per-tab counts; no Video/Similar-channels tabs; music/voice rows are 52 px lists |
 | Storage settings | — | EXISTS — Data and Storage section (total size + Clear, `cache_confirmation_window` `cache_chat.rs:18518`) | Per-type sizes/limits, auto-download matrix *(declared)*; storage path |
@@ -131,7 +131,7 @@ Headline: the entire PR #132 top-10 roadmap is closed. What remains is (a) secon
 | Data & Storage | ❌ | EXISTS — total size + clear cache (`18518`) | Per-type breakdown, path, auto-download *(declared)* |
 | Proxy | ❌ | EXISTS — `proxy_settings_ui.rs:1-589` (SOCKS5/HTTP), reachable from Advanced | MTProto unsupported (core); no ping checker, share-by-link, edit flow |
 | Shortcuts | ❌ | EXISTS — `shortcuts.rs` 29 actions + capture editor | tdesktop default set ~60; hint text literals |
-| About | ❌ | EXISTS-fidelity — `about_dialog.rs` ("About Oxigram" `35`) | Oxigram-branded; layout differs from tdesktop |
+| About | ❌ | EXISTS-fidelity — `about_dialog.rs` ("About Rustgram" `35`) | Rustgram-branded; layout differs from tdesktop |
 | Confirm dialogs | ❌ generic | EXISTS — `confirmation_dialog.rs` reused; message delete carries `ConfirmDelete{revoke}` | `logout_confirmation` `19028` and `cache_confirmation_window` `18518` still hand-built |
 | Connection overlay | ❌ | EXISTS — full-width bar | Proxy states |
 

@@ -11525,6 +11525,16 @@ pub struct CacheChat {
     cached_page_revision: Option<u64>,
     cached_page_ids: HashSet<i32>,
     layout: Vec<Bubble>,
+    /// Recent chats' loaded first pages, kept so switching back to a chat
+    /// renders it instantly instead of blanking until the SQLite page
+    /// lands (tdesktop keeps local history in memory the same way).
+    page_stashes: HashMap<i64, Vec<MessageRow>>,
+    page_stash_order: VecDeque<i64>,
+    /// Local profile for synchronous cached-page reads on the UI thread
+    /// (None under fixtures). Opens its own readonly connection; WAL keeps
+    /// it parallel to the worker's readers.
+    profile: Option<Profile>,
+    db: std::sync::Mutex<Option<Connection>>,
     offsets: Vec<f32>,
     layout_width: f32,
     layout_unread_index: Option<usize>,
@@ -12255,6 +12265,7 @@ impl CacheChat {
             || channel_creator_fixture
             || visual_v2_fixture;        let sticker_fixture_without_isolated_home = sticker_history_fixture
             && std::env::var_os("OXIGRAM_HOME").is_none();
+        let mut located_profile = None;
         let local_cache_root = if viewer_filmstrip_fixture {
             Some(viewer_filmstrip_cache_root())
         } else if read_state_menu_fixture
@@ -12307,7 +12318,10 @@ impl CacheChat {
         {
             None
         } else {
-            Profile::locate().ok().map(|profile| profile.media)
+            let profile = Profile::locate().ok();
+            let media = profile.as_ref().map(|profile| profile.media.clone());
+            located_profile = profile;
+            media
         };
         let viewer_filmstrip_cache_error = if viewer_filmstrip_fixture {
             local_cache_root
@@ -12488,6 +12502,10 @@ impl CacheChat {
             cached_page_revision: None,
             cached_page_ids: HashSet::new(),
             layout: Vec::new(),
+            page_stashes: HashMap::new(),
+            page_stash_order: VecDeque::new(),
+            profile: located_profile,
+            db: std::sync::Mutex::new(None),
             offsets: vec![0.0],
             layout_width: 0.0,
             layout_unread_index: None,
@@ -14632,7 +14650,33 @@ impl CacheChat {
         self.search_submitted = None;
         self.message_query.clear();
         self.revision += 1;
-        self.history.clear();
+        // Keep the outgoing chat's page so switching back renders it at once;
+        // the SQLite page and the network refresh merge over it by id.
+        if let Some(old) = self.peer
+            && old != peer
+            && self.history_established
+            && !self.history.is_empty()
+        {
+            self.page_stashes.insert(old, std::mem::take(&mut self.history));
+            self.page_stash_order.retain(|stashed| *stashed != old);
+            self.page_stash_order.push_back(old);
+            while self.page_stash_order.len() > 8 {
+                if let Some(old) = self.page_stash_order.pop_front() {
+                    self.page_stashes.remove(&old);
+                }
+            }
+        }
+        let restored = match self.page_stashes.remove(&peer) {
+            Some(rows) if !rows.is_empty() => {
+                self.page_stash_order.retain(|stashed| *stashed != peer);
+                self.history = rows;
+                true
+            }
+            _ => {
+                self.history.clear();
+                false
+            }
+        };
         self.cached_page_peer = None;
         self.cached_page_revision = None;
         self.cached_page_ids.clear();
@@ -14642,8 +14686,22 @@ impl CacheChat {
         self.prepend = 0;
         self.at_bottom = true;
         self.force_latest = true;
-        self.history_established = false;
-        self.history_latest_id = None;
+        self.history_established = restored;
+        self.history_latest_id = restored.then(|| self.history.last().map(|row| row.id)).flatten();
+        // First visit this session: read the cached page synchronously so the
+        // chat opens filled instead of blank until the async page lands
+        // (tdesktop reads its local storage inline). The worker's CachedPage
+        // and network refresh still merge over these rows by id.
+        if !restored && self.live && !self.locked {
+            if let Ok(rows) = self.sync_cached_page(peer)
+                && !rows.is_empty()
+            {
+                self.more = rows.len() == PAGE_SIZE;
+                self.history = rows;
+                self.history_established = true;
+                self.history_latest_id = self.history.last().map(|row| row.id);
+            }
+        }
         self.new_message_count = 0;
         self.new_message_ids.clear();
         self.error = None;
@@ -15899,6 +15957,21 @@ impl CacheChat {
             self.scroll_to_message = Some((peer, id));
             self.highlight_message((peer, id), ctx);
         }
+    }
+
+    /// Reads the chat's cached first page on the UI thread. The connection is
+    /// readonly and WAL lets it run parallel to the worker's own readers.
+    fn sync_cached_page(&self, peer: i64) -> Result<Vec<MessageRow>, String> {
+        let mut guard = self.db.lock().expect("ui db mutex");
+        if guard.is_none() {
+            let profile = self
+                .profile
+                .as_ref()
+                .ok_or_else(|| String::from("sem perfil"))?;
+            *guard = Some(profile.open()?);
+        }
+        chats::load_messages(guard.as_ref().expect("db connection"), peer, None, PAGE_SIZE)
+            .map_err(|error| error.to_string())
     }
 
     fn page(&mut self, before: Option<i32>) {

@@ -11641,6 +11641,7 @@ pub struct CacheChat {
     /// lands (tdesktop keeps local history in memory the same way).
     page_stashes: HashMap<i64, Vec<MessageRow>>,
     page_stash_order: VecDeque<i64>,
+    layout_stashes: HashMap<i64, (Vec<Bubble>, Vec<f32>)>,
     /// Local profile for synchronous cached-page reads on the UI thread
     /// (None under fixtures). Opens its own readonly connection; WAL keeps
     /// it parallel to the worker's readers.
@@ -12620,6 +12621,7 @@ impl CacheChat {
             layout: Vec::new(),
             page_stashes: HashMap::new(),
             page_stash_order: VecDeque::new(),
+            layout_stashes: HashMap::new(),
             profile: located_profile,
             db: std::sync::Mutex::new(None),
             offsets: vec![0.0],
@@ -14872,14 +14874,23 @@ impl CacheChat {
             while self.page_stash_order.len() > 8 {
                 if let Some(old) = self.page_stash_order.pop_front() {
                     self.page_stashes.remove(&old);
+                    self.layout_stashes.remove(&old);
                 }
             }
+            self.layout_stashes.insert(
+                old,
+                (std::mem::take(&mut self.layout), std::mem::take(&mut self.offsets)),
+            );
         }
         let restored = match self.page_stashes.remove(&peer) {
             Some(mut rows) if !rows.is_empty() => {
                 self.page_stash_order.retain(|stashed| *stashed != peer);
                 resolve_forward_names(&mut rows, &self.dialogs);
                 self.history = rows;
+                if let Some((layout, offsets)) = self.layout_stashes.remove(&peer) {
+                    self.layout = layout;
+                    self.offsets = offsets;
+                }
                 true
             }
             _ => {

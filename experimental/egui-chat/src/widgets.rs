@@ -134,7 +134,8 @@ impl Menu<'_> {
     }
 }
 
-/// Unread counter pill: blue for chats, grey for muted ones, "99+" above 99.
+/// Unread counter pill: accent for chats, faded without background for
+/// muted ones, "99+" above 99.
 pub fn badge(p: &egui::Painter, right: f32, center_y: f32, count: i32, muted: bool, theme: Theme) {
     let Some(label) = badge_label(count) else {
         return;
@@ -145,16 +146,14 @@ pub fn badge(p: &egui::Painter, right: f32, center_y: f32, count: i32, muted: bo
         Pos2::new(right - width, center_y - theme::BADGE_HEIGHT * 0.5),
         vec2(width, theme::BADGE_HEIGHT),
     );
-    p.rect_filled(
-        rect,
-        theme::BADGE_CORNER_RADIUS,
-        if muted {
-            theme.colors.dialogs_unread_bg_muted
-        } else {
-            theme.colors.dialogs_unread_bg
-        },
-    );
-    p.text(rect.center(), Align2::CENTER_CENTER, label, font, Color32::WHITE);
+    let (bg, fg) = if muted {
+        // tdesktop: muted chats fade the count, no pill background.
+        (Color32::TRANSPARENT, theme.colors.dialogs_text_fg)
+    } else {
+        (theme.colors.dialogs_unread_bg, Color32::WHITE)
+    };
+    p.rect_filled(rect, theme::BADGE_CORNER_RADIUS, bg);
+    p.text(rect.center(), Align2::CENTER_CENTER, label, font, fg);
 }
 
 pub fn badge_width(p: &egui::Painter, count: i32) -> Option<f32> {

@@ -1576,6 +1576,16 @@ fn take_unread_scroll_target(scroll_to_unread: &mut bool, index: Option<usize>) 
     None
 }
 
+/// tdesktop-style window title: the unread total as a "(N) " prefix, capped at
+/// 99+, and no prefix when there is nothing unread.
+fn unread_title(unread: u64) -> String {
+    match unread {
+        0 => "Rustgram".to_owned(),
+        n if n > 99 => "(99+) Rustgram".to_owned(),
+        n => format!("({n}) Rustgram"),
+    }
+}
+
 fn search_response_is_current(sequence: u64, current_sequence: u64, open: bool) -> bool {
     open && sequence == current_sequence
 }
@@ -2507,6 +2517,11 @@ enum Request {
         send_as_id: Option<i64>,
         silent: bool,
     },
+    /// Voice-to-text from the "Aa" chip on a voice bubble.
+    Transcribe {
+        peer: i64,
+        id: i32,
+    },
     Edit {
         peer: i64,
         id: i32,
@@ -3372,6 +3387,12 @@ enum Update {
         peer: i64,
         sequence: u64,
         result: Result<MessageRow, String>,
+    },
+    /// Answer to `Request::Transcribe`: the voice note's transcript.
+    Transcribed {
+        peer: i64,
+        id: i32,
+        result: Result<String, String>,
     },
     Action(Result<(), String>),
     Forwarded {
@@ -6628,6 +6649,7 @@ fn worker(
                 | Request::ManagePasscode(_)
                 | Request::SetProxy(_)
                 | Request::SignOut
+                | Request::Transcribe { .. }
                 | Request::CheckDeleted { .. }
                 | Request::Discussion { .. }
                 | Request::DiscussionRoot { .. }
@@ -7635,6 +7657,15 @@ fn online_worker(
                         sequence,
                         result,
                     });
+                });
+            }
+            Request::Transcribe { peer, id } => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let result =
+                        actions::transcribe_voice(&telegram, peer, id).await.map_err(live_error);
+                    sink.publish(Update::Transcribed { peer, id, result });
                 });
             }
             Request::Edit { peer, id, text } => sink.publish(Update::Sent {
@@ -8891,6 +8922,15 @@ mod attachment_transport_tests {
     }
 
     #[test]
+    fn unread_title_matches_tdesktop_badge_format() {
+        assert_eq!(unread_title(0), "Rustgram");
+        assert_eq!(unread_title(1), "(1) Rustgram");
+        assert_eq!(unread_title(99), "(99) Rustgram");
+        assert_eq!(unread_title(100), "(99+) Rustgram");
+        assert_eq!(unread_title(1500), "(99+) Rustgram");
+    }
+
+    #[test]
     fn compress_for_sending_shrinks_oversized_photos_to_jpeg() {
         let (name, bytes) = compress_for_sending("picture.png.jpeg", jpeg_bytes(2000, 1000));
         assert_eq!(name, "picture.png.jpg");
@@ -9606,6 +9646,66 @@ fn draw_audio_controls(
         );
     }
     (toggle, seek, speed)
+}
+
+/// Screen rect of the "Aa" transcribe chip on a voice bubble: pinned to the
+/// top-right corner over the waveform strip's right end (tdesktop shortens
+/// the waveform to make room; bubble.rs owns layout, so we overlay).
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn transcript_chip_rect(bubble: Rect, seek: Option<Rect>) -> Rect {
+    let anchor = seek.map_or_else(|| bubble.right_top(), |rect| rect.right_top());
+    Rect::from_min_size(pos2(anchor.x - 26.0, anchor.y + 2.0), vec2(24.0, 24.0))
+}
+
+/// The round "Aa" chip that requests and opens a voice note's transcript.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn paint_transcript_chip(ui: &Ui, rect: Rect, open: bool, hovered: bool) {
+    let colors = crate::theme::current(ui.ctx()).colors;
+    let painter = ui.painter();
+    let fill = if open || hovered {
+        colors.msg_waveform_in_active_fg
+    } else {
+        colors.msg_waveform_in_active_fg.gamma_multiply(0.72)
+    };
+    painter.rect_filled(rect, rect.height() * 0.5, fill);
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        "Aa",
+        crate::appearance::themed_font(painter.ctx(), crate::appearance::STYLE_CAPTION_STRONG),
+        Color32::WHITE,
+    );
+}
+
+/// Floating panel below the voice bubble with its transcript, as in
+/// tdesktop's expanded bubble (the bubble layout is frozen in bubble.rs, so
+/// the text lands in a popover anchored under the waveform instead).
+/// Returns the panel rect for outside-click dismissal.
+#[cfg(any(target_os = "linux", target_os = "windows"))]
+fn paint_transcript_panel(ui: &Ui, bubble: Rect, text: &str, loading: bool) -> Rect {
+    let colors = crate::theme::current(ui.ctx()).colors;
+    let painter = ui.painter();
+    let width = bubble.width().clamp(140.0, 340.0);
+    let font = crate::appearance::themed_font(painter.ctx(), crate::appearance::STYLE_BODY);
+    let color = if loading {
+        colors.window_sub_text_fg
+    } else {
+        colors.history_text_in_fg
+    };
+    let galley = painter.layout(text.to_owned(), font, color, width - 20.0);
+    let rect = Rect::from_min_size(
+        pos2(bubble.left(), bubble.bottom() + 6.0),
+        galley.size() + vec2(20.0, 16.0),
+    );
+    painter.rect_filled(rect, 10.0, colors.msg_in_bg);
+    painter.rect_stroke(
+        rect,
+        10.0,
+        egui::Stroke::new(1.0, colors.msg_waveform_in_inactive_fg.gamma_multiply(0.6)),
+        egui::StrokeKind::Outside,
+    );
+    painter.galley(rect.min + vec2(10.0, 8.0), galley, color);
+    rect
 }
 
 struct Pictures {
@@ -11736,6 +11836,13 @@ pub struct CacheChat {
     /// Peer → (cooldown started at, cooldown seconds). Repeated failures
     /// double the window; a FLOOD_WAIT pins it to Telegram's wait.
     deleted_cooldown: HashMap<i64, (std::time::Instant, u64)>,
+    /// Voice-note transcripts ("Aa" chip), keyed by (peer, message id);
+    /// fetched once per session from `messages.transcribeAudio`.
+    transcripts: HashMap<(i64, i32), String>,
+    /// Transcriptions in flight: one RPC per key until the answer lands.
+    transcripts_pending: std::collections::HashSet<(i64, i32)>,
+    /// The voice bubble whose transcript popover is open, if any.
+    transcript_open: Option<(i64, i32)>,
     peer_info_errors: HashMap<i64, String>,
     info_media_tab: SharedMediaTab,
     shared_media_pending: HashMap<(i64, SharedMediaTab), u64>,
@@ -12726,6 +12833,9 @@ impl CacheChat {
             deleted_ids: HashMap::new(),
             deleted_pending: std::collections::HashSet::new(),
             deleted_cooldown: HashMap::new(),
+            transcripts: HashMap::new(),
+            transcripts_pending: std::collections::HashSet::new(),
+            transcript_open: None,
             peer_info_errors: HashMap::new(),
             info_media_tab: SharedMediaTab::default(),
             shared_media_pending: HashMap::new(),
@@ -14909,18 +15019,12 @@ impl CacheChat {
     }
 
     fn update_window_title(&mut self, ctx: &egui::Context) {
-        let title = self
-            .peer
-            .and_then(|peer| self.dialogs.iter().find(|row| row.id == peer))
-            .map(|dialog| {
-                let unread = self
-                    .dialogs
-                    .iter()
-                    .map(|row| row.unread.max(0) as u64)
-                    .sum::<u64>();
-                format!("{} – ({unread})", dialog_title(dialog))
-            })
-            .unwrap_or_else(|| "Rustgram".to_owned());
+        let unread = self
+            .dialogs
+            .iter()
+            .map(|row| row.unread.max(0) as u64)
+            .sum::<u64>();
+        let title = unread_title(unread);
         if self.window_title.as_deref() != Some(title.as_str()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.window_title = Some(title);
@@ -17937,6 +18041,21 @@ impl CacheChat {
                         }
                     }
                 }
+                Update::Transcribed { peer, id, result } => {
+                    let key = (peer, id);
+                    self.transcripts_pending.remove(&key);
+                    match result {
+                        Ok(text) => {
+                            self.transcripts.insert(key, text);
+                        }
+                        Err(error) => {
+                            if self.transcript_open == Some(key) {
+                                self.transcript_open = None;
+                            }
+                            self.error = Some(format!("Não foi possível transcrever. {error}"));
+                        }
+                    }
+                }
                 Update::Action(result) => {
                     if let Err(error) = result {
                         self.error = Some(error);
@@ -20373,6 +20492,7 @@ impl CacheChat {
                 if draft.consume_input_markers() {
                     refocus_editor = true;
                 }
+                draft.consume_typed_emoji();
             } else {
                 draft.selection = cursor;
             }
@@ -21935,6 +22055,7 @@ impl CacheChat {
             if draft.consume_input_markers() {
                 refocus_editor = true;
             }
+            draft.consume_typed_emoji();
         } else {
             draft.selection = cursor;
         }
@@ -30581,52 +30702,61 @@ impl CacheChat {
                             }
                         }
 
-                        // Bottom line right: unread pill (`#8774E1` / `#707579`), mention `@`, or pin icon.
+                        // Bottom line right: unread pill (translucent gray), mention
+                        // pill (accent), or pin icon. Muted chats fade without a pill.
                         let badge_y = rect.top() + 50.0;
                         let mut bottom_right = rect.right() - ROW_PAD;
-                        let mentions = row.details.unread_mentions > 0;
-                        if row.unread > 0 {
-                            let badge_text = if row.unread > 99 {
-                                "99+".to_owned()
-                            } else {
-                                row.unread.to_string()
-                            };
+                        let mention_count = row.details.unread_mentions;
+                        let mentions = mention_count > 0;
+                        let mut add_badge = |text: String, bg: Color32, fg: Color32| {
                             let badge_font =
                                 appearance::themed_font(ui.ctx(), appearance::STYLE_BADGE);
-                            let badge_w = v2_pill_badge_width(
-                                &p,
-                                &badge_text,
-                                badge_font.clone(),
-                                badge_h,
-                            );
-                            let (badge_bg, badge_fg) = if active {
-                                (active_fg, colors.dialogs_bg_active)
-                            } else if row.muted {
-                                (colors.dialogs_unread_bg_muted, colors.dialogs_unread_fg)
-                            } else {
-                                (colors.dialogs_unread_bg, colors.dialogs_unread_fg)
-                            };
+                            let badge_w =
+                                v2_pill_badge_width(&p, &text, badge_font.clone(), badge_h);
                             crate::visual_v2::pill_badge(
                                 &p,
                                 pos2(bottom_right - badge_w * 0.5, badge_y),
-                                &badge_text,
+                                &text,
                                 badge_font,
-                                badge_bg,
-                                badge_fg,
+                                bg,
+                                fg,
                                 badge_h,
                             );
                             bottom_right -= badge_w + 5.0;
+                        };
+                        if row.unread > 0 {
+                            let (badge_bg, badge_fg) = crate::visual_v2::dialog_badge_style(
+                                active,
+                                row.muted,
+                                false,
+                                &colors,
+                            );
+                            add_badge(
+                                if row.unread > 99 {
+                                    "99+".to_owned()
+                                } else {
+                                    row.unread.to_string()
+                                },
+                                badge_bg,
+                                badge_fg,
+                            );
                         }
                         if mentions {
-                            let mention_center = pos2(bottom_right - badge_h * 0.5, badge_y);
-                            let (mention_bg, mention_fg) = if active {
-                                (active_fg, colors.dialogs_bg_active)
-                            } else {
-                                (colors.dialogs_unread_bg, colors.dialogs_unread_fg)
-                            };
-                            p.circle_filled(mention_center, badge_h * 0.5, mention_bg);
-                            crate::icons::draw(&p, mention_center, Icon::MentionAt, 18.0, mention_fg);
-                            bottom_right -= badge_h + 5.0;
+                            let (badge_bg, badge_fg) = crate::visual_v2::dialog_badge_style(
+                                active,
+                                row.muted,
+                                true,
+                                &colors,
+                            );
+                            add_badge(
+                                if mention_count > 99 {
+                                    "99+".to_owned()
+                                } else {
+                                    mention_count.to_string()
+                                },
+                                badge_bg,
+                                badge_fg,
+                            );
                         }
                         // Web A: the pin takes the badge slot (bottom-right) when nothing is unread.
                         if row.pinned && row.unread == 0 && !mentions {
@@ -31297,7 +31427,7 @@ impl CacheChat {
                 pos2(preview_right - badge_w * 0.5, rect.top() + 50.0),
                 &badge_text,
                 badge_font,
-                colors.dialogs_unread_bg_muted,
+                colors.dialogs_unread_bg_soft,
                 colors.dialogs_unread_fg,
                 badge_h,
             );
@@ -35819,6 +35949,10 @@ impl CacheChat {
             let mut audio_actions = Vec::new();
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             let mut audio_step = None;
+            // A click that must not dismiss the transcript popover landed on
+            // the chip or the panel this frame.
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            let mut transcript_hit = false;
             let mut cancel_document_download = None;
             let mut open_mention = None;
             let mut open_mention_message = None;
@@ -36469,6 +36603,51 @@ impl CacheChat {
                     if let Some(delta) = crate::chat_playback::step_controls(ui, key, &output) {
                         audio_step = Some(delta);
                     }
+                    if row.kind == "voice" {
+                        let chip = transcript_chip_rect(bounds, output.audio_seek_rect);
+                        let open = self.transcript_open == Some(key);
+                        let chip = ui.interact(
+                            chip,
+                            ui.scope_id().with((key, "voice-transcribe")),
+                            egui::Sense::click(),
+                        );
+                        paint_transcript_chip(ui, chip.rect, open, chip.hovered());
+                        if open {
+                            let stored = self.transcripts.get(&key).cloned();
+                            let (text, loading) = match stored {
+                                Some(text) => (text, false),
+                                None if self.transcripts_pending.contains(&key) => {
+                                    ("Transcrevendo…".to_owned(), true)
+                                }
+                                None => (String::new(), false),
+                            };
+                            if !text.is_empty() {
+                                let panel = paint_transcript_panel(ui, bounds, &text, loading);
+                                transcript_hit |= ui
+                                    .input(|input| input.pointer.interact_pos())
+                                    .is_some_and(|pointer| panel.contains(pointer));
+                            } else if !loading {
+                                // Answer lost (dropped RPC, killed worker):
+                                // drop the stale popover instead of spinning.
+                                self.transcript_open = None;
+                            }
+                        }
+                        if chip.clicked() {
+                            transcript_hit = true;
+                            if open {
+                                self.transcript_open = None;
+                            } else {
+                                self.transcript_open = Some(key);
+                                if !self.transcripts.contains_key(&key)
+                                    && self.transcripts_pending.insert(key)
+                                {
+                                    let _ = self
+                                        .request
+                                        .send(Request::Transcribe { peer: key.0, id: key.1 });
+                                }
+                            }
+                        }
+                    }
                 }
                 if !row.protected
                     && document_click_saves(row)
@@ -36746,6 +36925,14 @@ impl CacheChat {
             #[cfg(any(target_os = "linux", target_os = "windows"))]
             if let Some(delta) = audio_step {
                 self.step_music(delta, ui.ctx());
+            }
+            // Any click outside the chip or the panel closes the transcript.
+            #[cfg(any(target_os = "linux", target_os = "windows"))]
+            if self.transcript_open.is_some()
+                && !transcript_hit
+                && ui.input(|input| input.pointer.any_click())
+            {
+                self.transcript_open = None;
             }
         if let Some(peer) = open_mention {
                 if self.peer != Some(peer) {
@@ -39209,7 +39396,7 @@ fn v2_folder_tab(
         let bg = if selected {
             colors.dialogs_unread_bg
         } else {
-            colors.dialogs_unread_bg_muted
+            colors.dialogs_unread_bg_soft
         };
         crate::visual_v2::pill_badge(
             ui.painter(),
@@ -41304,20 +41491,20 @@ mod tests {
                     && (r.rect.height() - 72.0).abs() < 1.0
                     && (r.rect.width() - 430.0).abs() < 1.0
         )));
-        // Unread pill badges (20px height, #8774E1 unmuted and #707579 muted).
+        // Unread pill: 20px translucent gray for unread rows; muted rows paint
+        // no pill background at all.
         assert!(flat.iter().any(|s| matches!(
             s,
             egui::Shape::Rect(r)
-                if r.fill == Color32::from_rgb(0x87, 0x74, 0xE1)
+                if r.fill == Color32::from_rgba_unmultiplied(0x70, 0x75, 0x79, 0x66)
                     && r.corner_radius == egui::CornerRadius::same(10)
                     && (r.rect.height() - 20.0).abs() < 1.0
         )));
-        assert!(flat.iter().any(|s| matches!(
+        assert!(!flat.iter().any(|s| matches!(
             s,
             egui::Shape::Rect(r)
                 if r.fill == Color32::from_rgb(0x70, 0x75, 0x79)
                     && r.corner_radius == egui::CornerRadius::same(10)
-                    && (r.rect.height() - 20.0).abs() < 1.0
         )));
         // Outgoing checkmarks: #8774E1 on inactive outgoing row and #FFFFFF on active outgoing row.
         assert!(flat.iter().any(|s| matches!(

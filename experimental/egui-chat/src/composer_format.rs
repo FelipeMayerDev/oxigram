@@ -410,6 +410,38 @@ impl Draft {
         false
     }
 
+    /// tdesktop's typed-emoji replacement: a `:shortname:` token completed
+    /// right before the caret becomes its unicode emoji.
+    pub fn consume_typed_emoji(&mut self) -> bool {
+        let (start, end) = sorted(self.selection);
+        if start != end {
+            return false;
+        }
+        let at = start.min(self.text.chars().count());
+        if at == 0 {
+            return false;
+        }
+        let chars: Vec<char> = self.text.chars().collect();
+        // Fires only when the caret sits right after a closing colon.
+        if chars[at - 1] != ':' {
+            return false;
+        }
+        let Some(open) = chars[..at - 1].iter().rposition(|&c| c == ':') else {
+            return false;
+        };
+        let shortname: String = chars[open + 1..at - 1].iter().collect();
+        let Some(emoji) = crate::emoji_shortnames::lookup(&shortname) else {
+            return false;
+        };
+        let mut updated = self.text.clone();
+        let open_byte = char_to_byte(&self.text, open);
+        let at_byte = char_to_byte(&self.text, at);
+        updated.replace_range(open_byte..at_byte, emoji);
+        let cursor = open + emoji.chars().count();
+        self.sync_text_edit(&updated, (cursor, cursor));
+        true
+    }
+
     /// Removes `start..end` (char range) keeping entities consistent.
     fn remove_range(&mut self, start: usize, end: usize) {
         let start_byte = char_to_byte(&self.text, start);
@@ -775,6 +807,34 @@ mod tests {
         assert!(draft.consume_input_markers());
         assert_eq!(draft.text, "olá");
         assert_eq!(draft.entities, [entity("bold", 0, 3)]);
+        assert_eq!(draft.selection, (3, 3));
+    }
+
+    #[test]
+    fn typed_emoji_shortname_is_replaced() {
+        let mut draft = typed("oi :smile:", 10);
+        assert!(draft.consume_typed_emoji());
+        assert_eq!(draft.text, "oi 😄");
+        assert_eq!(draft.selection, (4, 4));
+
+        // Unknown shortname stays as typed text.
+        let mut draft = typed("oi :nope:", 9);
+        assert!(!draft.consume_typed_emoji());
+        assert_eq!(draft.text, "oi :nope:");
+
+        // Only completes right at the caret, never rewrites history.
+        let mut draft = typed(":smile: resto", 13);
+        assert!(!draft.consume_typed_emoji());
+        assert_eq!(draft.text, ":smile: resto");
+
+        // URL-like colons don't resolve.
+        let mut draft = typed("http://a", 8);
+        assert!(!draft.consume_typed_emoji());
+
+        // Works after multibyte text (char indices, not bytes).
+        let mut draft = typed("🫶 :+1:", 8);
+        assert!(draft.consume_typed_emoji());
+        assert_eq!(draft.text, "🫶 👍");
         assert_eq!(draft.selection, (3, 3));
     }
 

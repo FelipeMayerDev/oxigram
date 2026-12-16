@@ -17,6 +17,7 @@ mod cache_chat;
 mod attachment_media;
 mod audio_output;
 mod composer_format;
+mod emoji_shortnames;
 mod confirmation_dialog;
 #[cfg(any(target_os = "linux", target_os = "windows"))]
 mod chat_playback;

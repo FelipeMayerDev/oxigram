@@ -476,7 +476,7 @@ pub const WEB_V2_NIGHT_THEME: Theme = Theme {
         spoiler_out_bg: Color32::from_rgb(0x6A, 0x5A, 0xC2),
         msg_service_bg: Color32::from_rgba_unmultiplied_const(0x2A, 0x2A, 0x2A, 0xCC),
         dialogs_unread_bg: Color32::from_rgb(0x87, 0x74, 0xE1),
-        dialogs_unread_bg_muted: Color32::from_rgb(0x70, 0x75, 0x79),
+        dialogs_unread_bg_soft: Color32::from_rgba_unmultiplied_const(0x70, 0x75, 0x79, 0x66),
         fab_bg: Color32::from_rgb(0x87, 0x74, 0xE1),
         fab_hover: Color32::from_rgb(0x93, 0x82, 0xE6),
         fab_fg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
@@ -643,7 +643,7 @@ pub const WEB_V2_DAY_THEME: Theme = Theme {
         spoiler_out_bg: Color32::from_rgb(0xC5, 0xE5, 0xB5),
         msg_service_bg: Color32::from_rgba_unmultiplied_const(0x4A, 0x95, 0x45, 0x99),
         dialogs_unread_bg: Color32::from_rgb(0x33, 0x90, 0xEC),
-        dialogs_unread_bg_muted: Color32::from_rgb(0xC4, 0xC9, 0xCC),
+        dialogs_unread_bg_soft: Color32::from_rgba_unmultiplied_const(0x70, 0x75, 0x79, 0x33),
         fab_bg: Color32::from_rgb(0x33, 0x90, 0xEC),
         fab_hover: Color32::from_rgb(0x2B, 0x82, 0xD9),
         fab_fg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
@@ -877,6 +877,27 @@ pub fn pill_badge(
     );
 }
 
+/// Sidebar unread badge colors, tdesktop-style: translucent gray pill for
+/// unread counts, accent pill for unread mentions, faded without background
+/// when the chat is muted. The active row inverts fg and bg.
+pub fn dialog_badge_style(
+    active: bool,
+    muted: bool,
+    mention: bool,
+    colors: &Palette,
+) -> (Color32, Color32) {
+    if active {
+        return (colors.window_fg_active, colors.dialogs_bg_active);
+    }
+    if muted {
+        return (Color32::TRANSPARENT, colors.dialogs_text_fg);
+    }
+    if mention {
+        return (colors.dialogs_unread_bg, colors.dialogs_unread_fg);
+    }
+    (colors.dialogs_unread_bg_soft, colors.dialogs_unread_fg)
+}
+
 /// Interactive Telegram Web K pill toggle switch with smooth thumb animation.
 pub fn v2_toggle_switch(
     ui: &mut Ui,
@@ -930,6 +951,40 @@ pub fn v2_toggle_switch(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dialog_badge_styles_match_tdesktop_states() {
+        let colors = WEB_V2_NIGHT_THEME.colors;
+        // Unread: translucent gray pill, regular unread foreground.
+        let (bg, fg) = dialog_badge_style(false, false, false, &colors);
+        assert_eq!(bg, colors.dialogs_unread_bg_soft);
+        assert_ne!(bg.a(), 255, "unread pill must be translucent");
+        assert_eq!(fg, colors.dialogs_unread_fg);
+        // Mention: accent pill, distinct from the unread gray.
+        let (mention_bg, mention_fg) = dialog_badge_style(false, false, true, &colors);
+        assert_eq!(mention_bg, colors.dialogs_unread_bg);
+        assert_eq!(
+            mention_bg,
+            Color32::from_rgb(0x87, 0x74, 0xE1),
+            "mention pill must use the night accent"
+        );
+        assert_ne!(mention_bg, bg);
+        assert_eq!(mention_fg, colors.dialogs_unread_fg);
+        // Muted: no pill at all, faded secondary text — counts and mentions alike.
+        assert_eq!(
+            dialog_badge_style(false, true, false, &colors),
+            (Color32::TRANSPARENT, colors.dialogs_text_fg)
+        );
+        assert_eq!(
+            dialog_badge_style(false, true, true, &colors),
+            (Color32::TRANSPARENT, colors.dialogs_text_fg)
+        );
+        // The active row keeps the inverted treatment regardless of state.
+        assert_eq!(
+            dialog_badge_style(true, true, false, &colors),
+            (colors.window_fg_active, colors.dialogs_bg_active)
+        );
+    }
+
     #[test]
     fn blur_spreads_a_pixel_and_keeps_alpha_mass() {
         let (w, h) = (24, 24);

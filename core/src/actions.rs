@@ -854,6 +854,22 @@ pub async fn send_voice_as(
     send_and_cache(&handles, peer_id, peer, message).await
 }
 
+/// Voice-to-text for the "Aa" chip on voice bubbles: Telegram transcribes
+/// the audio and returns the text (`messages.transcribeAudio`).
+/// # ponytail: a `pending` response carries partial text and the rest arrives
+/// via `updateTranscribedAudio`, which we don't correlate; voice notes are
+/// short enough that the RPC answer is the whole transcript in practice.
+pub async fn transcribe_voice(tg: &Telegram, peer_id: i64, msg_id: i32) -> Result<String, UiError> {
+    let handles = tg.handles().await?;
+    let peer = resolve_peer(&handles, peer_id).await?;
+    let request = tl::functions::messages::TranscribeAudio {
+        peer: (&peer).into(),
+        msg_id,
+    };
+    let tl::enums::messages::TranscribedAudio::Audio(audio) = handles.client.invoke(&request).await?;
+    Ok(audio.text)
+}
+
 async fn send_and_cache(
     handles: &crate::tg::Handles,
     peer_id: i64,

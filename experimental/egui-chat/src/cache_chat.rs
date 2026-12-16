@@ -38,6 +38,9 @@ const PAGE_SIZE: usize = 80;
 /// session of chat switches fully warm, like tdesktop's media cache.
 const THUMB_LIMIT: usize = 512;
 const THUMB_IN_FLIGHT: usize = 16;
+/// Newest thumbnails prefetched when a history page lands, so the first
+/// paint finds them already decoded (issue #174: first-open pop-in).
+const THUMB_PREFETCH: usize = 24;
 // 3.3 / 1.35 scales the measured 40px Wayland wheel step to about 98px.
 const MESSAGE_HISTORY_WHEEL_SCROLL_MULTIPLIER: f32 = 3.3;
 /// Same speed for the chat lists; the default wheel step felt slow there.
@@ -421,7 +424,7 @@ fn pasted_image_file(image: &egui::ColorImage) -> Result<tempfile::NamedTempFile
     let rgba = image::RgbaImage::from_raw(width as u32, height as u32, rgba)
         .ok_or_else(|| "A imagem colada tem dimensões inválidas.".to_owned())?;
     let mut file = tempfile::Builder::new()
-        .prefix("oxigram-paste-")
+        .prefix("rustgram-paste-")
         .suffix(".png")
         .tempfile()
         .map_err(|error| error.to_string())?;
@@ -1743,6 +1746,30 @@ fn merge_cached_rows(history: &mut Vec<MessageRow>, rows: Vec<MessageRow>) -> bo
     inserted
 }
 
+/// Starts the thumbnail loads of a freshly landed history page (stash
+/// restore, sync read, first-page merge) instead of waiting for each
+/// bubble's first paint. Newest-first so the visible screen wins the
+/// in-flight slots; `want_key` dedups against cached and pending keys.
+// ponytail: fixed 24-thumb cap; raise THUMB_PREFETCH if open still pops in.
+fn prefetch_page_thumbs(
+    pictures: &mut Pictures,
+    request: &mpsc::Sender<Request>,
+    history: &[MessageRow],
+) {
+    let mut wanted = 0usize;
+    for row in history.iter().rev() {
+        if wanted == THUMB_PREFETCH {
+            break;
+        }
+        // Same kinds the bubble paint path requests through `Pictures::get`.
+        let original = matches!(row.kind.as_str(), "photo" | "gif" | "document" | "sticker");
+        if original {
+            wanted += 1;
+            pictures.want_key(request, (row.peer_id, row.id), original);
+        }
+    }
+}
+
 /// Cached IDs missing from an authoritative first page, limited to the range
 /// that `sync_history_page` replaces. Candidates are only IDs actually shown
 /// from the cache; live updates remove their ID from that candidate set.
@@ -2204,8 +2231,8 @@ impl Profile {
                 .map(|dir| dir.join(APP_ID))
                 .ok_or_else(|| "Pasta do perfil do Rustgram indisponível.".to_owned())
         };
-        // First run after the Rustgram rebrand: adopt the Oxigram profile
-        // directory and its database files when nothing new exists yet.
+        // First run after the Rustgram rebrand: adopt the legacy (pre-rebrand)
+        // profile directory and its database files when nothing new exists yet.
         for standard in [dirs::config_dir, dirs::data_dir, dirs::cache_dir] {
             if let Some(root) = standard() {
                 adopt_legacy_profile(&root, "app.oxigram.desktop", APP_ID);
@@ -2819,7 +2846,7 @@ impl ChannelCreator {
             title: "Novidades Rustgram".into(),
             description: "Novidades e avisos oficiais do Rustgram.".into(),
             public: true,
-            username: "oxigram_news".into(),
+            username: "rustgram_news".into(),
             waiting: false,
             error: None,
         }
@@ -5629,10 +5656,10 @@ fn viewer_filmstrip_fixture_data() -> (DialogRow, Vec<MessageRow>) {
 }
 
 fn viewer_filmstrip_cache_root() -> PathBuf {
-    std::env::var_os("OXIGRAM_HOME")
+    std::env::var_os("RUSTGRAM_HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|| {
-            std::env::temp_dir().join(format!("oxigram-viewer-filmstrip-{}", std::process::id()))
+            std::env::temp_dir().join(format!("rustgram-viewer-filmstrip-{}", std::process::id()))
         })
         .join("viewer-filmstrip-fixture")
         .join("media")
@@ -6062,7 +6089,7 @@ fn sticker_history_fixture_data() -> (DialogRow, Vec<MessageRow>) {
 }
 
 /// One message carrying five distinct custom-emoji entities. With
-/// `OXIGRAM_STICKER_FIXTURE_TGS` set, each animates offline through the
+/// `RUSTGRAM_STICKER_FIXTURE_TGS` set, each animates offline through the
 /// sticker player's fixture path; without it, the entities show their alt
 /// glyphs (the fallback this feature guarantees).
 fn custom_emoji_fixture_data() -> (DialogRow, Vec<MessageRow>) {
@@ -12376,7 +12403,7 @@ impl CacheChat {
             || group_creator_fixture
             || channel_creator_fixture
             || visual_v2_fixture;        let sticker_fixture_without_isolated_home = sticker_history_fixture
-            && std::env::var_os("OXIGRAM_HOME").is_none();
+            && std::env::var_os("RUSTGRAM_HOME").is_none();
         let mut located_profile = None;
         let local_cache_root = if viewer_filmstrip_fixture {
             Some(viewer_filmstrip_cache_root())
@@ -12444,8 +12471,8 @@ impl CacheChat {
             None
         };
         let audio_fixture_error = if audio_fixture {
-            if std::env::var_os("OXIGRAM_HOME").is_none() {
-                Some("Defina OXIGRAM_HOME isolado para preparar o áudio sintético.".to_owned())
+            if std::env::var_os("RUSTGRAM_HOME").is_none() {
+                Some("Defina RUSTGRAM_HOME isolado para preparar o áudio sintético.".to_owned())
             } else if let Some(root) = &local_cache_root {
                 let files = root.join("files");
                 #[cfg(any(target_os = "linux", target_os = "windows"))]
@@ -12472,7 +12499,7 @@ impl CacheChat {
         };
         let sticker_history_fixture_error = if sticker_history_fixture {
             if sticker_fixture_without_isolated_home {
-                Some("Defina OXIGRAM_HOME isolado para preparar o sticker sintético.".to_owned())
+                Some("Defina RUSTGRAM_HOME isolado para preparar o sticker sintético.".to_owned())
             } else if let Some(root) = &local_cache_root {
                 let files = root.join("files");
                 std::fs::create_dir_all(&files)
@@ -12917,7 +12944,7 @@ impl CacheChat {
                 String::new()
             },
             global_tab: if global_search_fixture {
-                match std::env::var("OXIGRAM_GLOBAL_SEARCH_TAB")
+                match std::env::var("RUSTGRAM_GLOBAL_SEARCH_TAB")
                     .ok()
                     .as_deref()
                 {
@@ -14924,6 +14951,7 @@ impl CacheChat {
                 self.history_latest_id = self.history.last().map(|row| row.id);
             }
         }
+        prefetch_page_thumbs(&mut self.pictures, &self.request, &self.history);
         self.new_message_count = 0;
         self.new_message_ids.clear();
         self.error = None;
@@ -16181,6 +16209,7 @@ impl CacheChat {
             // A cache page can establish the chat before Telegram returns its
             // fresh page; keep the latest ID aligned with both responses.
             self.history_latest_id = self.history.last().map(|row| row.id);
+            prefetch_page_thumbs(&mut self.pictures, &self.request, &self.history);
         }
         if before.is_none() && self.at_bottom && self.pending_jump.is_none() {
             // The first frame after open consumed `force_latest` while the
@@ -16281,7 +16310,7 @@ impl CacheChat {
 
     fn clear_passcode_input(&mut self, ctx: &egui::Context) {
         self.passcode_input.zeroize();
-        let id = egui::Id::unique("oxigram-passcode-input");
+        let id = egui::Id::unique("rustgram-passcode-input");
         Self::clear_secret_widget(ctx, id);
     }
 
@@ -16300,9 +16329,9 @@ impl CacheChat {
         self.passcode_new.0.zeroize();
         self.passcode_confirmation.0.zeroize();
         for id in [
-            egui::Id::unique("oxigram-passcode-current"),
-            egui::Id::unique("oxigram-passcode-new"),
-            egui::Id::unique("oxigram-passcode-confirmation"),
+            egui::Id::unique("rustgram-passcode-current"),
+            egui::Id::unique("rustgram-passcode-new"),
+            egui::Id::unique("rustgram-passcode-confirmation"),
         ] {
             Self::clear_secret_widget(ctx, id);
         }
@@ -16555,7 +16584,7 @@ impl CacheChat {
             return;
         }
         let mut passcode = std::mem::take(&mut self.passcode_input);
-        let id = egui::Id::unique("oxigram-passcode-input");
+        let id = egui::Id::unique("rustgram-passcode-input");
         ctx.data_mut(|data| data.remove::<egui::text_edit::TextEditState>(id));
         ctx.memory_mut(|memory| {
             if memory.focused() == Some(id) {
@@ -37210,7 +37239,7 @@ impl CacheChat {
                 ui.add_sized(
                     vec2(ui.available_width(), 36.0),
                     egui::TextEdit::singleline(&mut self.passcode_current.0)
-                        .id(egui::Id::unique("oxigram-passcode-current"))
+                        .id(egui::Id::unique("rustgram-passcode-current"))
                         .password(true)
                         .hint_text("Current passcode"),
                 );
@@ -37220,7 +37249,7 @@ impl CacheChat {
                 ui.add_sized(
                     vec2(ui.available_width(), 36.0),
                     egui::TextEdit::singleline(&mut self.passcode_new.0)
-                        .id(egui::Id::unique("oxigram-passcode-new"))
+                        .id(egui::Id::unique("rustgram-passcode-new"))
                         .password(true)
                         .hint_text("New passcode · at least 4 characters"),
                 );
@@ -37228,7 +37257,7 @@ impl CacheChat {
                 ui.add_sized(
                     vec2(ui.available_width(), 36.0),
                     egui::TextEdit::singleline(&mut self.passcode_confirmation.0)
-                        .id(egui::Id::unique("oxigram-passcode-confirmation"))
+                        .id(egui::Id::unique("rustgram-passcode-confirmation"))
                         .password(true)
                         .hint_text("Confirm new passcode"),
                 );
@@ -37335,7 +37364,7 @@ impl CacheChat {
                                                     &mut self.passcode_input,
                                                 )
                                                 .id(egui::Id::unique(
-                                                    "oxigram-passcode-input",
+                                                    "rustgram-passcode-input",
                                                 ))
                                                 .password(true)
                                                 .hint_text("Código de acesso"),
@@ -39075,6 +39104,52 @@ mod tests {
             .insert(key, Instant::now() - std::time::Duration::from_millis(1));
         assert!(pictures.get(&request, &row).is_none());
         assert!(matches!(requests.try_recv(), Ok(super::Request::Image { key: requested, .. }) if requested == key));
+    }
+
+    #[test]
+    fn page_thumb_prefetch_requests_newest_first_and_dedups() {
+        let mut pictures = super::Pictures::new();
+        let (request, requests) = std::sync::mpsc::channel();
+        let rows: Vec<_> = (0..12)
+            .map(|id| {
+                let mut row = super::fixture_message(7, id, "", 0);
+                if id % 2 == 0 {
+                    row.kind = "photo".into();
+                }
+                row
+            })
+            .collect();
+
+        super::prefetch_page_thumbs(&mut pictures, &request, &rows);
+        let keys: Vec<_> = requests
+            .try_iter()
+            .filter_map(|request| match request {
+                super::Request::Image { key, original } => Some((key, original)),
+                _ => None,
+            })
+            .collect();
+        let expected: Vec<_> = [10, 8, 6, 4, 2, 0]
+            .into_iter()
+            .map(|id| ((7, id), true))
+            .collect();
+        assert_eq!(
+            keys, expected,
+            "media rows newest-first, text rows skipped"
+        );
+        assert!(pictures.pending.contains(&(7, 10)));
+
+        // A key that finished decoding between merges must not repeat either.
+        let context = egui::Context::default();
+        pictures.finish(
+            &context,
+            (7, 10),
+            Some(egui::ColorImage::new([1, 1], vec![egui::Color32::WHITE])),
+        );
+        super::prefetch_page_thumbs(&mut pictures, &request, &rows);
+        assert!(
+            requests.try_recv().is_err(),
+            "cached and in-flight keys must not be requested twice"
+        );
     }
 
     #[test]

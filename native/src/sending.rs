@@ -705,7 +705,10 @@ async fn send_group(
             token: job.token,
             video: job.video,
         };
-        return Ok(vec![actions::send_file_with_thumb(tg(), file, bytes, job.thumb, false).await?]);
+        return Ok(vec![actions::send_file_with_thumb_as(
+            tg(), file, bytes, job.thumb, None, false,
+        )
+        .await?]);
     }
     let mut items = Vec::with_capacity(group.len());
     for job in &group {
@@ -714,10 +717,11 @@ async fn send_group(
         items.push(AlbumItem {
             token: job.token.clone(),
             as_photo: job.as_photo,
+            caption: String::new(),
             video: job.video.map(|(s, w, h)| format!("{s},{w},{h}")).unwrap_or_default(),
         });
     }
-    actions::send_album(tg(), peer, items, &caption, reply, false).await
+    actions::send_album_as(tg(), peer, items, &caption, reply, None, false).await
 }
 
 /// Readable text for what can go wrong while sending a file.

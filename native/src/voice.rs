@@ -138,13 +138,14 @@ fn send() {
             let voice = tokio::task::spawn_blocking(move || voice_recording::encode(samples, rate))
                 .await
                 .map_err(|err| err.to_string())??;
-            actions::send_voice(
+            actions::send_voice_as(
                 tg(),
                 peer,
                 reply,
                 voice.bytes,
                 voice.duration,
                 voice.waveform,
+                None,
                 false,
             )
             .await

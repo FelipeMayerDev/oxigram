@@ -972,6 +972,8 @@ mod tests {
             reply_to_id: None,
             entities: Vec::new(),
             web: None,
+            forward_from: String::new(),
+            forward_id: 0,
         };
         let v = item(&m);
         assert_eq!((v.kind, v.total.as_str()), (1, "1:05"));

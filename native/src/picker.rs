@@ -286,7 +286,9 @@ fn pick(index: i32) {
         return;
     };
     run(
-        async move { actions::send_picker_media(tg(), peer, reply, &asset, false).await },
+        async move {
+            actions::send_picker_media_as(tg(), peer, reply, &asset, None, false).await
+        },
         move |result| match result {
             Ok(row) => with_app(|app| {
                 if app.generation == generation && app.chat == Some(peer) {

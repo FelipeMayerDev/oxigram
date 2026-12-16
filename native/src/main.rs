@@ -2073,6 +2073,8 @@ mod message_render_tests {
             web: None,
             buttons: Vec::new(),
             poll: None,
+            forward_from: String::new(),
+            forward_id: 0,
         }
     }
 

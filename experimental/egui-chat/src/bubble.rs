@@ -513,6 +513,7 @@ pub struct Bubble {
     service: Option<Arc<Galley>>,
     sender: Option<Arc<Galley>>,
     rank: Option<Arc<Galley>>,
+    rank_color: Color32,
     reply_name: Option<Arc<Galley>>,
     reply_text: Option<Arc<Galley>>,
     reply_color: Color32,
@@ -1875,6 +1876,7 @@ impl Bubble {
                 service_icon,
                 sender: None,
                 rank: None,
+                rank_color: Color32::TRANSPARENT,
                 reply_name: None,
                 reply_text: None,
                 reply_color: colors.msg_in_reply_bar_color,
@@ -1952,11 +1954,14 @@ impl Bubble {
                 inner,
             )
         });
+        // tdesktop's admin badge: rank text in the sender's peer color on a
+        // translucent pill of the same color (sampled 42,47,73 on 24,37,51).
+        let rank_color = appearance::peer_name_color(&colors, row.sender_id.unwrap_or(row.peer_id));
         let rank = (show_sender && !row.sender_rank.is_empty()).then(|| {
             layout_plain(
                 &row.sender_rank,
                 appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
-                if row.outgoing { colors.msg_out_date_fg } else { colors.dialogs_text_fg },
+                rank_color,
                 (inner * 0.45).max(40.0),
             )
         });
@@ -2586,6 +2591,7 @@ impl Bubble {
             service_icon: None,
             sender,
             rank,
+            rank_color,
             reply_name,
             reply_text,
             reply_color,
@@ -3238,7 +3244,12 @@ impl Bubble {
                 if let Some(rank) = &self.rank {
                     let rx = (rect.right() - self.pad_x - rank.size().x)
                         .max(inner_x + sender.size().x + 8.0);
-                    p.galley(pos2(rx, y + 1.0), rank.clone(), colors.dialogs_text_fg);
+                    let pill = Rect::from_min_max(
+                        pos2(rx - 6.0, y - 2.0),
+                        pos2(rx + rank.size().x + 6.0, y + rank.size().y + 3.0),
+                    );
+                    p.rect_filled(pill, 4.0, self.rank_color.gamma_multiply(0.14));
+                    p.galley(pos2(rx, y + 1.0), rank.clone(), self.rank_color);
                 }
                 y += sender.size().y + 3.0;
             }
@@ -4339,38 +4350,19 @@ pub fn paint_date_pill(
 }
 
 fn paint_unread_divider(p: &egui::Painter, history: Rect, center_y: f32, theme: Theme) {
-    let color = theme.colors.window_active_text_fg;
+    // tdesktop: full-width dark bar with a centered white label, no side rules
+    // (sampled bar bg 23,33,43 on its dark theme).
     let label = p.layout_no_wrap(
         "Mensagens não lidas".to_owned(),
         appearance::themed_font(p.ctx(), appearance::STYLE_CAPTION_STRONG),
-        color,
+        theme.colors.window_fg_active,
     );
-    let gap = 10.0;
-    let half_label = label.size().x * 0.5;
-    let center_x = history.center().x;
-    let line_color = color.gamma_multiply(0.52);
-    let y = center_y.floor() + 0.5;
-    let left_end = center_x - half_label - gap;
-    let right_start = center_x + half_label + gap;
-    let left_start = history.left() + 18.0;
-    let right_end = history.right() - 18.0;
-    if left_end > left_start {
-        p.line_segment(
-            [pos2(left_start, y), pos2(left_end, y)],
-            Stroke::new(1.0, line_color),
-        );
-    }
-    if right_end > right_start {
-        p.line_segment(
-            [pos2(right_start, y), pos2(right_end, y)],
-            Stroke::new(1.0, line_color),
-        );
-    }
-    p.galley(
-        pos2(center_x - half_label, center_y - label.size().y * 0.5),
-        label,
-        color,
+    let bar = Rect::from_min_size(
+        pos2(history.left(), center_y - UNREAD_DIVIDER_HEIGHT * 0.5),
+        vec2(history.width(), UNREAD_DIVIDER_HEIGHT),
     );
+    p.rect_filled(bar, 0.0, Color32::from_rgb(23, 33, 43));
+    p.galley(bar.center() - label.size() * 0.5, label, theme.colors.window_fg_active);
 }
 
 /// Video notes are circles of this diameter (Web A: 240 px).

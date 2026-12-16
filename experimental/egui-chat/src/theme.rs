@@ -695,7 +695,8 @@ impl Default for SidebarIconsStyle {
 pub const DEFAULT_THEME: Theme = Theme {
     colors: Palette {
         window_bg: Color32::from_rgb(0x17, 0x21, 0x2B),
-        history_bg: Color32::from_rgb(0x0E, 0x16, 0x21),
+        // Measured from the reference tdesktop install (near-black wallpaper).
+        history_bg: Color32::from_rgb(0x03, 0x03, 0x05),
         history_scroll_bar_bg: Color32::from_rgb(0x2E, 0x34, 0x3C),
         history_scroll_bg: Color32::from_rgb(0x0E, 0x16, 0x21),
         filter_input_inactive_bg: Color32::from_rgb(0x24, 0x2F, 0x3D),

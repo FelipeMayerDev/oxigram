@@ -31144,6 +31144,49 @@ impl CacheChat {
         ui.set_min_width(210.0);
         let connected = self.connected;
         let mut confirmation = None;
+        // tdesktop keeps the wallpaper picker in the chat menu, not the header.
+        ui.menu_button("Papel de parede", |ui| {
+            if drawer_row(
+                ui,
+                "cm-wp-solid",
+                Icon::Wallpaper,
+                "Sólido",
+                true,
+                (!self.wallpaper_pattern).then_some("✓"),
+                false,
+                1.0,
+                None,
+            )
+            .clicked()
+            {
+                self.set_wallpaper_pattern(ui.ctx(), false);
+                ui.close();
+            }
+            for (index, name) in crate::appearance::wallpaper_names().enumerate() {
+                let index = index as u8;
+                let selected = self.wallpaper_index == index
+                    && (index > 0 || self.wallpaper_pattern);
+                let response = ui
+                    .push_id(index, |ui| {
+                        drawer_row(
+                            ui,
+                            "cm-wp-pattern",
+                            Icon::Wallpaper,
+                            name,
+                            true,
+                            selected.then_some("✓"),
+                            false,
+                            1.0,
+                            None,
+                        )
+                    })
+                    .inner;
+                if response.clicked() {
+                    self.set_wallpaper_index(ui.ctx(), index);
+                    ui.close();
+                }
+            }
+        });
         if dialog.muted {
             if drawer_row(
                 ui,
@@ -31999,7 +32042,8 @@ impl CacheChat {
             }
             left_x = back_rect.right() + 4.0;
         }
-        let show_avatar = selected_dialog.is_some() && (!show_back || header.width() >= 260.0);
+        // tdesktop shows no avatar in the desktop header, only the narrow layout.
+        let show_avatar = selected_dialog.is_some() && show_back && header.width() >= 260.0;
         let title_left = if show_avatar && let Some(dialog) = selected_dialog.as_ref() {
             let avatar_size = vec2(v2.avatar_topbar, v2.avatar_topbar);
             let avatar_rect = Rect::from_min_size(pos2(left_x, btn_y), avatar_size);
@@ -32073,48 +32117,6 @@ impl CacheChat {
                 } else {
                     self.chat_menu_sync_item(ui);
                 }
-                ui.menu_button("Papel de parede", |ui| {
-                    if drawer_row(
-                        ui,
-                        "wp-solid",
-                        Icon::Wallpaper,
-                        "Sólido",
-                        true,
-                        (!self.wallpaper_pattern).then_some("✓"),
-                        false,
-                        1.0,
-                        None,
-                    )
-                    .clicked()
-                    {
-                        self.set_wallpaper_pattern(ui.ctx(), false);
-                        ui.close();
-                    }
-                    for (index, name) in appearance::wallpaper_names().enumerate() {
-                        let index = index as u8;
-                        let selected = self.wallpaper_index == index
-                            && (index > 0 || self.wallpaper_pattern);
-                        let response = ui
-                            .push_id(index, |ui| {
-                                drawer_row(
-                                    ui,
-                                    "wp-pattern",
-                                    Icon::Wallpaper,
-                                    name,
-                                    true,
-                                    selected.then_some("✓"),
-                                    false,
-                                    1.0,
-                                    None,
-                                )
-                            })
-                            .inner;
-                        if response.clicked() {
-                            self.set_wallpaper_index(ui.ctx(), index);
-                            ui.close();
-                        }
-                    }
-                });
             });
         self.chat_menu_open = chat_menu_open;
         if let Some(confirmation) = chat_menu_confirmation {
@@ -33676,7 +33678,11 @@ impl CacheChat {
         self.request_peer_presence(selected_dialog.as_ref());
         let title = selected_dialog.as_ref().map_or("Rustgram", dialog_title);
         let status = if self.connected {
-            if let Some(presence) = selected_dialog.as_ref().and_then(|row| row.presence.as_ref()) {
+            if selected_dialog.as_ref().is_some_and(|row| row.bot) {
+                "bot".to_owned()
+            } else if let Some(presence) =
+                selected_dialog.as_ref().and_then(|row| row.presence.as_ref())
+            {
                 crate::rich_text::format_presence(presence).0
             } else {
                 match selected_dialog.as_ref().map(|row| row.kind.as_str()) {
@@ -33720,8 +33726,10 @@ impl CacheChat {
                         }
                     }
                     Some("bot") => "Bot".to_owned(),
-                    Some(_) => "Telegram".to_owned(),
-                    None => "Telegram".to_owned(),
+                    // tdesktop: a hidden last-seen reads as "last seen a long
+                    // time ago", never a product label.
+                    Some(_) => "visto há muito tempo".to_owned(),
+                    None => "visto há muito tempo".to_owned(),
                 }
             }
         } else if self.live {
@@ -33746,16 +33754,19 @@ impl CacheChat {
                 self.search_open = false;
                 return;
             }
-            56.0
+            // Narrow layout shows the avatar after the back arrow, like tdesktop.
+            96.0
         } else if selected_dialog.is_some() {
             58.0
         } else {
             16.0
         };
-        if !show_back
+        // tdesktop shows no avatar in the desktop header; only the narrow
+        // (back-arrow) layout keeps one.
+        if show_back
             && let Some(dialog) = selected_dialog.as_ref()
         {
-            let center = header.left_center() + vec2(34.0, 0.0);
+            let center = header.left_center() + vec2(67.0, 0.0);
             let size = vec2(36.0, 36.0);
             if let Some(photo) = self.request_avatar(dialog) {
                 let area = Rect::from_center_size(center, size);
@@ -33792,7 +33803,7 @@ impl CacheChat {
             }
         }
         let title_width =
-            (header.width() - title_left - if self.peer.is_some() { 192.0 } else { 108.0 })
+            (header.width() - title_left - if self.peer.is_some() { 206.0 } else { 122.0 })
                 .max(0.0);
         let title_font = appearance::themed_font(ui.ctx(), appearance::STYLE_TITLE);
         list_line(
@@ -33873,80 +33884,13 @@ impl CacheChat {
             self.confirm_chat_action_pending = true;
         }
         if self.peer.is_some() {
-            let wallpaper = appearance::on_hover_text(
-                appearance::icon_button_active(
-                    ui,
-                    Rect::from_center_size(
-                        header.right_center() - vec2(147.0, 0.0),
-                        vec2(36.0, 36.0),
-                    ),
-                    "chat-wallpaper",
-                    Icon::Wallpaper,
-                    self.wallpaper_pattern,
-                ),
-                if self.wallpaper_pattern {
-                    "Plano de fundo: padrão"
-                } else {
-                    "Plano de fundo: sólido"
-                },
-            );
-            let mut wallpaper_menu_open = self.wallpaper_menu_open;
-            if wallpaper.clicked() {
-                wallpaper_menu_open = !wallpaper_menu_open;
-            }
-            egui::Popup::menu(&wallpaper)
-                .open_bool(&mut wallpaper_menu_open)
-                .show(|ui| {
-                    ui.label("Plano de fundo");
-                    ui.separator();
-                    if drawer_row(
-                        ui,
-                        "wp2-solid",
-                        Icon::Wallpaper,
-                        "Sólido",
-                        true,
-                        (!self.wallpaper_pattern).then_some("✓"),
-                        false,
-                        1.0,
-                        None,
-                    )
-                    .clicked()
-                    {
-                        self.set_wallpaper_pattern(ui.ctx(), false);
-                        ui.close();
-                    }
-                    for (index, name) in appearance::wallpaper_names().enumerate() {
-                        let index = index as u8;
-                        let selected = self.wallpaper_index == index
-                            && (index > 0 || self.wallpaper_pattern);
-                        let response = ui
-                            .push_id(index, |ui| {
-                                drawer_row(
-                                    ui,
-                                    "wp2-pattern",
-                                    Icon::Wallpaper,
-                                    name,
-                                    true,
-                                    selected.then_some("✓"),
-                                    false,
-                                    1.0,
-                                    None,
-                                )
-                            })
-                            .inner;
-                        if response.clicked() {
-                            self.set_wallpaper_index(ui.ctx(), index);
-                            ui.close();
-                        }
-                    }
-                });
-            self.wallpaper_menu_open = wallpaper_menu_open;
-
+            // tdesktop header, right to left: menu, info sidebar, call, search.
+            // Wallpaper lives in the chat menu.
             let info = appearance::on_hover_text(
                 icon_button(
                     ui,
                     Rect::from_center_size(
-                        header.right_center() - vec2(102.0, 0.0),
+                        header.right_center() - vec2(66.0, 0.0),
                         vec2(36.0, 36.0),
                     ),
                     "chat-info",
@@ -33967,6 +33911,30 @@ impl CacheChat {
                     self.notify("Amplie a janela para mostrar Informações.");
                 }
             }
+            // Call button on private user chats, like tdesktop.
+            // ponytail: no voip stack yet — click notifies; wire a call UI when calls land.
+            if selected_dialog
+                .as_ref()
+                .is_some_and(|row| row.kind == "user" && !row.bot)
+            {
+                let call = appearance::on_hover_text(
+                    icon_button(
+                        ui,
+                        Rect::from_center_size(
+                            header.right_center() - vec2(108.0, 0.0),
+                            vec2(36.0, 36.0),
+                        ),
+                        "chat-call",
+                        Icon::Call,
+                        colors.menu_icon_fg,
+                        true,
+                    ),
+                    "Chamadas ainda não são suportadas",
+                );
+                if call.clicked() {
+                    self.notify("Chamadas ainda não são suportadas.");
+                }
+            }
         }
         let search_open = self.search_open && self.connected && self.peer.is_some();
         if self.connected
@@ -33975,7 +33943,7 @@ impl CacheChat {
                 appearance::icon_button_active(
                     ui,
                     Rect::from_center_size(
-                        header.right_center() - vec2(63.0, 0.0),
+                        header.right_center() - vec2(150.0, 0.0),
                         vec2(36.0, 36.0),
                     ),
                     "chat-search",

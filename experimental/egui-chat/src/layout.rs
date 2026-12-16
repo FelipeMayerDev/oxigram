@@ -251,7 +251,8 @@ impl Default for Preferences {
             info_open: false,
             message_text_size: MessageTextSize::Normal,
             large_emoji: false,
-            wallpaper_pattern: false,
+            // tdesktop ships with the doodle-pattern wallpaper on.
+            wallpaper_pattern: true,
             wallpaper_index: 0,
             night_mode: true,
             visual_v2: false,

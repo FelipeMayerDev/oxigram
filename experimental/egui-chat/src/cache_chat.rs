@@ -56,6 +56,9 @@ const PINNED_LIMIT: usize = 50;
 /// eframe storage key for the global search's recent queries, separate from
 /// [`crate::layout::PREFERENCES_KEY`] (Preferences stays in layout.rs).
 const SEARCH_RECENTS_KEY: &str = "cache-chat-global-search-recents";
+/// eframe storage key for per-chat composer drafts (`peer → text`), separate
+/// from [`crate::layout::PREFERENCES_KEY`] like [`SEARCH_RECENTS_KEY`].
+const DRAFTS_KEY: &str = "cache-chat-composer-drafts";
 const COMPOSER_CHARACTER_LIMIT: usize = 255;
 const COMPOSER_COUNTER_VISIBLE_AT: usize = 240;
 const MAX_ATTACHMENT_FILES: usize = 10;
@@ -2474,6 +2477,8 @@ enum Request {
         reply: Option<i32>,
         schedule_date: Option<i32>,
         send_as_id: Option<i64>,
+        /// "Enviar sem som": the one-shot composer toggle at request time.
+        silent: bool,
     },
     SendPoll {
         peer: i64,
@@ -2483,6 +2488,7 @@ enum Request {
         multiple_choice: bool,
         reply: Option<i32>,
         send_as_id: Option<i64>,
+        silent: bool,
     },
     PrepareVoice {
         peer: i64,
@@ -2496,6 +2502,7 @@ enum Request {
         reply: Option<i32>,
         voice: crate::voice_recording::Encoded,
         send_as_id: Option<i64>,
+        silent: bool,
     },
     Edit {
         peer: i64,
@@ -2523,6 +2530,16 @@ enum Request {
         ids: Vec<i32>,
         sequence: u64,
     },
+    /// Sends one scheduled message now, or re-schedules it at a new time
+    /// (the scheduled list's edit). The content is refetched from Telegram,
+    /// so nothing travels in the request.
+    SendScheduledNow {
+        peer: i64,
+        id: i32,
+        /// None sends immediately; Some re-schedules the same content.
+        schedule_date: Option<i32>,
+        sequence: u64,
+    },
     SharedMedia {
         peer: i64,
         tab: SharedMediaTab,
@@ -2547,6 +2564,7 @@ enum Request {
         send_as_document: bool,
         /// Video metadata parallel to `paths`: seconds, width, height, JPEG poster.
         video_metadata: Vec<Option<(u64, i32, i32, Vec<u8>)>>,
+        silent: bool,
     },
     CancelAttachments {
         job_id: u64,
@@ -2897,6 +2915,10 @@ struct ScheduleDialog {
     /// can navigate away and come back.
     view_month: (i32, u32),
     error: Option<String>,
+    /// Editing an existing scheduled message: its id. Confirming cancels the
+    /// old message and resends the same content with the picked date (or
+    /// now); the content itself only shows here, Telegram holds it.
+    edit: Option<i32>,
 }
 
 impl ScheduleDialog {
@@ -2913,6 +2935,34 @@ impl ScheduleDialog {
             minute: suggested.minute(),
             view_month: (day.year(), day.month()),
             error: None,
+            edit: None,
+        }
+    }
+
+    /// Reopens the dialog over an existing scheduled message: its content
+    /// and send date prefilled. Text rows show their text; media rows their
+    /// preview label, since the content cannot be edited here.
+    fn edit(peer: i64, id: i32, row: &MessageRow) -> Self {
+        let date = chrono::DateTime::from_timestamp(row.date, 0)
+            .map(|date| date.with_timezone(&Local));
+        let suggested = date.unwrap_or_else(|| Local::now() + chrono::Duration::hours(1));
+        let day = suggested.date_naive();
+        let text = if row.kind == "text" || row.kind.is_empty() {
+            row.text.clone()
+        } else {
+            pinned_preview(row)
+        };
+        Self {
+            peer,
+            text,
+            reply: row.reply_to_id,
+            send_as_id: None,
+            day,
+            hour: suggested.hour(),
+            minute: suggested.minute(),
+            view_month: (day.year(), day.month()),
+            error: None,
+            edit: Some(id),
         }
     }
 
@@ -5847,6 +5897,21 @@ fn extend_selection_range(
     }
 }
 
+/// "Selecionar até aqui": the anchor is the oldest selected message, or the
+/// first loaded message when nothing is selected yet.
+fn select_until_anchor(selection: &BTreeSet<i32>, history: &[MessageRow]) -> Option<i32> {
+    selection
+        .iter()
+        .next()
+        .copied()
+        .or_else(|| {
+            history
+                .iter()
+                .find(|row| row.kind != "service")
+                .map(|row| row.id)
+        })
+}
+
 fn selection_with_drag_range(
     base: &BTreeSet<i32>,
     history: &[MessageRow],
@@ -6518,6 +6583,7 @@ fn worker(
                 | Request::Pinned { .. }
                 | Request::ScheduledMessages { .. }
                 | Request::DeleteScheduled { .. }
+                | Request::SendScheduledNow { .. }
                 | Request::SharedMedia { .. }
                 | Request::MediaCounts { .. }
                 | Request::Attach { .. }
@@ -7464,11 +7530,12 @@ fn online_worker(
                 reply,
                 schedule_date,
                 send_as_id,
+                silent,
             } => sink.publish(Update::Sent {
                 peer,
                 result: runtime
                     .block_on(online::send_message(
-                        &telegram, peer, &text, reply, schedule_date, send_as_id,
+                        &telegram, peer, &text, reply, schedule_date, send_as_id, silent,
                     ))
                     .map(Some)
                     .map_err(live_error),
@@ -7481,6 +7548,7 @@ fn online_worker(
                 multiple_choice,
                 reply,
                 send_as_id,
+                silent,
             } => sink.publish(Update::PollSent {
                 peer,
                 result: runtime
@@ -7493,6 +7561,7 @@ fn online_worker(
                         multiple_choice,
                         reply,
                         send_as_id,
+                        silent,
                     ))
                     .map_err(live_error),
             }),
@@ -7523,6 +7592,7 @@ fn online_worker(
                 reply,
                 voice,
                 send_as_id,
+                silent,
             } => {
                 let sink = sink.clone();
                 let telegram = telegram.clone();
@@ -7535,6 +7605,7 @@ fn online_worker(
                         voice.duration,
                         voice.waveform,
                         send_as_id,
+                        silent,
                     )
                     .await
                     .map_err(live_error);
@@ -7564,6 +7635,7 @@ fn online_worker(
                 compress_photos,
                 send_as_document,
                 video_metadata,
+                silent,
             } => {
                 let sizes = paths
                     .iter()
@@ -7595,6 +7667,7 @@ fn online_worker(
                         },
                         video_metadata,
                         cancellation,
+                        silent,
                     )
                     .await;
                     sink.publish(Update::SentAttachments { peer, job_id, outcome });
@@ -7696,6 +7769,7 @@ fn online_worker(
                         reply,
                         &media,
                         send_as_id,
+                        false,
                     )
                         .await
                         .map(Some)
@@ -7752,6 +7826,7 @@ fn online_worker(
                         &ids,
                         target,
                         drop_author,
+                        false,
                     ))
                     .map(|_| ())
                     .map_err(live_error),
@@ -8066,6 +8141,28 @@ fn online_worker(
                         sequence,
                         result: rows,
                     });
+                });
+            }
+            Request::SendScheduledNow {
+                peer,
+                id,
+                schedule_date,
+                sequence,
+            } => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    // The resent message reaches the history through the
+                    // normal update stream; only the scheduled list is
+                    // reported here.
+                    let result =
+                        if let Err(error) = online::send_scheduled_now(&telegram, peer, id, schedule_date).await
+                        {
+                            Err(live_error(error))
+                        } else {
+                            online::scheduled_messages(&telegram, peer).await.map_err(live_error)
+                        };
+                    sink.publish(Update::ScheduledMessages { peer, sequence, result });
                 });
             }
             Request::Discussion { peer, id } => {
@@ -8535,6 +8632,7 @@ async fn send_attachments(
     options: AttachmentOptions,
     video_metadata: Vec<Option<(u64, i32, i32, Vec<u8>)>>,
     cancellation: Arc<std::sync::atomic::AtomicBool>,
+    silent: bool,
 ) -> AttachmentSendOutcome {
     let shared_caption = if caption.trim().is_empty() {
         captions.iter().find(|entry| !entry.trim().is_empty()).map_or_else(
@@ -8655,6 +8753,7 @@ async fn send_attachments(
                 bytes,
                 thumb,
                 send_as_id,
+                silent,
             )
             .await;
             match sent {
@@ -8730,7 +8829,7 @@ async fn send_attachments(
             actions::discard_uploads(telegram, &tokens);
             return AttachmentSendOutcome { rows, sent_count, error: None, cancelled: true };
         }
-        match actions::send_album_as(telegram, peer, items, group_caption, group_reply, send_as_id).await {
+        match actions::send_album_as(telegram, peer, items, group_caption, group_reply, send_as_id, silent).await {
             Ok(group_rows) => {
                 for (token, size) in tokens.iter().zip(sizes) {
                     telegram.ui.upload_progress(token, size);
@@ -11635,6 +11734,9 @@ pub struct CacheChat {
     poll_composer_fixture: bool,
     scheduled_message_fixture: bool,
     schedule_dialog: Option<ScheduleDialog>,
+    /// tdesktop's "Send without sound": a one-shot toggle the next composer
+    /// send consumes.
+    send_silent: bool,
     /// The chat's pending scheduled messages, when fetched (`None` = not yet).
     scheduled: Option<Result<Vec<MessageRow>, String>>,
     scheduled_sequence: u64,
@@ -12619,6 +12721,7 @@ impl CacheChat {
             group_creator_fixture,
             channel_creator_fixture,
             schedule_dialog: None,
+            send_silent: false,
             scheduled: None,
             scheduled_sequence: 0,
             poll_vote_sequences: HashMap::new(),
@@ -18346,6 +18449,7 @@ impl CacheChat {
             reply: send.reply,
             schedule_date: None,
             send_as_id: None,
+            silent: false,
         });
         if dispatch.is_ok() {
             self.sending = Some(peer);
@@ -18981,6 +19085,12 @@ impl CacheChat {
                 self.selection.insert(row.id);
                 self.selection_anchor = Some(row.id);
             }
+            Action::SelectUntil => {
+                if let Some(anchor) = select_until_anchor(&self.selection, &self.history) {
+                    extend_selection_range(&mut self.selection, &self.history, anchor, row.id);
+                    self.selection_anchor = Some(row.id);
+                }
+            }
             Action::CopyText => {
                 ctx.copy_text(chats::mask_spoilers(&row.text, &row.entities).into_owned())
             }
@@ -19386,9 +19496,11 @@ impl CacheChat {
             reply,
             voice: encoded,
             send_as_id,
+            silent: self.send_silent,
         });
         let state = if result.is_ok() {
             self.sending = Some(peer);
+            self.send_silent = false;
             VoiceState::Sending(preview)
         } else {
             self.error = Some("Não foi possível enviar a mensagem de voz.".into());
@@ -20405,6 +20517,35 @@ impl CacheChat {
                 && show_schedule_button
                 && self.live
                 && !self.scheduled_message_fixture;
+            // tdesktop's send menu offers "Send without sound"; here a
+            // dedicated one-shot toggle beside the send button.
+            let mut silent_clicked = false;
+            if ready {
+                let (silent_rect, _) = ui.allocate_exact_size(
+                    vec2(button_size, button_size),
+                    egui::Sense::hover(),
+                );
+                let silent = appearance::on_hover_text(
+                    icon_button(
+                        ui,
+                        Rect::from_center_size(silent_rect.center(), vec2(36.0, 36.0)),
+                        "composer-send-silent",
+                        Icon::VolumeMuted,
+                        if self.send_silent {
+                            theme.colors.window_bg_active
+                        } else {
+                            theme.colors.menu_icon_fg
+                        },
+                        true,
+                    ),
+                    if self.send_silent {
+                        "Enviar sem som (ativo para a próxima mensagem)"
+                    } else {
+                        "Enviar sem som"
+                    },
+                );
+                silent_clicked = silent.clicked();
+            }
             let mut schedule_clicked = false;
             if show_schedule_button {
                 let (schedule_rect, _) = ui.allocate_exact_size(
@@ -20630,6 +20771,7 @@ impl CacheChat {
                                     compress_photos: options.compress_photos,
                                     send_as_document: options.send_as_document,
                                     video_metadata,
+                                    silent: self.send_silent,
                                 }
                             }
                             _ => {
@@ -20640,6 +20782,7 @@ impl CacheChat {
                                     reply,
                                     schedule_date: None,
                                     send_as_id,
+                                    silent: self.send_silent,
                                 }
                             }
                         }
@@ -20647,6 +20790,7 @@ impl CacheChat {
                 };
                 if self.request.send(request).is_ok() {
                     self.sending = Some(peer);
+                    self.send_silent = false;
                     if !attachment_sizes.is_empty() {
                         self.attachment_send = Some(AttachmentSendProgress {
                             job_id: attachment_job_id,
@@ -20677,6 +20821,9 @@ impl CacheChat {
                     reply,
                     send_as_id,
                 ));
+            }
+            if silent_clicked {
+                self.send_silent = !self.send_silent;
             }
         });
         if let Some(error) = pasted_image_error {
@@ -21544,6 +21691,37 @@ impl CacheChat {
             && self.live
             && !self.scheduled_message_fixture;
         let mut right_cursor = emoji_rect.left() - 2.0;
+        // tdesktop's send menu offers "Send without sound"; here a dedicated
+        // one-shot toggle beside the send button.
+        let mut silent_clicked = false;
+        if ready {
+            let silent_size = 36.0;
+            let silent_rect = Rect::from_center_size(
+                pos2(right_cursor - silent_size * 0.5, emoji_rect.center().y),
+                vec2(silent_size, silent_size),
+            );
+            let silent = appearance::on_hover_text(
+                icon_button(
+                    ui,
+                    silent_rect,
+                    "composer-send-silent",
+                    Icon::VolumeMuted,
+                    if self.send_silent {
+                        colors.window_bg_active
+                    } else {
+                        colors.menu_icon_fg
+                    },
+                    true,
+                ),
+                if self.send_silent {
+                    "Enviar sem som (ativo para a próxima mensagem)"
+                } else {
+                    "Enviar sem som"
+                },
+            );
+            silent_clicked = silent.clicked();
+            right_cursor = silent_rect.left() - 2.0;
+        }
         let mut schedule_clicked = false;
         if show_schedule_button {
             let schedule_size = 36.0;
@@ -21979,6 +22157,7 @@ impl CacheChat {
                                 compress_photos: options.compress_photos,
                                 send_as_document: options.send_as_document,
                                 video_metadata,
+                                silent: self.send_silent,
                             }
                         }
                         _ => {
@@ -21989,6 +22168,7 @@ impl CacheChat {
                                 reply,
                                 schedule_date: None,
                                 send_as_id,
+                                silent: self.send_silent,
                             }
                         }
                     }
@@ -21996,6 +22176,7 @@ impl CacheChat {
             };
             if self.request.send(request).is_ok() {
                 self.sending = Some(peer);
+                self.send_silent = false;
                 if !attachment_sizes.is_empty() {
                     self.attachment_send = Some(AttachmentSendProgress {
                         job_id: attachment_job_id,
@@ -22021,6 +22202,9 @@ impl CacheChat {
                 reply,
                 send_as_id,
             ));
+        }
+        if silent_clicked {
+            self.send_silent = !self.send_silent;
         }
         if let Some(error) = pasted_image_error {
             self.notify(format!("Não foi possível anexar a imagem colada: {error}"));
@@ -22619,8 +22803,10 @@ impl CacheChat {
                 compress_photos: options.compress_photos,
                 send_as_document: options.send_as_document,
                 video_metadata,
+                silent: self.send_silent,
             };
             if self.request.send(request).is_ok() {
+                self.send_silent = false;
                 self.begin_pending_attachments(
                     peer,
                     &pending_paths,
@@ -22773,12 +22959,14 @@ impl CacheChat {
                 multiple_choice,
                 reply: reply_to,
                 send_as_id,
+                silent: self.send_silent,
             };
             match self.request.send(request) {
                 Ok(()) => {
                     form.waiting = true;
                     form.error = None;
                     self.sending = Some(peer);
+                    self.send_silent = false;
                 }
                 Err(error) => form.error = Some(format!("Não foi possível enviar: {error}")),
             }
@@ -23166,7 +23354,11 @@ impl CacheChat {
             .backdrop_color(Color32::from_black_alpha(160))
             .show(ctx, |ui| {
                 ui.set_width(400.0);
-                ui.heading("Agendar mensagem");
+                ui.heading(if schedule.edit.is_some() {
+                    "Editar agendamento"
+                } else {
+                    "Agendar mensagem"
+                });
                 ui.add_space(4.0);
                 ui.label("Escolha quando o Telegram deve enviar esta mensagem.");
                 ui.add_space(12.0);
@@ -23297,19 +23489,41 @@ impl CacheChat {
             send_date.map(Some)
         };
         if let Some(schedule_date) = schedule_date {
-            let request = Request::Send {
-                peer: schedule.peer,
-                text: schedule.text.clone(),
-                reply: schedule.reply,
-                schedule_date,
-                send_as_id: schedule.send_as_id,
-            };
-            if self.request.send(request).is_ok() {
-                self.sending = Some(schedule.peer);
-                self.sending_closed_edit_draft = None;
-                return;
+            if let Some(edit_id) = schedule.edit {
+                // Cancel the scheduled copy and post the same content again
+                // with the picked date ("Enviar agora" passes None).
+                self.scheduled_sequence = self.scheduled_sequence.wrapping_add(1);
+                let sequence = self.scheduled_sequence;
+                self.scheduled = None;
+                if self
+                    .request
+                    .send(Request::SendScheduledNow {
+                        peer: schedule.peer,
+                        id: edit_id,
+                        schedule_date,
+                        sequence,
+                    })
+                    .is_ok()
+                {
+                    return;
+                }
+                schedule.error = Some("Não foi possível reenviar a mensagem.".into());
+            } else {
+                let request = Request::Send {
+                    peer: schedule.peer,
+                    text: schedule.text.clone(),
+                    reply: schedule.reply,
+                    schedule_date,
+                    send_as_id: schedule.send_as_id,
+                    silent: false,
+                };
+                if self.request.send(request).is_ok() {
+                    self.sending = Some(schedule.peer);
+                    self.sending_closed_edit_draft = None;
+                    return;
+                }
+                schedule.error = Some("Não foi possível iniciar o envio.".into());
             }
-            schedule.error = Some("Não foi possível iniciar o envio.".into());
         }
         self.schedule_dialog = Some(schedule);
     }
@@ -23430,15 +23644,36 @@ impl CacheChat {
     fn scheduled_row_line(&mut self, ui: &mut Ui, _ctx: &egui::Context, peer: i64, row: &MessageRow) {
         let theme = crate::theme::current(ui.ctx());
         let colors = theme.colors;
-        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), egui::Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), egui::Sense::click());
         let response = ui.interact(
             rect,
             ui.make_persistent_id(("scheduled-message", peer, row.id)),
-            egui::Sense::hover(),
+            egui::Sense::click(),
         );
         if response.hovered() {
             ui.painter().rect_filled(rect, 6, colors.dialogs_bg_over);
         }
+        // tdesktop's per-message menu: edit the schedule, send it now, or
+        // cancel it (the same actions the row's close button offers).
+        let row = row.clone();
+        crate::widgets::menu(ui, &response, false, |items| {
+            if items.item(Icon::Edit, "Editar") {
+                self.schedule_dialog = Some(ScheduleDialog::edit(peer, row.id, &row));
+            }
+            if items.item(Icon::Send, "Enviar agora") && self.connected {
+                self.scheduled_sequence = self.scheduled_sequence.wrapping_add(1);
+                self.scheduled = None;
+                let _ = self.request.send(Request::SendScheduledNow {
+                    peer,
+                    id: row.id,
+                    schedule_date: None,
+                    sequence: self.scheduled_sequence,
+                });
+            }
+            if items.danger(Icon::Delete, "Apagar") {
+                self.confirm_cancel_schedule = Some((peer, row.id));
+            }
+        });
         let icon_rect = Rect::from_min_size(rect.left_top() + vec2(4.0, 4.0), vec2(44.0, 44.0));
         ui.painter()
             .rect_filled(icon_rect, 6, colors.dialogs_bg_active);
@@ -23449,7 +23684,7 @@ impl CacheChat {
             22.0,
             colors.window_active_text_fg,
         );
-        let title = pinned_preview(row);
+        let title = pinned_preview(&row);
         // `dialog_date` already reads as a time for today; add the date
         // otherwise.
         let today = chrono::DateTime::from_timestamp(row.date, 0)
@@ -36095,6 +36330,18 @@ impl CacheChat {
                         self.selection_anchor = Some(row.id);
                         ui.close();
                     }
+                    if ui.button("Selecionar até aqui").clicked() {
+                        if let Some(anchor) = select_until_anchor(&self.selection, &self.history) {
+                            extend_selection_range(
+                                &mut self.selection,
+                                &self.history,
+                                anchor,
+                                row.id,
+                            );
+                            self.selection_anchor = Some(row.id);
+                        }
+                        ui.close();
+                    }
                     if !row.text.is_empty() && ui.button("Copiar texto").clicked() {
                         ui.ctx()
                             .copy_text(chats::mask_spoilers(&row.text, &row.entities).into_owned());
@@ -36222,6 +36469,61 @@ impl CacheChat {
                 theme,
             );
         }
+        // tdesktop: dragging the history scrollbar shows a floating date pill
+        // at the cursor, with the date of the messages under it; it fades out
+        // on release. egui's vertical bar widget id is `area_id.with(1)`.
+        let bar_dragging = ui.ctx().is_being_dragged(scroll_output.id.with(1));
+        let scroll_date_id = egui::Id::NULL.with(("history-scroll-date", self.peer));
+        if bar_dragging
+            && let Some(pointer) = ui.ctx().input(|i| i.pointer.interact_pos())
+            && scroll_output.content_size.y > 0.0
+        {
+            // egui maps content `0..=content_size` onto the bar track (the
+            // inner rect here), so the inverse maps cursor y → content y.
+            let track = scroll_output.inner_rect.y_range();
+            let content_y = egui::emath::remap_clamp(
+                pointer.y,
+                track,
+                0.0..=scroll_output.content_size.y,
+            );
+            let index = row_at_content_y(&self.offsets, content_y, self.history.len());
+            if let Some(label) = self
+                .history
+                .get(index)
+                .and_then(|row| crate::bubble::local_date(row.date))
+                .map(crate::rich_text::format_day_pill)
+            {
+                let center_y = pointer.y.clamp(track.min, track.max);
+                ui.ctx()
+                    .data_mut(|data| data.insert_temp(scroll_date_id, (center_y, label)));
+            }
+        }
+        let fade = ui
+            .ctx()
+            .animate_bool_responsive(scroll_date_id.with("fade"), bar_dragging);
+        if fade > 0.01
+            && let Some((center_y, label)) =
+                ui.ctx().data_mut(|data| data.get_temp::<(f32, String)>(scroll_date_id))
+        {
+            let history_rect = scroll_output.inner_rect;
+            let mut painter = ui
+                .ctx()
+                .layer_painter(egui::LayerId::new(
+                    egui::Order::Foreground,
+                    scroll_date_id.with("paint"),
+                ))
+                .with_clip_rect(history_rect);
+            painter.set_opacity(fade);
+            // The bar is fully expanded while dragged; keep that width for
+            // the anchor so the pill never slides under it.
+            crate::bubble::paint_scroll_date_pill(
+                &painter,
+                history_rect.right() - metrics.history_scrollbar_width - 6.0,
+                center_y,
+                &label,
+                theme,
+            );
+        }
         let max_scroll = (scroll_output.content_size.y - scroll_output.inner_rect.height()).max(0.0);
         self.at_bottom = scroll_output.state.clamped_offset().y >= max_scroll - 1.0;
         self.jump_to_latest_control(ui.ctx(), scroll_output.inner_rect);
@@ -36247,6 +36549,16 @@ fn visible(offsets: &[f32], top: f32, bottom: f32) -> std::ops::Range<usize> {
         .min(last);
     let end = offsets.partition_point(|offset| *offset < bottom).min(last);
     start..end
+}
+
+/// Row whose span covers `content_y` (content coordinates), clamped to `rows` —
+/// the inverse of the scrollbar-track mapping behind the drag date pill.
+/// Zero-span rows are never selected.
+fn row_at_content_y(offsets: &[f32], content_y: f32, rows: usize) -> usize {
+    offsets
+        .partition_point(|offset| *offset <= content_y)
+        .saturating_sub(1)
+        .min(rows.saturating_sub(1))
 }
 
 fn draw_qr_path(ui: &mut Ui, side: f32, path: &str, size: i32) {
@@ -37418,6 +37730,24 @@ impl CacheChat {
     }
 }
 
+impl CacheChat {
+    /// Restores locally persisted composer drafts (peer → plain text, capped at
+    /// 50 chats) into the in-memory map; the composer and the sidebar's
+    /// "Rascunho: " preview pick them up from there.
+    fn load_drafts(&mut self, storage: &dyn eframe::Storage) {
+        let drafts: Vec<(i64, String)> =
+            eframe::get_value(storage, DRAFTS_KEY).unwrap_or_default();
+        for (peer, text) in drafts {
+            self.drafts
+                .entry(peer)
+                .or_insert_with(|| ComposerDraft {
+                    text,
+                    ..Default::default()
+                });
+        }
+    }
+}
+
 impl eframe::App for CacheChat {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.wayland_backend = frame
@@ -37430,6 +37760,7 @@ impl eframe::App for CacheChat {
             && let Some(storage) = frame.storage_mut()
         {
             self.global_recents = eframe::get_value(storage, SEARCH_RECENTS_KEY).unwrap_or_default();
+            self.load_drafts(storage);
             self.recents_loaded = true;
         }
         if !self.window_position_checked {
@@ -38311,6 +38642,18 @@ impl eframe::App for CacheChat {
             },
         );
         eframe::set_value(storage, SEARCH_RECENTS_KEY, &self.global_recents);
+        // ponytail: drafts persist as text-only (entities/formatting are lost on
+        // restart) and the 50-entry cap has no recency order (HashMap is
+        // unordered); server SaveDraft RPC sync is a later round.
+        let mut drafts: Vec<(i64, String)> = self
+            .drafts
+            .iter()
+            .filter(|(_, draft)| draft.has_content())
+            .map(|(peer, draft)| (*peer, draft.text.clone()))
+            .collect();
+        drafts.sort_unstable_by_key(|(peer, _)| *peer);
+        drafts.truncate(50);
+        eframe::set_value(storage, DRAFTS_KEY, &drafts);
     }
 }
 
@@ -38628,7 +38971,7 @@ mod tests {
         classic_sidebar_has_folder_tabs, classic_sidebar_search_geometry,
         chats, clamp_attachment_options, document_click_saves, peer_onlines_refresh_due,
         peer_online_response_is_current, positive_online_count,
-        ComposerDraft, toggled_reaction_selection,
+        ComposerDraft, DRAFTS_KEY, toggled_reaction_selection,
         reset_forward_picker, retain_visible_forward_target,
         selected_ids_in_history_order, sync_attachment_captions, can_reply_in_dialog,
         pasted_image_file,
@@ -38638,12 +38981,54 @@ mod tests {
         delete_result_matches_confirmation,
         pinned_result_matches,
         pin_action_available,
+        extend_selection_range, select_until_anchor, fixture_message,
         V2_ONLINES_REFRESH,
         should_silence_viewer_clip, viewer_transition_progress,
+        row_at_content_y,
     };
     use std::collections::{BTreeSet, HashMap};
     use std::path::PathBuf;
     use std::time::Instant;
+    #[test]
+    fn row_at_content_y_maps_scroll_position_to_row() {
+        // Row spans: 0-40, 40-90, 90-90 (zero-span, e.g. hidden), 90-120, 120-160.
+        let offsets = [0.0, 40.0, 90.0, 90.0, 120.0, 160.0];
+        assert_eq!(row_at_content_y(&offsets, 0.0, 5), 0);
+        assert_eq!(row_at_content_y(&offsets, 45.0, 5), 1);
+        // A zero-span row is skipped: the date under the cursor stays visible.
+        assert_eq!(row_at_content_y(&offsets, 90.0, 5), 3);
+        // Cursor at the very bottom of the track clamps to the last row.
+        assert_eq!(row_at_content_y(&offsets, 155.0, 5), 4);
+        assert_eq!(row_at_content_y(&offsets, 1_000.0, 5), 4);
+        // Empty history never indexes out of bounds.
+        assert_eq!(row_at_content_y(&offsets, 100.0, 0), 0);
+    }
+    #[test]
+    fn select_until_marks_from_anchor_or_history_start() {
+        let mut history: Vec<_> = (5..=8)
+            .map(|id| fixture_message(7, id, "msg", 1_000 + i64::from(id)))
+            .collect();
+        // A service row precedes the loaded history and is never selected.
+        let mut service = fixture_message(7, 4, "", 999);
+        service.kind = "service".into();
+        history.insert(0, service);
+
+        // Without a selection the anchor is the first loaded message; the
+        // range covers every loaded message up to the target.
+        let mut selection = BTreeSet::new();
+        let anchor = select_until_anchor(&selection, &history).expect("history has messages");
+        assert_eq!(anchor, 5);
+        extend_selection_range(&mut selection, &history, anchor, 7);
+        assert_eq!(selection, BTreeSet::from([5, 6, 7]));
+
+        // With a selection, the anchor is its oldest id and the range marks
+        // backwards past it too.
+        let mut selection = BTreeSet::from([6]);
+        let anchor = select_until_anchor(&selection, &history).expect("selection has ids");
+        assert_eq!(anchor, 6);
+        extend_selection_range(&mut selection, &history, anchor, 5);
+        assert_eq!(selection, BTreeSet::from([5, 6]));
+    }
 
     #[test]
     fn picker_bounds_keep_both_visual_styles_at_their_target_height() {
@@ -40263,6 +40648,72 @@ mod tests {
             .expect("settings-nav-chat item");
         assert!(chat_item.3.contains("visual v2"));
         assert!(chat_item.3.contains("telegram web"));
+    }
+
+    #[test]
+    fn composer_drafts_round_trip_through_storage() {
+        let ctx = egui::Context::default();
+        let mut app = CacheChat::new(
+            &ctx,
+            false,
+            false,
+            crate::layout::Preferences::default(),
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false,
+        );
+        app.drafts.insert(
+            42,
+            ComposerDraft {
+                text: "oi".into(),
+                ..Default::default()
+            },
+        );
+        app.drafts.insert(
+            7,
+            ComposerDraft {
+                text: "tchau".into(),
+                ..Default::default()
+            },
+        );
+        // Empty draft must not persist.
+        app.drafts.insert(99, ComposerDraft::default());
+
+        let mut storage = MapStorage::default();
+        eframe::App::save(&mut app, &mut storage);
+        let saved: Vec<(i64, String)> =
+            eframe::get_value(&storage, DRAFTS_KEY).expect("drafts saved");
+        assert_eq!(saved, vec![(7, "tchau".into()), (42, "oi".into())]);
+
+        // A fresh app restores the drafts (composer and sidebar read the map).
+        let mut restored = CacheChat::new(
+            &ctx,
+            false,
+            false,
+            crate::layout::Preferences::default(),
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false, false, false, false, false,
+            false, false, false, false, false, false, false, false,
+        );
+        restored.load_drafts(&storage);
+        assert_eq!(restored.drafts[&42].text, "oi");
+        assert_eq!(restored.drafts[&7].text, "tchau");
+        assert!(!restored.drafts.contains_key(&99));
+
+        // Clearing a draft drops it from persistence.
+        restored.drafts.get_mut(&42).unwrap().text.clear();
+        eframe::App::save(&mut restored, &mut storage);
+        let saved: Vec<(i64, String)> =
+            eframe::get_value(&storage, DRAFTS_KEY).unwrap();
+        assert_eq!(saved, vec![(7, "tchau".into())]);
     }
 
     #[derive(Default)]

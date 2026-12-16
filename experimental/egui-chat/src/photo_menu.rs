@@ -20,6 +20,9 @@ pub enum Action {
     Forward,
     Report,
     Select,
+    /// Select every loaded message from the current selection's start up to
+    /// this one (tdesktop's "select messages up to here").
+    SelectUntil,
     CopyText,
     /// Copy the text with its typing-shortcut markers rebuilt, so pasting it
     /// back into the composer keeps the formatting.
@@ -315,6 +318,10 @@ pub fn show(response: &Response, options: Options<'_>, force_open: bool) -> Opti
                     action = item(ui, "Selecionar", Icon::Select, false, style)
                         .then_some(Action::Select);
                 }
+                if options.select && action.is_none() {
+                    action = item(ui, "Selecionar até aqui", Icon::Select, false, style)
+                        .then_some(Action::SelectUntil);
+                }
                 if options.report && action.is_none() {
                     action = item(ui, "Denunciar…", Icon::Report, false, style)
                         .then_some(Action::Report);
@@ -329,6 +336,10 @@ pub fn show(response: &Response, options: Options<'_>, force_open: bool) -> Opti
                 if options.select && action.is_none() {
                     action = item(ui, "Selecionar", Icon::Select, false, style)
                         .then_some(Action::Select);
+                }
+                if options.select && action.is_none() {
+                    action = item(ui, "Selecionar até aqui", Icon::Select, false, style)
+                        .then_some(Action::SelectUntil);
                 }
                 if options.report && action.is_none() {
                     action = item(ui, "Denunciar…", Icon::Report, false, style)

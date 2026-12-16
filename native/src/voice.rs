@@ -145,6 +145,7 @@ fn send() {
                 voice.bytes,
                 voice.duration,
                 voice.waveform,
+                false,
             )
             .await
             .map_err(|err| format::error(&err))

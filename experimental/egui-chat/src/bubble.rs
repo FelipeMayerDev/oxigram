@@ -4382,6 +4382,28 @@ pub fn paint_date_pill(
     label: &str,
     theme: Theme,
 ) {
+    paint_date_pill_at(p, egui::Align2::CENTER_CENTER, pos2(center_x, center_y), label, theme);
+}
+
+/// Scrollbar-drag date bubble (tdesktop): pill hangs left of the scrollbar,
+/// right edge at `right_x`, vertically centered on the cursor.
+pub fn paint_scroll_date_pill(
+    p: &egui::Painter,
+    right_x: f32,
+    center_y: f32,
+    label: &str,
+    theme: Theme,
+) {
+    paint_date_pill_at(p, egui::Align2::RIGHT_CENTER, pos2(right_x, center_y), label, theme);
+}
+
+fn paint_date_pill_at(
+    p: &egui::Painter,
+    anchor: egui::Align2,
+    anchor_pos: egui::Pos2,
+    label: &str,
+    theme: Theme,
+) {
     let is_v2 = theme::is_visual_v2(p.ctx());
     let mut font = appearance::themed_font(
         p.ctx(),
@@ -4396,7 +4418,7 @@ pub fn paint_date_pill(
     }
     let galley = p.layout_no_wrap(label.to_owned(), font, theme.colors.window_fg_active);
     let pill = date_pill_geometry(galley.size(), is_v2, theme);
-    let rect = Rect::from_center_size(pos2(center_x, center_y), pill.size);
+    let rect = anchor.anchor_size(anchor_pos, pill.size);
     p.rect_filled(rect, pill.radius, pill.bg);
     p.galley(rect.center() - galley.size() * 0.5, galley, pill.fg);
 }

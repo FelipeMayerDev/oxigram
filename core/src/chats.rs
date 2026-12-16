@@ -250,24 +250,10 @@ pub async fn shared_media(
 pub async fn scheduled_messages(tg: &Telegram, peer_id: i64) -> Result<Vec<MessageRow>, UiError> {
     let handles = tg.handles().await?;
     let peer = resolve_peer(&handles, peer_id).await?;
-    let result = handles
-        .client
-        .invoke(&tl::functions::messages::GetScheduledHistory {
-            peer: (&peer).into(),
-            hash: 0,
-        })
-        .await?;
-    let messages = match result {
-        tl::enums::messages::Messages::Messages(page) => page.messages,
-        tl::enums::messages::Messages::Slice(page) => page.messages,
-        tl::enums::messages::Messages::ChannelMessages(page) => page.messages,
-        tl::enums::messages::Messages::NotModified(_) => Vec::new(),
-    };
-    let mut rows = Vec::with_capacity(messages.len());
-    for message in messages {
-        if let tl::enums::Message::Message(raw) = message {
-            rows.push(scheduled_row(&raw, peer_id));
-        }
+    let history = scheduled_history(&handles, &peer).await?;
+    let mut rows = Vec::with_capacity(history.len());
+    for raw in &history {
+        rows.push(scheduled_row(raw, peer_id));
     }
     rows.sort_by_key(|row| row.date);
     Ok(rows)
@@ -289,6 +275,331 @@ pub async fn delete_scheduled_messages(
         })
         .await?;
     Ok(())
+}
+
+/// The chat's scheduled messages as raw TL messages, soonest first. The raw
+/// response is needed both to list them and to resend one, since scheduled
+/// content only lives server-side.
+async fn scheduled_history(
+    handles: &Handles,
+    peer: &PeerRef,
+) -> Result<Vec<tl::types::Message>, UiError> {
+    let result = handles
+        .client
+        .invoke(&tl::functions::messages::GetScheduledHistory {
+            peer: peer.into(),
+            hash: 0,
+        })
+        .await?;
+    let messages = match result {
+        tl::enums::messages::Messages::Messages(page) => page.messages,
+        tl::enums::messages::Messages::Slice(page) => page.messages,
+        tl::enums::messages::Messages::ChannelMessages(page) => page.messages,
+        tl::enums::messages::Messages::NotModified(_) => Vec::new(),
+    };
+    let mut raw_messages = Vec::with_capacity(messages.len());
+    for message in messages {
+        if let tl::enums::Message::Message(raw) = message {
+            raw_messages.push(raw);
+        }
+    }
+    raw_messages.sort_by_key(|raw| raw.date);
+    Ok(raw_messages)
+}
+
+/// Sends a scheduled message now, or re-schedules it at a new time (the
+/// scheduled list's edit). Telegram has no RPC to deliver a pending schedule
+/// immediately, so this resends the same content — fetched fresh from
+/// `messages.getScheduledHistory`, because regular history never shows
+/// scheduled messages — and then cancels the scheduled copy. Sending first:
+/// a failed cancel duplicates at worst, a failed send would lose the
+/// content.
+pub async fn send_scheduled_now(
+    tg: &Telegram,
+    peer_id: i64,
+    id: i32,
+    schedule_date: Option<i32>,
+) -> Result<(), UiError> {
+    let handles = tg.handles().await?;
+    let peer = resolve_peer(&handles, peer_id).await?;
+    let raw = scheduled_history(&handles, &peer)
+        .await?
+        .into_iter()
+        .find(|raw| raw.id == id)
+        .ok_or_else(|| UiError::new("SCHEDULED_NOT_FOUND", "scheduled message not found"))?;
+
+    let schedule_time = schedule_date.map(|date| {
+        UNIX_EPOCH + Duration::from_secs(u64::try_from(date).expect("future timestamp is positive"))
+    });
+    let mut message = grammers_client::message::InputMessage::new()
+        .text(raw.message.clone())
+        .fmt_entities(raw.entities.clone().unwrap_or_default())
+        .reply_to(scheduled_reply(&raw))
+        .schedule_date(schedule_time);
+    if let Some(media) = raw.media.as_ref()
+        && let Some(input) = scheduled_input_media(media)?
+    {
+        message = message.media(input);
+    }
+    handles.client.send_message(peer, message).await?;
+    handles
+        .client
+        .invoke(&tl::functions::messages::DeleteScheduledMessages {
+            peer: peer.into(),
+            id: vec![id],
+        })
+        .await?;
+    Ok(())
+}
+
+/// The message a scheduled message replies to, if any.
+fn scheduled_reply(raw: &tl::types::Message) -> Option<i32> {
+    match raw.reply_to.as_ref()? {
+        tl::enums::MessageReplyHeader::Header(header) => header.reply_to_msg_id,
+        _ => None,
+    }
+}
+
+/// The media of a scheduled message, re-referenced through Telegram's input
+/// types so a resend points at the same server-side file without
+/// re-uploading. Text and web previews send as plain text (`None`); media
+/// that cannot be recreated this way (polls, stories, paid media…) errors
+/// out instead of silently losing the content.
+fn scheduled_input_media(
+    media: &tl::enums::MessageMedia,
+) -> Result<Option<tl::enums::InputMedia>, UiError> {
+    use tl::enums::{GeoPoint, InputMedia as IM, MessageMedia as MM};
+    let geo_point = |point: &GeoPoint| -> Result<tl::enums::InputGeoPoint, UiError> {
+        let tl::enums::GeoPoint::Point(point) = point else {
+            return Err(unsupported_resend());
+        };
+        Ok(tl::types::InputGeoPoint {
+            lat: point.lat,
+            long: point.long,
+            accuracy_radius: point.accuracy_radius,
+        }
+        .into())
+    };
+    Ok(match media {
+        MM::Photo(photo) => {
+            let Some(tl::enums::Photo::Photo(photo)) = photo.photo.as_ref() else {
+                return Err(unsupported_resend());
+            };
+            Some(IM::Photo(
+                tl::types::InputMediaPhoto {
+                    spoiler: false,
+                    live_photo: false,
+                    id: tl::types::InputPhoto {
+                        id: photo.id,
+                        access_hash: photo.access_hash,
+                        file_reference: photo.file_reference.clone(),
+                    }
+                    .into(),
+                    ttl_seconds: None,
+                    video: None,
+                }
+                .into(),
+            ))
+        }
+        MM::Document(document) => {
+            let Some(tl::enums::Document::Document(document)) = document.document.as_ref() else {
+                return Err(unsupported_resend());
+            };
+            Some(IM::Document(tl::types::InputMediaDocument {
+                spoiler: false,
+                id: tl::types::InputDocument {
+                    id: document.id,
+                    access_hash: document.access_hash,
+                    file_reference: document.file_reference.clone(),
+                }
+                .into(),
+                video_cover: None,
+                video_timestamp: None,
+                ttl_seconds: None,
+                query: None,
+            }
+            .into()))
+        }
+        MM::Geo(geo) => Some(IM::GeoPoint(
+            tl::types::InputMediaGeoPoint {
+                geo_point: geo_point(&geo.geo)?,
+            }
+            .into(),
+        )),
+        MM::GeoLive(live) => Some(IM::GeoLive(tl::types::InputMediaGeoLive {
+            stopped: false,
+            geo_point: geo_point(&live.geo)?,
+            heading: live.heading,
+            period: Some(live.period),
+            proximity_notification_radius: live.proximity_notification_radius,
+        }
+        .into())),
+        MM::Venue(venue) => Some(IM::Venue(tl::types::InputMediaVenue {
+            geo_point: geo_point(&venue.geo)?,
+            title: venue.title.clone(),
+            address: venue.address.clone(),
+            provider: venue.provider.clone(),
+            venue_id: venue.venue_id.clone(),
+            venue_type: venue.venue_type.clone(),
+        }
+        .into())),
+        MM::Contact(contact) => Some(IM::Contact(tl::types::InputMediaContact {
+            phone_number: contact.phone_number.clone(),
+            first_name: contact.first_name.clone(),
+            last_name: contact.last_name.clone(),
+            vcard: contact.vcard.clone(),
+        }
+        .into())),
+        MM::Dice(dice) => Some(IM::Dice(tl::types::InputMediaDice {
+            emoticon: dice.emoticon.clone(),
+        }
+        .into())),
+        // A web preview is part of the text: it regenerates on resend.
+        MM::WebPage(_) | MM::Empty => None,
+        _ => return Err(unsupported_resend()),
+    })
+}
+
+/// The error for scheduled content a resend cannot recreate (polls,
+/// stories, paid media…): refusing beats silently dropping it.
+fn unsupported_resend() -> UiError {
+    UiError::new(
+        "SCHEDULED_RESEND_UNSUPPORTED",
+        "this scheduled message type cannot be resent",
+    )
+}
+
+#[cfg(test)]
+mod scheduled_resend_tests {
+    use super::scheduled_input_media;
+    use grammers_client::tl;
+
+    #[test]
+    fn photo_resend_reuses_the_server_side_file() {
+        let media = tl::enums::MessageMedia::Photo(tl::types::MessageMediaPhoto {
+            spoiler: false,
+            live_photo: false,
+            photo: Some(tl::enums::Photo::Photo(tl::types::Photo {
+                has_stickers: false,
+                id: 7,
+                access_hash: 99,
+                file_reference: vec![1, 2],
+                date: 100,
+                sizes: Vec::new(),
+                video_sizes: None,
+                dc_id: 2,
+            })),
+            ttl_seconds: None,
+            video: None,
+        });
+        let Some(tl::enums::InputMedia::Photo(input)) = scheduled_input_media(&media).unwrap()
+        else {
+            panic!("photo should map to an input media photo");
+        };
+        let tl::enums::InputPhoto::Photo(input) = input.id else {
+            panic!("expected a photo reference");
+        };
+        assert_eq!(
+            (input.id, input.access_hash, input.file_reference.as_slice()),
+            (7, 99, &[1, 2][..])
+        );
+    }
+
+    #[test]
+    fn location_resend_reuses_the_coordinates() {
+        let media = tl::enums::MessageMedia::Geo(tl::types::MessageMediaGeo {
+            geo: tl::enums::GeoPoint::Point(tl::types::GeoPoint {
+                long: -46.6,
+                lat: -23.5,
+                access_hash: 1,
+                accuracy_radius: None,
+            }),
+        });
+        let Some(tl::enums::InputMedia::GeoPoint(input)) = scheduled_input_media(&media).unwrap()
+        else {
+            panic!("location should map to an input media geo point");
+        };
+        let tl::enums::InputGeoPoint::Point(point) = input.geo_point else {
+            panic!("expected a geo point reference");
+        };
+        assert_eq!((point.lat, point.long), (-23.5, -46.6));
+    }
+
+    #[test]
+    fn web_previews_send_as_text() {
+        let media = tl::enums::MessageMedia::WebPage(tl::types::MessageMediaWebPage {
+            force_large_media: false,
+            force_small_media: false,
+            manual: false,
+            safe: false,
+            webpage: tl::enums::WebPage::Empty(tl::types::WebPageEmpty {
+                id: 1,
+                url: None,
+            }),
+        });
+        assert!(matches!(scheduled_input_media(&media), Ok(None)));
+    }
+
+    #[test]
+    fn empty_media_sends_as_text() {
+        assert!(matches!(
+            scheduled_input_media(&tl::enums::MessageMedia::Empty),
+            Ok(None)
+        ));
+    }
+
+    #[test]
+    fn polls_refuse_the_resend_instead_of_losing_content() {
+        let media = tl::enums::MessageMedia::Poll(Box::new(tl::types::MessageMediaPoll {
+            poll: tl::types::Poll {
+                id: 1,
+                closed: false,
+                public_voters: false,
+                multiple_choice: false,
+                quiz: false,
+                open_answers: false,
+                revoting_disabled: false,
+                shuffle_answers: false,
+                hide_results_until_close: false,
+                creator: false,
+                subscribers_only: false,
+                question: tl::enums::TextWithEntities::Entities(tl::types::TextWithEntities {
+                    text: "a".into(),
+                    entities: Vec::new(),
+                }),
+                answers: vec![tl::enums::PollAnswer::Answer(tl::types::PollAnswer {
+                    text: tl::enums::TextWithEntities::Entities(tl::types::TextWithEntities {
+                        text: "b".into(),
+                        entities: Vec::new(),
+                    }),
+                    option: vec![1],
+                    media: None,
+                    added_by: None,
+                    date: None,
+                })],
+                close_period: None,
+                close_date: None,
+                countries_iso2: None,
+                hash: 0,
+            }
+            .into(),
+            results: tl::types::PollResults {
+                min: false,
+                has_unread_votes: false,
+                can_view_stats: false,
+                results: None,
+                total_voters: None,
+                recent_voters: None,
+                solution: None,
+                solution_entities: None,
+                solution_media: None,
+            }
+            .into(),
+            attached_media: None,
+        }));
+        let error = scheduled_input_media(&media).unwrap_err();
+        assert_eq!(error.code, "SCHEDULED_RESEND_UNSUPPORTED");
+    }
 }
 
 /// A scheduled message as a history row, from the raw response of
@@ -474,6 +785,7 @@ pub async fn send_message(
     reply_to: Option<i32>,
     schedule_date: Option<i32>,
     send_as_id: Option<i64>,
+    silent: bool,
 ) -> Result<MessageRow, UiError> {
     let text = text.trim();
     if text.is_empty() {
@@ -502,7 +814,8 @@ pub async fn send_message(
             .text(plain)
             .fmt_entities(entities)
             .reply_to(reply_to)
-            .schedule_date(schedule_time);
+            .schedule_date(schedule_time)
+            .silent(silent);
         let sent = handles.client.send_message(peer, message).await?;
         let mut row = message_row(&sent, peer_id);
         if row.reply_to_id.is_none() {
@@ -523,7 +836,7 @@ pub async fn send_message(
         .client
         .invoke(&tl::functions::messages::SendMessage {
             no_webpage: false,
-            silent: false,
+            silent,
             background: false,
             clear_draft: false,
             noforwards: false,
@@ -622,6 +935,7 @@ pub async fn send_poll(
     multiple_choice: bool,
     reply_to: Option<i32>,
     send_as_id: Option<i64>,
+    silent: bool,
 ) -> Result<MessageRow, UiError> {
     let question = question.trim();
     if question.is_empty() {
@@ -716,7 +1030,7 @@ pub async fn send_poll(
         let updates = handles
             .client
             .invoke(&tl::functions::messages::SendMedia {
-                silent: false,
+                silent,
                 background: false,
                 clear_draft: false,
                 noforwards: false,
@@ -754,7 +1068,8 @@ pub async fn send_poll(
 
     let message = grammers_client::message::InputMessage::new()
         .media(media)
-        .reply_to(reply_to);
+        .reply_to(reply_to)
+        .silent(silent);
     let sent = handles.client.send_message(peer, message).await?;
     save_sent_message(&handles, peer_id, reply_to, sent)
 }

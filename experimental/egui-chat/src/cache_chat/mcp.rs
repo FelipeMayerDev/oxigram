@@ -428,7 +428,7 @@ send_album true "Send two to ten base64 photos or documents together" {peer:i64,
     }
     async move {
         let _guard=uploads;
-        a::send_album_as(tg,peer,items,"",reply,send_as).await
+        a::send_album_as(tg,peer,items,"",reply,send_as,false).await
     }
 };
 get_account false "Get current Telegram profile" {} => c::peer_info(tg,my_id(tg).await?);
@@ -458,18 +458,18 @@ discussion false "Resolve a post to its discussion chat and root ID" {peer:i64,i
 who_reacted false "List reactions to a message" {peer:i64,id:i32} => c::who_reacted(tg,peer,id);
 seen_by false "List readers of an outgoing message" {peer:i64,id:i32} => c::read_participants(tg,peer,id);
 bot_commands false "List bot commands" {peer:i64} => c::bot_commands(tg,peer);
-send_message true "Send, reply or schedule (Unix seconds)" {peer:i64,text:String,reply:Option<i32>,schedule_date:Option<i32>,send_as:Option<i64>} => c::send_message(tg,peer,&text,reply,schedule_date,send_as);
+send_message true "Send, reply or schedule (Unix seconds)" {peer:i64,text:String,reply:Option<i32>,schedule_date:Option<i32>,send_as:Option<i64>} => c::send_message(tg,peer,&text,reply,schedule_date,send_as,false);
 edit_message true "Edit a message" {peer:i64,id:i32,text:String} => a::edit_message(tg,peer,id,&text);
 delete_messages true "Delete messages. Channel deletions affect everyone" {peer:i64,ids:Vec<i32>,for_everyone:bool} => a::delete_messages(tg,peer,&ids,for_everyone);
 delete_scheduled true "Delete scheduled messages" {peer:i64,ids:Vec<i32>} => c::delete_scheduled_messages(tg,peer,&ids);
-forward true "Forward selected messages" {peer:i64,ids:Vec<i32>,target:i64,drop_author:bool} => a::forward_with_options(tg,peer,&ids,target,drop_author);
+forward true "Forward selected messages" {peer:i64,ids:Vec<i32>,target:i64,drop_author:bool} => a::forward_with_options(tg,peer,&ids,target,drop_author,false);
 react true "React to a message with an emoji" {peer:i64,id:i32,emoji:String} => a::react(tg,peer,id,&emoji);
 pin_message true "Pin or unpin a message" {peer:i64,id:i32,pinned:bool} => a::pin_message(tg,peer,id,pinned);
-send_poll true "Create a poll" {peer:i64,question:String,answers:Vec<String>,anonymous:bool,multiple_choice:bool,reply:Option<i32>,send_as:Option<i64>} => c::send_poll(tg,peer,&question,&answers,anonymous,multiple_choice,reply,send_as);
+send_poll true "Create a poll" {peer:i64,question:String,answers:Vec<String>,anonymous:bool,multiple_choice:bool,reply:Option<i32>,send_as:Option<i64>} => c::send_poll(tg,peer,&question,&answers,anonymous,multiple_choice,reply,send_as,false);
 vote true "Vote by zero-based option indexes" {peer:i64,id:i32,options:Vec<usize>} => c::poll_vote(tg,peer,id,&options);
 send_file true "Send a document or photo from base64 bytes (up to 10 MiB)" {peer:i64,name:String,data:String,caption:Option<String>,reply:Option<i32>,as_photo:bool,send_as:Option<i64>} => {
     let bytes=file_bytes(&name,data)?;
-    a::send_file_with_thumb_as(tg,a::OutgoingFile{peer_id:peer,name,caption:caption.unwrap_or_default(),reply_to:reply,as_photo,token:"mcp".into(),video:None},bytes,None,send_as)
+    a::send_file_with_thumb_as(tg,a::OutgoingFile{peer_id:peer,name,caption:caption.unwrap_or_default(),reply_to:reply,as_photo,token:"mcp".into(),video:None},bytes,None,send_as,false)
 };
 mark_read true "Mark chat as read" {peer:i64} => c::mark_read(tg,peer);
 mark_unread true "Set or clear unread flag" {peer:i64,unread:bool} => a::mark_unread(tg,peer,unread);
@@ -507,12 +507,12 @@ list_picker false "List picker stickers (true) or GIFs (false), with string IDs"
 send_picker true "Send sticker or GIF by string ID from list_picker" {peer:i64,stickers:bool,id:String,reply:Option<i32>,send_as:Option<i64>} => async {
     let items=a::composer_media(tg,stickers).await?;
     let item=items.iter().find(|item|item.id.to_string()==id).ok_or_else(||rustgram_core::error::UiError::new("MISSING","Picker item not found"))?;
-    a::send_picker_media_as(tg,peer,reply,item,send_as).await
+    a::send_picker_media_as(tg,peer,reply,item,send_as,false).await
 };
 send_voice true "Send a base64 Ogg Opus voice message" {peer:i64,data:String,duration_seconds:u32,reply:Option<i32>,send_as:Option<i64>} => {
     let bytes=STANDARD.decode(data).map_err(|_|"Invalid base64")?;
     if !bytes.starts_with(b"OggS")||duration_seconds==0||duration_seconds>86400{return Err("Invalid voice note".into())}
-    a::send_voice_as(tg,peer,reply,bytes,Duration::from_secs(duration_seconds.into()),vec![],send_as)
+    a::send_voice_as(tg,peer,reply,bytes,Duration::from_secs(duration_seconds.into()),vec![],send_as,false)
 };
 }
 

@@ -402,16 +402,18 @@ pub async fn forward(
     ids: &[i32],
     to_peer_id: i64,
 ) -> Result<Vec<MessageRow>, UiError> {
-    forward_with_options(tg, from_peer_id, ids, to_peer_id, false).await
+    forward_with_options(tg, from_peer_id, ids, to_peer_id, false, false).await
 }
 
-/// Forwards messages and optionally hides the original sender's identity.
+/// Forwards messages and optionally hides the original sender's identity or
+/// notifies recipients (`silent`).
 pub async fn forward_with_options(
     tg: &Telegram,
     from_peer_id: i64,
     ids: &[i32],
     to_peer_id: i64,
     drop_author: bool,
+    silent: bool,
 ) -> Result<Vec<MessageRow>, UiError> {
     if ids.is_empty() {
         return Err(UiError::new("NO_MESSAGES", "select at least one message to forward"));
@@ -431,61 +433,60 @@ pub async fn forward_with_options(
             "Telegram does not allow forwarding protected messages",
         ));
     }
-    let sent = if drop_author {
-        let random_ids = forwarding_random_ids(ids.len())?;
-        let request = tl::functions::messages::ForwardMessages {
-            silent: false,
-            background: false,
-            with_my_score: false,
-            drop_author: true,
-            drop_media_captions: false,
-            noforwards: false,
-            allow_paid_floodskip: false,
-            from_ephemeral: false,
-            from_peer: (&source).into(),
-            id: ids.to_vec(),
-            random_id: random_ids.clone(),
-            to_peer: (&destination).into(),
-            top_msg_id: None,
-            reply_to: None,
-            schedule_date: None,
-            schedule_repeat_period: None,
-            send_as: None,
-            quick_reply_shortcut: None,
-            effect: None,
-            video_timestamp: None,
-            allow_paid_stars: None,
-            suggested_post: None,
-        };
-        let updates = handles.client.invoke(&request).await?;
-        let updates = match updates {
-            tl::enums::Updates::Updates(updates) => updates.updates,
-            tl::enums::Updates::Combined(updates) => updates.updates,
-            _ => Vec::new(),
-        };
-        let sent_ids: Vec<i32> = random_ids
-            .iter()
-            .filter_map(|random_id| {
-                updates.iter().find_map(|update| match update {
-                    tl::enums::Update::MessageId(message_id)
-                        if message_id.random_id == *random_id =>
-                    {
-                        Some(message_id.id)
-                    }
-                    _ => None,
-                })
+    // One construction serves both paths, so `silent` applies with and
+    // without `drop_author` (`Client::forward_messages` hardcodes
+    // `silent: false`).
+    let random_ids = forwarding_random_ids(ids.len())?;
+    let request = tl::functions::messages::ForwardMessages {
+        silent,
+        background: false,
+        with_my_score: false,
+        drop_author,
+        drop_media_captions: false,
+        noforwards: false,
+        allow_paid_floodskip: false,
+        from_ephemeral: false,
+        from_peer: (&source).into(),
+        id: ids.to_vec(),
+        random_id: random_ids.clone(),
+        to_peer: (&destination).into(),
+        top_msg_id: None,
+        reply_to: None,
+        schedule_date: None,
+        schedule_repeat_period: None,
+        send_as: None,
+        quick_reply_shortcut: None,
+        effect: None,
+        video_timestamp: None,
+        allow_paid_stars: None,
+        suggested_post: None,
+    };
+    let updates = handles.client.invoke(&request).await?;
+    let updates = match updates {
+        tl::enums::Updates::Updates(updates) => updates.updates,
+        tl::enums::Updates::Combined(updates) => updates.updates,
+        _ => Vec::new(),
+    };
+    let sent_ids: Vec<i32> = random_ids
+        .iter()
+        .filter_map(|random_id| {
+            updates.iter().find_map(|update| match update {
+                tl::enums::Update::MessageId(message_id)
+                    if message_id.random_id == *random_id =>
+                {
+                    Some(message_id.id)
+                }
+                _ => None,
             })
-            .collect();
-        if sent_ids.is_empty() {
-            Vec::new()
-        } else {
-            handles
-                .client
-                .get_messages_by_id(destination, &sent_ids)
-                .await?
-        }
+        })
+        .collect();
+    let sent = if sent_ids.is_empty() {
+        Vec::new()
     } else {
-        handles.client.forward_messages(destination, ids, source).await?
+        handles
+            .client
+            .get_messages_by_id(destination, &sent_ids)
+            .await?
     };
     let rows: Vec<MessageRow> = sent
         .into_iter()
@@ -646,7 +647,7 @@ pub async fn send_file(
     file: OutgoingFile,
     bytes: Vec<u8>,
 ) -> Result<MessageRow, UiError> {
-    send_file_with_thumb_as(tg, file, bytes, None, None).await
+    send_file_with_thumb_as(tg, file, bytes, None, None, false).await
 }
 
 /// Uploads and sends a file from the composer as an allowed channel identity.
@@ -656,7 +657,7 @@ pub async fn send_file_as(
     bytes: Vec<u8>,
     send_as_id: i64,
 ) -> Result<MessageRow, UiError> {
-    send_file_with_thumb_as(tg, file, bytes, None, Some(send_as_id)).await
+    send_file_with_thumb_as(tg, file, bytes, None, Some(send_as_id), false).await
 }
 
 /// Like [`send_file`]; `thumb` is a small JPEG shown as the preview of a
@@ -667,16 +668,18 @@ pub async fn send_file_with_thumb(
     bytes: Vec<u8>,
     thumb: Option<Vec<u8>>,
 ) -> Result<MessageRow, UiError> {
-    send_file_with_thumb_as(tg, file, bytes, thumb, None).await
+    send_file_with_thumb_as(tg, file, bytes, thumb, None, false).await
 }
 
-/// Like [`send_file_with_thumb`], with an optional allowed channel identity.
+/// Like [`send_file_with_thumb`], with an optional allowed channel identity;
+/// `silent` sends without notifying recipients.
 pub async fn send_file_with_thumb_as(
     tg: &Telegram,
     file: OutgoingFile,
     bytes: Vec<u8>,
     thumb: Option<Vec<u8>>,
     send_as_id: Option<i64>,
+    silent: bool,
 ) -> Result<MessageRow, UiError> {
     use grammers_client::message::InputMessage;
 
@@ -747,13 +750,15 @@ pub async fn send_file_with_thumb_as(
             caption,
             entities,
             send_as_id,
+            silent,
         )
         .await;
     }
     let message = InputMessage::new()
         .text(caption)
         .fmt_entities(entities)
-        .reply_to(file.reply_to);
+        .reply_to(file.reply_to)
+        .silent(silent);
     let message = if file.as_photo {
         message.photo(uploaded)
     } else if let Some((seconds, w, h)) = file.video {
@@ -787,10 +792,11 @@ pub async fn send_voice(
     duration: std::time::Duration,
     waveform: Vec<u8>,
 ) -> Result<MessageRow, UiError> {
-    send_voice_as(tg, peer_id, reply_to, bytes, duration, waveform, None).await
+    send_voice_as(tg, peer_id, reply_to, bytes, duration, waveform, None, false).await
 }
 
-/// Sends an Ogg Opus voice note as an allowed channel identity when supplied.
+/// Sends an Ogg Opus voice note as an allowed channel identity when supplied;
+/// `silent` sends without notifying recipients.
 pub async fn send_voice_as(
     tg: &Telegram,
     peer_id: i64,
@@ -799,6 +805,7 @@ pub async fn send_voice_as(
     duration: std::time::Duration,
     waveform: Vec<u8>,
     send_as_id: Option<i64>,
+    silent: bool,
 ) -> Result<MessageRow, UiError> {
     let handles = tg.handles().await?;
     let peer = resolve_peer(&handles, peer_id).await?;
@@ -834,6 +841,7 @@ pub async fn send_voice_as(
             String::new(),
             Vec::new(),
             send_as_id,
+            silent,
         )
         .await;
     }
@@ -841,7 +849,8 @@ pub async fn send_voice_as(
         .reply_to(reply_to)
         .document(uploaded)
         .mime_type("audio/ogg")
-        .attribute(grammers_client::media::Attribute::Voice { duration, waveform: Some(waveform) });
+        .attribute(grammers_client::media::Attribute::Voice { duration, waveform: Some(waveform) })
+        .silent(silent);
     send_and_cache(&handles, peer_id, peer, message).await
 }
 
@@ -866,13 +875,14 @@ async fn send_media_with_send_as(
     caption: String,
     entities: Vec<tl::enums::MessageEntity>,
     send_as_id: i64,
+    silent: bool,
 ) -> Result<MessageRow, UiError> {
     let send_as = chats::resolve_send_as(handles, &peer, send_as_id).await?;
     let random_id = chats::random_message_id()?;
     let updates = handles
         .client
         .invoke(&tl::functions::messages::SendMedia {
-            silent: false,
+            silent,
             background: false,
             clear_draft: false,
             noforwards: false,
@@ -1420,16 +1430,18 @@ pub async fn send_picker_media(
     reply_to: Option<i32>,
     media: &ComposerMedia,
 ) -> Result<MessageRow, UiError> {
-    send_picker_media_as(tg, peer_id, reply_to, media, None).await
+    send_picker_media_as(tg, peer_id, reply_to, media, None, false).await
 }
 
-/// Sends a sticker or saved GIF as an allowed channel identity when supplied.
+/// Sends a sticker or saved GIF as an allowed channel identity when supplied;
+/// `silent` sends without notifying recipients.
 pub async fn send_picker_media_as(
     tg: &Telegram,
     peer_id: i64,
     reply_to: Option<i32>,
     media: &ComposerMedia,
     send_as_id: Option<i64>,
+    silent: bool,
 ) -> Result<MessageRow, UiError> {
     let handles = tg.handles().await?;
     let peer = resolve_peer(&handles, peer_id).await?;
@@ -1455,10 +1467,14 @@ pub async fn send_picker_media_as(
             String::new(),
             Vec::new(),
             send_as_id,
+            silent,
         )
         .await;
     }
-    let message = grammers_client::message::InputMessage::new().reply_to(reply_to).media(document);
+    let message = grammers_client::message::InputMessage::new()
+        .reply_to(reply_to)
+        .media(document)
+        .silent(silent);
     send_and_cache(&handles, peer_id, peer, message).await
 }
 
@@ -1564,10 +1580,11 @@ pub async fn send_album(
     caption: &str,
     reply_to: Option<i32>,
 ) -> Result<Vec<MessageRow>, UiError> {
-    send_album_as(tg, peer_id, items, caption, reply_to, None).await
+    send_album_as(tg, peer_id, items, caption, reply_to, None, false).await
 }
 
-/// Sends files as an album, optionally using an allowed channel identity.
+/// Sends files as an album, optionally using an allowed channel identity;
+/// `silent` sends without notifying recipients.
 pub async fn send_album_as(
     tg: &Telegram,
     peer_id: i64,
@@ -1575,8 +1592,9 @@ pub async fn send_album_as(
     caption: &str,
     reply_to: Option<i32>,
     send_as_id: Option<i64>,
+    silent: bool,
 ) -> Result<Vec<MessageRow>, UiError> {
-    use grammers_client::media::{Attribute, InputMedia};
+    use grammers_client::media::Attribute;
 
     // Whatever happens next, the uploads leave the waiting room.
     let mut uploaded = Vec::with_capacity(items.len());
@@ -1598,7 +1616,9 @@ pub async fn send_album_as(
     let peer = resolve_peer(&handles, peer_id).await?;
     let (caption, entities) = crate::markup::parse(caption.trim());
 
-    let mut medias = Vec::with_capacity(items.len());
+    // One request serves both paths (`Client::send_album` hardcodes
+    // `silent: false`); items already carry their uploaded files, so the
+    // plain `InputMedia` pass of the grammers helper is not needed.
     let mut multi_media = Vec::with_capacity(items.len());
     let mut random_ids = Vec::with_capacity(items.len());
     for (index, ((item, file), thumb)) in items.iter().zip(uploaded).zip(thumbs).enumerate() {
@@ -1612,134 +1632,148 @@ pub async fn send_album_as(
         } else {
             crate::markup::parse(item.caption.trim())
         };
-        if send_as_id.is_some() {
-            let media = if item.as_photo {
-                tl::types::InputMediaUploadedPhoto {
-                    spoiler: false,
-                    file: file.raw,
-                    stickers: None,
-                    ttl_seconds: None,
-                    live_photo: false,
-                    video: None,
-                }
-                .into()
-            } else {
-                let file_name = uploaded_file_name(&file).to_owned();
-                let mime_type = mime_guess::from_path(&file_name)
-                    .first()
-                    .map(|mime| mime.essence_str().to_owned())
-                    .unwrap_or_else(|| "application/octet-stream".to_owned());
-                let mut attributes: Vec<tl::enums::DocumentAttribute> = vec![
-                    Attribute::FileName(file_name).into(),
-                ];
-                if let Some((seconds, w, h)) = parse_video(&item.video) {
-                    attributes.push(
-                        Attribute::Video {
-                            round_message: false,
-                            supports_streaming: true,
-                            duration: std::time::Duration::from_secs(seconds),
-                            w,
-                            h,
-                        }
-                        .into(),
-                    );
-                }
-                tl::types::InputMediaUploadedDocument {
-                    nosound_video: false,
-                    force_file: false,
-                    spoiler: false,
-                    file: file.raw,
-                    thumb: thumb.map(|thumb| thumb.raw),
-                    mime_type,
-                    attributes,
-                    stickers: None,
-                    ttl_seconds: None,
-                    video_cover: None,
-                    video_timestamp: None,
-                }
-                .into()
-            };
-            let random_id = chats::random_message_id()?;
-            random_ids.push(random_id);
-            multi_media.push(tl::enums::InputSingleMedia::Media(
-                tl::types::InputSingleMedia {
-                    media,
-                    random_id,
-                    message: item_caption.clone(),
-                    entities: (!item_entities.is_empty()).then(|| item_entities.clone()),
-                },
-            ));
-            continue;
-        }
-        let mut media = InputMedia::new();
-        if !item_caption.is_empty() {
-            media = media.caption(item_caption).fmt_entities(item_entities);
-            if index == 0 {
-                media = media.reply_to(reply_to);
+        let media: tl::enums::InputMedia = if item.as_photo {
+            tl::types::InputMediaUploadedPhoto {
+                spoiler: false,
+                file: file.raw,
+                stickers: None,
+                ttl_seconds: None,
+                live_photo: false,
+                video: None,
             }
-        }
-        media = if item.as_photo {
-            media.photo(file)
-        } else if let Some((seconds, w, h)) = parse_video(&item.video) {
-            let media = media.document(file).attribute(Attribute::Video {
-                round_message: false,
-                supports_streaming: true,
-                duration: std::time::Duration::from_secs(seconds),
-                w,
-                h,
-            });
-            match thumb {
-                Some(thumb) => media.thumbnail(thumb),
-                None => media,
-            }
+            .into()
         } else {
-            media.document(file)
+            let file_name = uploaded_file_name(&file).to_owned();
+            let mime_type = mime_guess::from_path(&file_name)
+                .first()
+                .map(|mime| mime.essence_str().to_owned())
+                .unwrap_or_else(|| "application/octet-stream".to_owned());
+            let mut attributes: Vec<tl::enums::DocumentAttribute> = vec![
+                Attribute::FileName(file_name).into(),
+            ];
+            if let Some((seconds, w, h)) = parse_video(&item.video) {
+                attributes.push(
+                    Attribute::Video {
+                        round_message: false,
+                        supports_streaming: true,
+                        duration: std::time::Duration::from_secs(seconds),
+                        w,
+                        h,
+                    }
+                    .into(),
+                );
+            }
+            tl::types::InputMediaUploadedDocument {
+                nosound_video: false,
+                force_file: false,
+                spoiler: false,
+                file: file.raw,
+                thumb: thumb.map(|thumb| thumb.raw),
+                mime_type,
+                attributes,
+                stickers: None,
+                ttl_seconds: None,
+                video_cover: None,
+                video_timestamp: None,
+            }
+            .into()
         };
-        medias.push(media);
+        let random_id = chats::random_message_id()?;
+        random_ids.push(random_id);
+        multi_media.push(tl::enums::InputSingleMedia::Media(
+            tl::types::InputSingleMedia {
+                media,
+                random_id,
+                message: item_caption.clone(),
+                entities: (!item_entities.is_empty()).then(|| item_entities.clone()),
+            },
+        ));
     }
 
-    if let Some(send_as_id) = send_as_id {
-        let send_as = chats::resolve_send_as(&handles, &peer, send_as_id).await?;
-        let updates = handles
-            .client
-            .invoke(&tl::functions::messages::SendMultiMedia {
-                silent: false,
-                background: false,
-                clear_draft: false,
-                noforwards: false,
-                update_stickersets_order: false,
-                invert_media: false,
-                allow_paid_floodskip: false,
-                peer: (&peer).into(),
-                reply_to: reply_to.map(chats::input_reply_to),
-                multi_media,
-                schedule_date: None,
-                send_as: Some(send_as),
-                quick_reply_shortcut: None,
-                effect: None,
-                allow_paid_stars: None,
-            })
-            .await?;
-        let ids = chats::sent_message_ids(updates, &random_ids);
-        if ids.is_empty() {
-            return Err(UiError::new("SEND_FAILED", "Telegram did not return the sent messages"));
-        }
-        let mut rows = Vec::with_capacity(ids.len());
-        for sent in handles.client.get_messages_by_id(peer, &ids).await?.into_iter().flatten() {
-            rows.push(chats::message_row(&sent, peer_id));
-        }
-        with_db(&handles.db, |conn| cache::save_messages(conn, &rows))?;
-        return Ok(rows);
+    let send_as = match send_as_id {
+        Some(send_as_id) => Some(chats::resolve_send_as(&handles, &peer, send_as_id).await?),
+        None => None,
+    };
+    let updates = handles
+        .client
+        .invoke(&send_multi_media_request(&peer, multi_media, reply_to, send_as, silent))
+        .await?;
+    let ids = chats::sent_message_ids(updates, &random_ids);
+    if ids.is_empty() {
+        return Err(UiError::new("SEND_FAILED", "Telegram did not return the sent messages"));
     }
-
-    let sent = handles.client.send_album(peer, medias).await?;
-    let rows: Vec<MessageRow> = sent
-        .iter()
-        .flatten()
-        .map(|message| chats::message_row(message, peer_id))
-        .collect();
+    let mut rows = Vec::with_capacity(ids.len());
+    for sent in handles.client.get_messages_by_id(peer, &ids).await?.into_iter().flatten() {
+        rows.push(chats::message_row(&sent, peer_id));
+    }
     with_db(&handles.db, |conn| cache::save_messages(conn, &rows))?;
     Ok(rows)
+}
+
+/// The `messages.sendMultiMedia` request for album sends, shared by the
+/// plain and send-as paths so `silent` reaches both.
+fn send_multi_media_request(
+    peer: &PeerRef,
+    multi_media: Vec<tl::enums::InputSingleMedia>,
+    reply_to: Option<i32>,
+    send_as: Option<tl::enums::InputPeer>,
+    silent: bool,
+) -> tl::functions::messages::SendMultiMedia {
+    tl::functions::messages::SendMultiMedia {
+        silent,
+        background: false,
+        clear_draft: false,
+        noforwards: false,
+        update_stickersets_order: false,
+        invert_media: false,
+        allow_paid_floodskip: false,
+        peer: peer.into(),
+        reply_to: reply_to.map(chats::input_reply_to),
+        multi_media,
+        schedule_date: None,
+        send_as,
+        quick_reply_shortcut: None,
+        effect: None,
+        allow_paid_stars: None,
+    }
+}
+
+#[cfg(test)]
+mod silent_send_tests {
+    use super::{send_multi_media_request, tl};
+    use grammers_session::types::{PeerAuth, PeerId, PeerRef};
+
+    fn peer() -> PeerRef {
+        PeerRef {
+            id: PeerId::user(42).expect("test id in range"),
+            auth: PeerAuth::from_hash(7),
+        }
+    }
+
+    #[test]
+    fn silent_flag_reaches_the_send_multi_media_request() {
+        let request = send_multi_media_request(&peer(), Vec::new(), None, None, true);
+        assert!(request.silent, "silent send must set messages.sendMultiMedia.silent");
+
+        let request = send_multi_media_request(&peer(), Vec::new(), None, None, false);
+        assert!(!request.silent);
+    }
+
+    #[test]
+    fn send_multi_media_request_maps_reply_and_send_as() {
+        let send_as = tl::enums::InputPeer::PeerSelf;
+        let request = send_multi_media_request(&peer(), Vec::new(), Some(31), Some(send_as.clone()), true);
+        let Some(tl::enums::InputReplyTo::Message(reply)) = request.reply_to else {
+            panic!("reply_to must map to inputReplyToMessage");
+        };
+        assert_eq!(reply.reply_to_msg_id, 31);
+        assert_eq!(request.send_as, Some(send_as));
+        assert_eq!(request.multi_media, Vec::new());
+
+        let request = send_multi_media_request(&peer(), Vec::new(), None, None, false);
+        assert!(request.reply_to.is_none());
+        assert_eq!(request.send_as, None);
+    }
 }
 
 /// "seconds,width,height" of a video, as the window measured them.

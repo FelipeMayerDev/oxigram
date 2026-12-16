@@ -6,7 +6,7 @@ The prototype uses Telegram Desktop's dark visual baseline. `theme.json` is the 
 
 Telegram Desktop defines the default dialog row in `dialogs.style`; the values below are style pixels at its 100% base. The supplied reference inspection measured the app at 150% interface scale on a 1.6× Wayland output. `style_scale` keeps that observed layout while `interface_scale` applies the 75–300% user setting.
 
-| Token | Telegram Desktop base | Oxigram reference point size | Theme field |
+| Token | Telegram Desktop base | Rustgram reference point size | Theme field |
 |---|---:|---:|---|
 | Dialog row height | 62 | 45.9 (measured 46.25) | `dialog_row_height` |
 | Dialog photo | 46 | 34.0 (measured 35) | `dialog_avatar` |
@@ -35,7 +35,7 @@ The eframe persistence feature stores native window position and size, divider w
 
 The shared style sheet sets `fsize` to 13 px and `boxFontSize` to 14 px. Dialog names, previews and dates use 13, 13 and 13 px; unread counters use 12 px. The token roles also cover message, reply, caption, metadata and compact labels so those sizes can be tuned in one place.
 
-The cache and live screens register named egui text styles for these roles (`Oxigram Dialog Name`, `Oxigram Dialog Preview`, `Oxigram Message`, `Oxigram Metadata`, and related styles). Chat rows, message bubbles, reply previews, menus and badges resolve their font through those names, so a `theme.json` typography change updates the same UI elements without editing each widget.
+The cache and live screens register named egui text styles for these roles (`Rustgram Dialog Name`, `Rustgram Dialog Preview`, `Rustgram Message`, `Rustgram Metadata`, and related styles). Chat rows, message bubbles, reply previews, menus and badges resolve their font through those names, so a `theme.json` typography change updates the same UI elements without editing each widget.
 
 The app bundles Open Sans Regular and SemiBold from `native/fonts`. The prototype uses those two weights for regular and emphasized text; monospace falls back to egui's monospace family. Italic and medium font files are not bundled yet.
 

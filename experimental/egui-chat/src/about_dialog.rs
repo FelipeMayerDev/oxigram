@@ -1,10 +1,11 @@
 use eframe::egui::{self, Align2, Color32, Context, FontId, Pos2, Stroke, StrokeKind, vec2};
 
 const LINKS: [(&str, &str, &str); 3] = [
+    // The fork's own home until the repository itself is renamed.
     (
-        "Oxigram on GitHub",
+        "Rustgram on GitHub",
         "Source code and project updates",
-        "https://github.com/Timon2306/oxigram",
+        "https://github.com/FelipeMayerDev/rustgram",
     ),
     (
         "Telegram FAQ",
@@ -13,8 +14,8 @@ const LINKS: [(&str, &str, &str); 3] = [
     ),
     (
         "Report a problem",
-        "Send feedback to the Oxigram project",
-        "https://github.com/Timon2306/oxigram/issues",
+        "Send feedback to the Rustgram project",
+        "https://github.com/FelipeMayerDev/rustgram/issues",
     ),
 ];
 
@@ -26,13 +27,13 @@ pub fn show(ctx: &Context, fixture: bool) -> bool {
         .corner_radius(10)
         .stroke(Stroke::new(1.0, theme.colors.border));
     let mut close = false;
-    let modal = egui::Modal::new(egui::Id::unique("oxigram-about-dialog"))
+    let modal = egui::Modal::new(egui::Id::unique("rustgram-about-dialog"))
         .frame(frame)
         .backdrop_color(Color32::from_black_alpha(176))
         .show(ctx, |ui| {
             ui.set_width(390.0);
             ui.horizontal(|ui| {
-                ui.heading("About Oxigram");
+                ui.heading("About Rustgram");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
                         .add_sized(vec2(30.0, 28.0), egui::Button::new("×"))
@@ -56,7 +57,7 @@ pub fn show(ctx: &Context, fixture: bool) -> bool {
                     Color32::WHITE,
                 );
                 ui.add_space(7.0);
-                ui.label(egui::RichText::new("Oxigram").size(23.0).strong());
+                ui.label(egui::RichText::new("Rustgram").size(23.0).strong());
                 ui.label(
                     egui::RichText::new(format!("Version {}", env!("CARGO_PKG_VERSION")))
                         .size(12.0)

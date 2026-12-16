@@ -66,6 +66,12 @@ struct GstPlayer {
     /// (epoch, pts) of the last frame handed out from the preroll.
     last_preroll: Cell<Option<(u32, Option<u64>)>>,
     rate: Cell<f64>,
+    /// Voice/music mode: playbin rate stays 1 and the soundtouch `pitch`
+    /// element compresses time (preserving pitch); `rate` is its tempo and
+    /// position/seek are compensated through it.
+    audio_only: bool,
+    /// The soundtouch filter, present only in audio-only mode.
+    pitch: Option<gst::Element>,
 }
 
 pub fn open(path: &Path, options: Options) -> Result<Box<dyn Player>, String> {
@@ -136,6 +142,15 @@ pub fn open(path: &Path, options: Options) -> Result<Box<dyn Player>, String> {
     } else {
         gst::State::Paused
     };
+    let pitch = if options.audio_only {
+        let pitch = make("pitch")?;
+        pitch.set_property("tempo", 1.0_f32);
+        pitch.set_property("rate", 1.0_f32);
+        playbin.set_property("audio-filter", Some(&pitch));
+        Some(pitch)
+    } else {
+        None
+    };
     if playbin.set_state(want).is_err() {
         let _ = playbin.set_state(gst::State::Null);
         return Err("cannot start the GStreamer pipeline".to_owned());
@@ -152,6 +167,8 @@ pub fn open(path: &Path, options: Options) -> Result<Box<dyn Player>, String> {
         epoch: Cell::new(0),
         last_preroll: Cell::new(None),
         rate: Cell::new(1.0),
+        audio_only: options.audio_only,
+        pitch,
     }))
 }
 
@@ -183,11 +200,15 @@ impl GstPlayer {
     }
 
     fn seek_to(&self, seconds: f64) {
-        let ns = (seconds.max(0.0) * 1e9) as u64;
+        // In audio-only mode the pipeline runs at rate 1 and the tempo does
+        // the speed, so seek positions are in original media time.
+        let rate = if self.audio_only { 1.0 } else { self.rate.get() };
+        let raw = seconds / if self.audio_only { self.rate.get().max(0.25) } else { 1.0 };
+        let ns = (raw.max(0.0) * 1e9) as u64;
         let ok = self
             .pipeline
             .seek(
-                self.rate.get(),
+                rate,
                 gst::SeekFlags::FLUSH | gst::SeekFlags::KEY_UNIT,
                 gst::SeekType::Set,
                 gst::ClockTime::from_nseconds(ns),
@@ -265,14 +286,27 @@ impl Player for GstPlayer {
         }
         let position = self.position();
         self.rate.set(rate);
+        if let Some(pitch) = self.pitch.as_ref() {
+            // soundtouch compresses time live; re-anchor the timeline so the
+            // original-media position does not jump.
+            pitch.set_property("tempo", rate as f32);
+        }
         self.seek_to(position);
     }
 
     fn position(&self) -> f64 {
-        self.pipeline
+        let raw = self
+            .pipeline
             .query_position::<gst::ClockTime>()
             .map(|t| t.nseconds() as f64 / 1e9)
-            .unwrap_or(0.0)
+            .unwrap_or(0.0);
+        // The tempo compresses the pipeline timeline; report original media
+        // time to callers.
+        if self.audio_only {
+            raw * self.rate.get()
+        } else {
+            raw
+        }
     }
 
     fn duration(&self) -> f64 {

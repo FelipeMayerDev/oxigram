@@ -304,7 +304,7 @@ pub fn wallpaper_gradient(night: bool) -> &'static [(f32, Color32)] {
 /// Rect of the full-window v2 shell wallpaper, stored each frame by
 /// `draw_v2_shell_wallpaper` (absent for custom/solid wallpapers).
 pub fn wallpaper_area_id() -> egui::Id {
-    egui::Id::new("oxigram-v2-wallpaper-area")
+    egui::Id::new("rustgram-v2-wallpaper-area")
 }
 
 /// Web A glass fill (`rgba(33,33,33,.73)` night / `rgba(255,255,255,.733)` day).
@@ -579,10 +579,12 @@ pub const WEB_V2_NIGHT_THEME: Theme = Theme {
         hover: Color32::from_rgb(0x2C, 0x2C, 0x2C),
         text: Color32::from_rgb(0xFF, 0xFF, 0xFF),
         muted: Color32::from_rgb(0x70, 0x75, 0x79),
+        icon: Color32::from_rgb(0x70, 0x75, 0x79),
         accent: Color32::from_rgb(0x87, 0x74, 0xE1),
         danger: Color32::from_rgb(0xFF, 0x59, 0x5A),
         reactions_fill: Color32::from_rgb(0x21, 0x21, 0x21),
         width: 212.0,
+        compact_width: 212.0,
         row_height: 32.0,
         reaction_size: 32.0,
         corner_radius: 16,
@@ -752,10 +754,12 @@ pub const WEB_V2_DAY_THEME: Theme = Theme {
         hover: Color32::from_rgb(0xF4, 0xF4, 0xF5),
         text: Color32::from_rgb(0x00, 0x00, 0x00),
         muted: Color32::from_rgb(0x70, 0x75, 0x79),
+        icon: Color32::from_rgb(0x70, 0x75, 0x79),
         accent: Color32::from_rgb(0x33, 0x90, 0xEC),
         danger: Color32::from_rgb(0xDF, 0x3F, 0x40),
         reactions_fill: Color32::from_rgb(0xF4, 0xF4, 0xF5),
         width: 212.0,
+        compact_width: 212.0,
         row_height: 32.0,
         reaction_size: 32.0,
         corner_radius: 16,

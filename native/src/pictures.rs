@@ -13,9 +13,9 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use oxigram_core::chats;
-use oxigram_core::store::chats::MessageRow;
-use oxigram_core::tr;
+use rustgram_core::chats;
+use rustgram_core::store::chats::MessageRow;
+use rustgram_core::tr;
 use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Image, Model, ModelRc, SharedString, VecModel};
 
@@ -956,7 +956,7 @@ impl App {
         let album = self.album(index);
         let caption = self.messages[album.clone()].iter()
             .find(|row| !row.text.trim().is_empty())
-            .map(|row| oxigram_core::store::chats::mask_spoilers(&row.text, &row.entities))
+            .map(|row| rustgram_core::store::chats::mask_spoilers(&row.text, &row.entities))
             .unwrap_or_default();
         ui.set_viewer_caption(caption.as_ref().into());
         let thumbnails = if album.len() > 1 {
@@ -1151,6 +1151,7 @@ fn play_here(path: &Path, max_w: u32, max_h: u32) -> bool {
         muted: looped,
         max_width: max_w,
         max_height: max_h,
+        audio_only: false,
     };
     let player = match crate::video::open(path, options) {
         Ok(player) => player,
@@ -1259,7 +1260,7 @@ fn save() {
         return;
     };
     let ext = file.extension().and_then(|e| e.to_str()).unwrap_or("jpg").to_owned();
-    let target = free_name(&dir, &format!("oxigram_{id}"), &ext);
+    let target = free_name(&dir, &format!("rustgram_{id}"), &ext);
     match std::fs::copy(&file, &target) {
         Ok(_) => {
             with_app(|app| {
@@ -1278,7 +1279,7 @@ fn save() {
 /// `dir/stem.ext`, or `dir/stem (2).ext` and so on when taken.
 /// A picture from the media cache (opened first when the passcode sealed it).
 pub fn open_image(path: impl AsRef<Path>) -> image::ImageResult<image::DynamicImage> {
-    let bytes = oxigram_core::vault::read_media(path.as_ref()).map_err(image::ImageError::IoError)?;
+    let bytes = rustgram_core::vault::read_media(path.as_ref()).map_err(image::ImageError::IoError)?;
     image::load_from_memory(&bytes)
 }
 
@@ -1319,7 +1320,7 @@ fn reveal(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oxigram_core::store::chats::SendState;
+    use rustgram_core::store::chats::SendState;
 
     fn row(id: i32, kind: &str, w: i32, h: i32) -> MessageRow {
         MessageRow {
@@ -1333,8 +1334,10 @@ mod tests {
             date: 0,
             text: String::new(),
             kind: kind.into(),
+            sticker_emoji: String::new(),
             special_media: None,
             outgoing: false,
+            protected: false,
             edited: false,
             send_state: SendState::Sent,
             image_w: w,

@@ -1,8 +1,8 @@
 //! The proxy window: reachable from the first screen (before the API keys,
 //! which can only be checked by connecting) and from the settings.
 
-use oxigram_core::proxy::ProxyConfig;
-use oxigram_core::tr;
+use rustgram_core::proxy::ProxyConfig;
+use rustgram_core::tr;
 use slint::SharedString;
 
 use crate::{AppWindow, format, login_step, run, tg, ui};
@@ -29,7 +29,7 @@ pub fn wire(window: &AppWindow) {
         window.set_proxy_busy(true);
         window.set_proxy_status_ok(false);
         window.set_proxy_status(tr!("Checking…").into());
-        run(async move { oxigram_core::proxy::check(&config).await }, |result| {
+        run(async move { rustgram_core::proxy::check(&config).await }, |result| {
             let Some(ui) = ui() else { return };
             ui.set_proxy_busy(false);
             match result {

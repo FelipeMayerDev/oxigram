@@ -16,9 +16,9 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use oxigram_core::chats;
-use oxigram_core::tr;
-use oxigram_core::store::chats::MessageRow;
+use rustgram_core::chats;
+use rustgram_core::tr;
+use rustgram_core::store::chats::MessageRow;
 use slint::ComponentHandle;
 
 use crate::{Player, format, run, tg, ui, with_app};
@@ -851,7 +851,7 @@ fn publish() {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use oxigram_core::store::chats::SendState;
+    use rustgram_core::store::chats::SendState;
 
     #[test]
     fn unpacks_five_bit_values() {
@@ -949,8 +949,10 @@ mod tests {
             date: 0,
             text: String::new(),
             kind: "voice".into(),
+            sticker_emoji: String::new(),
             special_media: None,
             outgoing: false,
+            protected: false,
             edited: false,
             send_state: SendState::Sent,
             image_w: 0,
@@ -982,12 +984,12 @@ mod tests {
         assert_eq!(item(&m).kind, 0);
     }
 
-    /// `OXIGRAM_AUDIO_SAMPLES=<dir>` with 3 s files (ogg/opus, mp3, m4a, ...):
+    /// `RUSTGRAM_AUDIO_SAMPLES=<dir>` with 3 s files (ogg/opus, mp3, m4a, ...):
     /// each must decode to about 3 s and survive a seek.
     #[test]
     #[ignore]
     fn decodes_sample_files() {
-        let dir = std::env::var("OXIGRAM_AUDIO_SAMPLES").expect("set OXIGRAM_AUDIO_SAMPLES");
+        let dir = std::env::var("RUSTGRAM_AUDIO_SAMPLES").expect("set RUSTGRAM_AUDIO_SAMPLES");
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             let mut src = Source::open(&path).unwrap_or_else(|e| panic!("{path:?}: {e}"));

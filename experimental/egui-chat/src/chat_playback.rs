@@ -1,13 +1,15 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::Condvar;
 use std::time::{Duration, Instant};
 
 use eframe::egui::{
     self, Color32, ColorImage, Context, Rect, Sense, TextureHandle, TextureOptions, Ui, pos2, vec2,
 };
 use image::{AnimationDecoder, ImageDecoder};
-use oxigram_core::store::chats::MessageRow;
+use rustgram_core::store::chats::MessageRow;
 
 use crate::{appearance, color_image, icons, theme, video};
 
@@ -15,6 +17,22 @@ use std::sync::{Arc, Mutex};
 
 type GifFrames = Arc<[(Arc<ColorImage>, Duration)]>;
 const GIF_BUDGET: usize = 24 * 1024 * 1024;
+/// GIFs below this eager threshold keep directly indexed frames. Longer loops
+/// switch to the bounded streaming worker instead of silently truncating.
+const GIF_EAGER_FRAMES: usize = 240;
+/// Files bigger than this skip the eager decode and stream straight away;
+/// they would exceed the frame cap or the byte budget anyway.
+const GIF_EAGER_MAX_FILE: u64 = 4 * 1024 * 1024;
+const GIF_STREAM_RING: usize = 2;
+/// Global cap for decoded GIF frames waiting to be uploaded across windows.
+const GIF_STREAM_BUFFER_BUDGET: usize = 4 * 1024 * 1024;
+/// A GIF decoder can allocate up to its 64 MiB per-image decode limit.
+const GIF_STREAM_WORKER_LIMIT: usize = 2;
+const GIF_FRAME_MAX_SIDE: u32 = 480;
+const GIF_FRAME_MAX_HEIGHT: u32 = 350;
+static GIF_STREAM_BUFFERED_BYTES: AtomicUsize = AtomicUsize::new(0);
+static GIF_STREAM_SLOTS: std::sync::LazyLock<(Mutex<GifStreamSlots>, Condvar)> =
+    std::sync::LazyLock::new(|| (Mutex::new(GifStreamSlots::default()), Condvar::new()));
 
 #[derive(PartialEq)]
 struct GifKey(PathBuf, u64, std::time::SystemTime);
@@ -56,6 +74,7 @@ impl GifCache {
 
 pub enum Clip {
     Gif(GifFrames),
+    GifStream(PathBuf),
     Video(PathBuf),
 }
 
@@ -69,7 +88,7 @@ pub fn prepare(path: PathBuf) -> Result<Clip, String> {
     }
     let file = std::fs::File::open(&path).map_err(|error| error.to_string())?;
     let key = file.metadata().ok().and_then(|meta| {
-        Some(GifKey(path, meta.len(), meta.modified().ok()?))
+        Some(GifKey(path.clone(), meta.len(), meta.modified().ok()?))
     });
     let generation = {
         let mut cache = GIF_CACHE.lock().unwrap();
@@ -77,6 +96,16 @@ pub fn prepare(path: PathBuf) -> Result<Clip, String> {
             return Ok(Clip::Gif(hit));
         }
         cache.generation
+    };
+    // Stream-class file: eagerly decoding up to 240 frames only to discard
+    // them stalls the first frame behind seconds of CPU.
+    if key.as_ref().is_none_or(|key| key.1 > GIF_EAGER_MAX_FILE) {
+        return Ok(Clip::GifStream(path));
+    }
+    // Do not park a preparation-pool thread behind GIFs that are already
+    // playing. If both bounded decoder slots are busy, stream this GIF later.
+    let Some(_permit) = GifStreamPermit::acquire() else {
+        return Ok(Clip::GifStream(path));
     };
     let mut decoder = image::codecs::gif::GifDecoder::new(std::io::BufReader::new(file))
         .map_err(|error| error.to_string())?;
@@ -88,17 +117,21 @@ pub fn prepare(path: PathBuf) -> Result<Clip, String> {
         .set_limits(limits)
         .map_err(|error| error.to_string())?;
     let mut frames = Vec::new();
-    let mut bytes = 0;
-    for frame in decoder.into_frames().take(240) {
+    let mut bytes = 0usize;
+    for (index, frame) in decoder.into_frames().enumerate() {
+        if index >= GIF_EAGER_FRAMES {
+            return Ok(Clip::GifStream(path));
+        }
         let frame = frame.map_err(|error| error.to_string())?;
         let elapsed = Duration::from(frame.delay()).max(Duration::from_millis(20));
         let image = image::DynamicImage::ImageRgba8(frame.into_buffer())
-            .thumbnail(480, 350)
+            .thumbnail(GIF_FRAME_MAX_SIDE, GIF_FRAME_MAX_HEIGHT)
             .into_rgba8();
-        bytes += image.as_raw().len();
-        if bytes > GIF_BUDGET {
-            break;
+        let frame_bytes = image.as_raw().len();
+        if bytes.saturating_add(frame_bytes) > GIF_BUDGET {
+            return Ok(Clip::GifStream(path));
         }
+        bytes += frame_bytes;
         frames.push((Arc::new(color_image(image)), elapsed));
     }
     if frames.is_empty() {
@@ -112,6 +145,229 @@ pub fn prepare(path: PathBuf) -> Result<Clip, String> {
         }
     }
     Ok(Clip::Gif(frames))
+}
+
+struct GifStreamFrame {
+    image: Arc<ColorImage>,
+    bytes: usize,
+}
+
+struct GifStreamWorker {
+    stop: AtomicBool,
+    paused: AtomicBool,
+    frames: Mutex<VecDeque<GifStreamFrame>>,
+    error: Mutex<Option<String>>,
+}
+
+#[derive(Default)]
+struct GifStreamSlots {
+    active: usize,
+    next_ticket: u64,
+    waiters: VecDeque<u64>,
+}
+
+struct GifStreamPermit;
+
+impl GifStreamPermit {
+    fn acquire() -> Option<Self> {
+        let (slots, _) = &*GIF_STREAM_SLOTS;
+        let mut slots = slots.lock().unwrap();
+        if slots.active >= GIF_STREAM_WORKER_LIMIT || !slots.waiters.is_empty() {
+            return None;
+        }
+        slots.active += 1;
+        Some(Self)
+    }
+
+    fn acquire_for_worker(stop: &AtomicBool) -> Option<Self> {
+        let (slots, available) = &*GIF_STREAM_SLOTS;
+        let mut slots = slots.lock().unwrap();
+        let ticket = slots.next_ticket;
+        slots.next_ticket = slots.next_ticket.wrapping_add(1);
+        slots.waiters.push_back(ticket);
+        loop {
+            if stop.load(Ordering::Relaxed) {
+                slots.waiters.retain(|waiting| *waiting != ticket);
+                available.notify_all();
+                return None;
+            }
+            if slots.active < GIF_STREAM_WORKER_LIMIT
+                && slots.waiters.front() == Some(&ticket)
+            {
+                slots.waiters.pop_front();
+                slots.active += 1;
+                return Some(Self);
+            }
+            let (next, _) = available
+                .wait_timeout(slots, Duration::from_millis(20))
+                .unwrap();
+            slots = next;
+        }
+    }
+}
+
+impl Drop for GifStreamPermit {
+    fn drop(&mut self) {
+        let (slots, available) = &*GIF_STREAM_SLOTS;
+        slots.lock().unwrap().active -= 1;
+        available.notify_all();
+    }
+}
+
+fn reserve_gif_stream_bytes(bytes: usize) -> bool {
+    let mut used = GIF_STREAM_BUFFERED_BYTES.load(Ordering::Relaxed);
+    loop {
+        let Some(next) = used.checked_add(bytes) else {
+            return false;
+        };
+        if next > GIF_STREAM_BUFFER_BUDGET {
+            return false;
+        }
+        match GIF_STREAM_BUFFERED_BYTES.compare_exchange_weak(
+            used,
+            next,
+            Ordering::AcqRel,
+            Ordering::Relaxed,
+        ) {
+            Ok(_) => return true,
+            Err(now) => used = now,
+        }
+    }
+}
+
+fn release_gif_stream_bytes(bytes: usize) {
+    if bytes > 0 {
+        GIF_STREAM_BUFFERED_BYTES.fetch_sub(bytes, Ordering::AcqRel);
+    }
+}
+
+impl Drop for GifStreamWorker {
+    fn drop(&mut self) {
+        let frames = self.frames.get_mut().unwrap_or_else(|error| error.into_inner());
+        release_gif_stream_bytes(frames.iter().map(|frame| frame.bytes).sum());
+    }
+}
+
+/// Decode one complete GIF cycle. The callback owns each downscaled frame as
+/// soon as it is ready, so the decoder never retains the complete animation.
+fn decode_gif_pass(
+    path: &Path,
+    mut push: impl FnMut(Arc<ColorImage>, Duration) -> Result<(), String>,
+) -> Result<usize, String> {
+    let file = std::fs::File::open(path).map_err(|error| error.to_string())?;
+    let mut decoder = image::codecs::gif::GifDecoder::new(std::io::BufReader::new(file))
+        .map_err(|error| error.to_string())?;
+    let mut limits = image::Limits::default();
+    limits.max_image_width = Some(4096);
+    limits.max_image_height = Some(4096);
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    decoder
+        .set_limits(limits)
+        .map_err(|error| error.to_string())?;
+    let mut count = 0usize;
+    for frame in decoder.into_frames() {
+        let frame = frame.map_err(|error| error.to_string())?;
+        let delay = Duration::from(frame.delay()).max(Duration::from_millis(20));
+        let image = image::DynamicImage::ImageRgba8(frame.into_buffer())
+            .thumbnail(GIF_FRAME_MAX_SIDE, GIF_FRAME_MAX_HEIGHT)
+            .into_rgba8();
+        push(Arc::new(color_image(image)), delay)?;
+        count += 1;
+    }
+    if count == 0 {
+        return Err("GIF sem quadros utilizáveis".into());
+    }
+    Ok(count)
+}
+
+fn wait_gif_delay(worker: &GifStreamWorker, delay: Duration) -> bool {
+    let mut remaining = delay;
+    while !remaining.is_zero() {
+        if worker.stop.load(Ordering::Relaxed) {
+            return false;
+        }
+        if worker.paused.load(Ordering::Relaxed) {
+            return false;
+        }
+        let started = Instant::now();
+        std::thread::sleep(remaining.min(Duration::from_millis(10)));
+        if !worker.paused.load(Ordering::Relaxed) {
+            remaining = remaining.saturating_sub(started.elapsed());
+        }
+    }
+    !worker.stop.load(Ordering::Relaxed)
+}
+
+fn run_gif_stream(
+    path: PathBuf,
+    ctx: Context,
+    worker: Arc<GifStreamWorker>,
+) {
+    while !worker.stop.load(Ordering::Relaxed) {
+        if worker.paused.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        }
+        // A full finite pass is the decoder's memory lifetime. Hand the
+        // bounded slot to the next queued GIF between passes for fairness.
+        let Some(_permit) = GifStreamPermit::acquire_for_worker(&worker.stop) else {
+            break;
+        };
+        // While the download is running the data lives under the `.part`
+        // name; after the rename the final path takes over.
+        let partial = path.with_extension("part");
+        let reading_partial = partial.is_file();
+        let pass = if reading_partial {
+            partial.clone()
+        } else {
+            path.clone()
+        };
+        let result = decode_gif_pass(&pass, |image, delay| {
+            if worker.stop.load(Ordering::Relaxed) {
+                return Err("GIF playback stopped".into());
+            }
+            let bytes = image.pixels.len().saturating_mul(4);
+            let mut frames = worker.frames.lock().unwrap();
+            while frames.len() >= GIF_STREAM_RING {
+                if let Some(frame) = frames.pop_front() {
+                    release_gif_stream_bytes(frame.bytes);
+                }
+            }
+            if reserve_gif_stream_bytes(bytes) {
+                frames.push_back(GifStreamFrame { image, bytes });
+            }
+            drop(frames);
+            ctx.request_repaint();
+            if wait_gif_delay(&worker, delay) {
+                Ok(())
+            } else {
+                Err("GIF playback stopped".into())
+            }
+        });
+        if worker.stop.load(Ordering::Relaxed) {
+            break;
+        }
+        if worker.paused.load(Ordering::Relaxed) {
+            // Pausing aborts this decoder pass so it does not reserve one of
+            // the two large decode buffers while the user is away.
+            drop(_permit);
+            continue;
+        }
+        if let Err(error) = result {
+            if error == "GIF playback stopped" {
+                continue;
+            }
+            // A truncated tail means the download has not reached that
+            // point yet; retry until the file is complete.
+            if reading_partial || partial.is_file() {
+                std::thread::sleep(Duration::from_millis(100));
+                continue;
+            }
+            *worker.error.lock().unwrap() = Some(error);
+            ctx.request_repaint();
+            break;
+        }
+    }
 }
 
 pub struct Playback {
@@ -940,7 +1196,7 @@ pub fn show_mini_player(
 
 /// Enriches the `--fixture-audio-playback` chat with a multi-track music queue
 /// (one with album cover art, two with peer-color fallback tiles) alongside the
-/// separate voice message. Setting `OXIGRAM_MUSIC_FIXTURE=mini-player` appends
+/// separate voice message. Setting `RUSTGRAM_MUSIC_FIXTURE=mini-player` appends
 /// conversation messages below the tracks so the playing track starts scrolled
 /// out of view with the mini-player docked at the bottom.
 pub fn enhance_audio_fixture(history: &mut Vec<MessageRow>, audio_sample_len: usize) {
@@ -987,7 +1243,7 @@ pub fn enhance_audio_fixture(history: &mut Vec<MessageRow>, audio_sample_len: us
     third.playable = true;
     history.push(third);
 
-    if std::env::var("OXIGRAM_MUSIC_FIXTURE").ok().as_deref() == Some("mini-player") {
+    if std::env::var("RUSTGRAM_MUSIC_FIXTURE").ok().as_deref() == Some("mini-player") {
         let lines = [
             "Curti bastante essa seleção para trabalhar hoje.",
             "A transição entre Debussy e Satie ficou bem suave.",
@@ -1042,7 +1298,7 @@ pub fn seed_audio_fixture_files(files_dir: &Path, audio_sample: &[u8]) -> std::i
 }
 
 /// Loads the fixture album cover art texture and optionally starts track 2
-/// (`(-82, 3)`) when `OXIGRAM_MUSIC_FIXTURE` is set (`"bubble"` or
+/// (`(-82, 3)`) when `RUSTGRAM_MUSIC_FIXTURE` is set (`"bubble"` or
 /// `"mini-player"`) for deterministic visual inspection.
 pub fn finish_audio_fixture(
     ctx: &Context,
@@ -1060,7 +1316,7 @@ pub fn finish_audio_fixture(
         );
         ((-82, 3), texture)
     });
-    let mode = std::env::var("OXIGRAM_MUSIC_FIXTURE").ok();
+    let mode = std::env::var("RUSTGRAM_MUSIC_FIXTURE").ok();
     if matches!(mode.as_deref(), Some("bubble" | "mini-player")) {
         let key = (-82, 3);
         music_queue.sync_chat(key, history, cache_root);
@@ -1081,26 +1337,46 @@ enum Source {
         next: Instant,
         index: usize,
     },
+    GifStream {
+        path: PathBuf,
+        worker: Option<Arc<GifStreamWorker>>,
+    },
     Video(Box<dyn video::Player>),
     Audio(Box<dyn video::Player>),
+    AudioOutput(crate::audio_output::Engine),
 }
 
 impl Playback {
     pub fn open(clip: Clip, muted: bool) -> Result<Self, String> {
+        Self::open_with_looping(clip, muted, false)
+    }
+
+    /// Opens an inline clip, optionally looping video files that Telegram
+    /// labels as GIFs (those are commonly MP4s). Actual GIF files always loop.
+    pub fn open_with_looping(
+        clip: Clip,
+        muted: bool,
+        looped: bool,
+    ) -> Result<Self, String> {
         let source = match clip {
             Clip::Gif(frames) => Source::Gif {
                 frames,
                 next: Instant::now(),
                 index: 0,
             },
+            Clip::GifStream(path) => Source::GifStream { path, worker: None },
             Clip::Video(path) => Source::Video(video::open(
                 Path::new(&path),
                 video::Options {
                     autoplay: true,
-                    looped: false,
+                    looped,
                     muted,
-                    max_width: 480,
-                    max_height: 350,
+                    // Decode near the source resolution: the media viewer
+                    // stretches this texture fullscreen, so a 480px cap made
+                    // every video look soft. Only one clip plays at a time.
+                    max_width: 2560,
+                    max_height: 1440,
+                    audio_only: false,
                 },
             )?),
         };
@@ -1122,7 +1398,7 @@ impl Playback {
         let mut marker = [0; 4];
         let sealed = cached.read_exact(&mut marker).is_ok() && &marker == b"OXM1";
         let source_file = if sealed {
-            let bytes = oxigram_core::vault::read_media(Path::new(&path))
+            let bytes = rustgram_core::vault::read_media(Path::new(&path))
                 .map_err(|error| error.to_string())?;
             let extension = path
                 .extension()
@@ -1140,6 +1416,7 @@ impl Playback {
         let playback_path = source_file
             .as_ref()
             .map_or(path.as_path(), tempfile::NamedTempFile::path);
+        #[cfg(not(target_os = "windows"))]
         let mut player = video::open(
             playback_path,
             video::Options {
@@ -1148,13 +1425,20 @@ impl Playback {
                 muted: false,
                 max_width: 2,
                 max_height: 2,
+                audio_only: true,
             },
         )?;
+        #[cfg(not(target_os = "windows"))]
         if start > 0.0 {
             player.seek(start);
         }
+        #[cfg(target_os = "windows")]
+        let player = crate::audio_output::Engine::start(playback_path.to_owned(), start, false);
         Ok(Self {
+            #[cfg(not(target_os = "windows"))]
             source: Source::Audio(player),
+            #[cfg(target_os = "windows")]
+            source: Source::AudioOutput(player),
             texture: None,
             rate: 1.0,
             gif_paused: false,
@@ -1166,8 +1450,9 @@ impl Playback {
 
     pub fn is_paused(&self) -> bool {
         match &self.source {
-            Source::Gif { .. } => self.gif_paused,
+            Source::Gif { .. } | Source::GifStream { .. } => self.gif_paused,
             Source::Video(player) | Source::Audio(player) => player.is_paused(),
+            Source::AudioOutput(player) => player.is_paused(),
         }
     }
 
@@ -1177,6 +1462,12 @@ impl Playback {
                 self.gif_paused = !self.gif_paused;
                 *next = Instant::now();
             }
+            Source::GifStream { worker, .. } => {
+                self.gif_paused = !self.gif_paused;
+                if let Some(worker) = worker {
+                    worker.paused.store(self.gif_paused, Ordering::Relaxed);
+                }
+            }
             Source::Video(player) | Source::Audio(player) => {
                 if player.is_paused() {
                     player.play();
@@ -1184,6 +1475,7 @@ impl Playback {
                     player.pause();
                 }
             }
+            Source::AudioOutput(player) => player.set_paused(!player.is_paused()),
         }
     }
 
@@ -1192,25 +1484,32 @@ impl Playback {
         if let Source::Video(player) | Source::Audio(player) = &mut self.source {
             player.seek(0.0);
             player.play();
+        } else if let Source::AudioOutput(player) = &mut self.source {
+            player.seek(0.0);
+            player.set_paused(false);
         }
     }
 
     pub fn position(&self) -> f64 {
         match &self.source {
-            Source::Gif { .. } => 0.0,
+            Source::Gif { .. } | Source::GifStream { .. } => 0.0,
             Source::Video(player) | Source::Audio(player) => player.position(),
+            Source::AudioOutput(player) => player.position(),
         }
     }
 
     pub fn duration(&self) -> f64 {
         match &self.source {
-            Source::Gif { .. } => 0.0,
+            Source::Gif { .. } | Source::GifStream { .. } => 0.0,
             Source::Video(player) | Source::Audio(player) => player.duration(),
+            Source::AudioOutput(player) => player.duration(),
         }
     }
 
     pub fn seek(&mut self, seconds: f64) {
         if let Source::Video(player) | Source::Audio(player) = &mut self.source {
+            player.seek(seconds);
+        } else if let Source::AudioOutput(player) = &mut self.source {
             player.seek(seconds);
         }
     }
@@ -1220,6 +1519,8 @@ impl Playback {
         let rate = rate.clamp(0.5, 4.0);
         self.rate = rate;
         if let Source::Video(player) | Source::Audio(player) = &mut self.source {
+            player.set_rate(rate);
+        } else if let Source::AudioOutput(player) = &mut self.source {
             player.set_rate(rate);
         }
     }
@@ -1240,13 +1541,16 @@ impl Playback {
         if let Source::Video(player) | Source::Audio(player) = &mut self.source {
             player.set_muted(self.muted);
             player.set_volume(self.volume);
+        } else if let Source::AudioOutput(player) = &mut self.source {
+            player.set_volume(if self.muted { 0.0 } else { self.volume });
         }
     }
 
     pub fn ended(&self) -> bool {
         match &self.source {
             Source::Video(player) | Source::Audio(player) => player.ended(),
-            Source::Gif { .. } => false,
+            Source::AudioOutput(player) => player.finished(),
+            Source::Gif { .. } | Source::GifStream { .. } => false,
         }
     }
 
@@ -1271,12 +1575,51 @@ impl Playback {
                 ctx.request_repaint_after(*delay);
                 Some(egui::ImageData::Color(image.clone()))
             }
+            Source::GifStream { path, worker } => {
+                if worker.is_none() {
+                    let started = Arc::new(GifStreamWorker {
+                        stop: AtomicBool::new(false),
+                        paused: AtomicBool::new(self.gif_paused),
+                        frames: Mutex::new(VecDeque::with_capacity(GIF_STREAM_RING)),
+                        error: Mutex::new(None),
+                    });
+                    let thread_worker = started.clone();
+                    let thread_path = path.clone();
+                    let thread_ctx = ctx.clone();
+                    std::thread::Builder::new()
+                        .name("gif-playback".into())
+                        .spawn(move || {
+                            run_gif_stream(thread_path, thread_ctx, thread_worker)
+                        })
+                        .map_err(|error| error.to_string())?;
+                    *worker = Some(started);
+                }
+                let worker = worker.as_ref().expect("GIF worker initialized");
+                if let Some(error) = worker.error.lock().unwrap().take() {
+                    return Err(error);
+                }
+                if self.gif_paused {
+                    return Ok(());
+                }
+                ctx.request_repaint_after(Duration::from_millis(33));
+                let mut frames = worker.frames.lock().unwrap();
+                let frame = frames.pop_back();
+                for discarded in frames.drain(..) {
+                    release_gif_stream_bytes(discarded.bytes);
+                }
+                frame.map(|frame| {
+                    release_gif_stream_bytes(frame.bytes);
+                    egui::ImageData::Color(frame.image)
+                })
+            }
             Source::Video(player) => {
                 let frame = player.frame();
                 if let Some(error) = player.error() {
                     return Err(error);
                 }
-                ctx.request_repaint_after(Duration::from_millis(33));
+                if !player.is_paused() && !player.ended() {
+                    ctx.request_repaint_after(Duration::from_millis(33));
+                }
                 frame.map(|frame| {
                     ColorImage::from_rgba_unmultiplied(
                         [frame.width as usize, frame.height as usize],
@@ -1293,6 +1636,15 @@ impl Playback {
                 }
                 None
             }
+            Source::AudioOutput(player) => {
+                if player.failed() {
+                    return Err("Não foi possível reproduzir o áudio.".into());
+                }
+                if !player.is_paused() && !player.finished() {
+                    ctx.request_repaint_after(Duration::from_millis(80));
+                }
+                None
+            }
         };
         if let Some(image) = image {
             if let Some(texture) = &mut self.texture {
@@ -1302,6 +1654,14 @@ impl Playback {
             }
         }
         Ok(())
+    }
+}
+
+impl Drop for Playback {
+    fn drop(&mut self) {
+        if let Source::GifStream { worker: Some(worker), .. } = &self.source {
+            worker.stop.store(true, Ordering::Relaxed);
+        }
     }
 }
 
@@ -1320,6 +1680,66 @@ mod tests {
 
     use super::*;
 
+    /// Serializes the tests that consume the two global GIF decoder slots:
+    /// running them in parallel made `prepare` flip to streaming (and the
+    /// fairness test's `acquire` fail) nondeterministically.
+    fn gif_slot_lock() -> std::sync::MutexGuard<'static, ()> {
+        static GIF_SLOT_TESTS: Mutex<()> = Mutex::new(());
+        GIF_SLOT_TESTS.lock().unwrap_or_else(|error| error.into_inner())
+    }
+
+    #[test]
+    fn prepare_streams_oversized_gifs() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big.gif");
+        std::fs::write(&path, vec![0u8; GIF_EAGER_MAX_FILE as usize + 1]).unwrap();
+        assert!(matches!(prepare(path), Ok(Clip::GifStream(_))));
+    }
+
+    /// A gif downloaded into the `.part` file animates from the partial data
+    /// and survives the rename to the final path without a decode error.
+    #[test]
+    fn gif_stream_plays_from_partial_download() {
+        let _slots = gif_slot_lock();
+        let full =
+            std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/motion.gif"))
+                .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("7_8.gif");
+        let partial = path.with_extension("part");
+        std::fs::write(&partial, &full[..full.len() / 2]).unwrap();
+        let worker = Arc::new(GifStreamWorker {
+            stop: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            frames: Mutex::new(VecDeque::new()),
+            error: Mutex::new(None),
+        });
+        std::thread::spawn({
+            let worker = worker.clone();
+            let thread_path = path.clone();
+            move || run_gif_stream(thread_path, egui::Context::default(), worker)
+        });
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while worker.frames.lock().unwrap().is_empty() {
+            assert!(
+                Instant::now() < deadline,
+                "no frame decoded from the partial gif"
+            );
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        // The download finishes: the partial file becomes the final one and
+        // playback continues on the complete data.
+        std::fs::rename(&partial, &path).unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(worker.error.lock().unwrap().is_none());
+        worker.stop.store(true, Ordering::Relaxed);
+        let stopped_by = Instant::now() + Duration::from_secs(5);
+        while Arc::strong_count(&worker) > 1 {
+            assert!(Instant::now() < stopped_by, "stream worker did not stop");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     fn sample_row(peer: i64, id: i32, kind: &str, track: &str, playable: bool) -> MessageRow {
         MessageRow {
             id,
@@ -1332,8 +1752,10 @@ mod tests {
             date: 1_797_000_000 + i64::from(id),
             text: String::new(),
             kind: kind.into(),
+            sticker_emoji: String::new(),
             special_media: None,
             outgoing: false,
+            protected: false,
             edited: false,
             send_state: Default::default(),
             image_w: 0,
@@ -1349,6 +1771,8 @@ mod tests {
             reply_to_id: None,
             comments: 0,
             views: 0,
+            forward_from: String::new(),
+            forward_id: 0,
             entities: Vec::new(),
             web: None,
             buttons: Vec::new(),
@@ -1415,6 +1839,33 @@ mod tests {
         assert!(playback.is_paused());
     }
 
+    /// ponytail-probe: at 2x the reported position must advance about twice
+    /// as fast as the clock. DELETE after diagnosis.
+    #[test]
+    fn probe_position_rate_at_2x() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("sample.wav");
+        std::fs::write(&path, include_bytes!("../fixtures/history-audio.wav")).unwrap();
+        let mut playback = Playback::open_audio(path, 0.0).unwrap();
+        playback.set_muted(true);
+        std::thread::sleep(Duration::from_millis(300));
+        let ctx = Context::default();
+        let _ = playback.tick(&ctx);
+        let start = playback.position();
+        let wall = std::time::Instant::now();
+        playback.set_rate(2.0);
+        std::thread::sleep(Duration::from_millis(1200));
+        let _ = playback.tick(&ctx);
+        let advanced = playback.position() - start;
+        let seconds = wall.elapsed().as_secs_f64();
+        println!("PROBE advanced={advanced:.2}s over {seconds:.2}s wall");
+        // On this machine the test may run without an output device; the
+        // assertion only makes sense when something actually played.
+        if playback.position() > 0.0 || advanced > 0.0 {
+            assert!(advanced > seconds * 1.4, "advanced {advanced} in {seconds}");
+        }
+    }
+
     #[test]
     fn gif_cache_evicts_least_recently_used_by_bytes() {
         let mut cache = super::GifCache::default();
@@ -1443,6 +1894,7 @@ mod tests {
 
     #[test]
     fn prepares_real_gif_frames_for_muted_playback() {
+        let _slots = gif_slot_lock();
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("motion.gif");
         std::fs::write(&path, crate::GIF).unwrap();
@@ -1454,13 +1906,217 @@ mod tests {
         std::fs::write(&path, b"changed").unwrap();
         assert!(prepare(path).is_err());
         assert!(frames.len() > 1);
+        assert!(frames[0].0.pixels != frames[1].0.pixels, "fixture frames should visibly differ");
         assert!(frames.iter().all(|(image, delay)| {
             image.size[0] <= 480 && image.size[1] <= 350 && *delay >= Duration::from_millis(20)
         }));
     }
 
+    fn write_numbered_gif(path: &Path, count: usize, size: (u32, u32)) {
+        let file = std::fs::File::create(path).unwrap();
+        let frames = (0..count).map(|index| {
+            let color = image::Rgba([index as u8, (index >> 8) as u8, 80, 255]);
+            let frame = image::RgbaImage::from_pixel(size.0, size.1, color);
+            image::Frame::from_parts(
+                frame,
+                0,
+                0,
+                image::Delay::from_numer_denom_ms(20, 1),
+            )
+        });
+        image::codecs::gif::GifEncoder::new(file)
+            .encode_frames(frames)
+            .unwrap();
+    }
+
+    #[test]
+    fn long_gif_stream_preserves_the_complete_cycle_with_bounded_buffers() {
+        let _slots = gif_slot_lock();
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("long.gif");
+        write_numbered_gif(&path, super::GIF_EAGER_FRAMES + 9, (2, 2));
+
+        let Clip::GifStream(stream_path) = prepare(path).unwrap() else {
+            panic!("a long GIF should use the bounded streaming source");
+        };
+        let mut seen = 0;
+        let mut last_red = 0;
+        let count = super::decode_gif_pass(&stream_path, |image, _| {
+            seen += 1;
+            last_red = image.pixels[0].r();
+            Ok(())
+        })
+        .unwrap();
+
+        assert_eq!(count, super::GIF_EAGER_FRAMES + 9);
+        assert_eq!(seen, count);
+        assert_eq!(last_red, (count - 1) as u8);
+        assert_eq!(super::GIF_STREAM_RING, 2);
+    }
+
+    #[test]
+    fn gif_over_the_decoded_memory_budget_streams_instead_of_truncating() {
+        let _slots = gif_slot_lock();
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("large.gif");
+        write_numbered_gif(&path, 40, (480, 350));
+
+        let Clip::GifStream(stream_path) = prepare(path).unwrap() else {
+            panic!("GIFs that exceed the frame budget should stream");
+        };
+        let count = decode_gif_pass(&stream_path, |_, _| Ok(())).unwrap();
+        assert_eq!(count, 40, "the memory budget must not truncate the cycle");
+    }
+
+    #[test]
+    fn dropping_a_gif_stream_stops_its_worker() {
+        let worker = Arc::new(GifStreamWorker {
+            stop: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            frames: Mutex::new(VecDeque::new()),
+            error: Mutex::new(None),
+        });
+        let playback = Playback {
+            texture: None,
+            source: Source::GifStream {
+                path: PathBuf::new(),
+                worker: Some(worker.clone()),
+            },
+            rate: 1.0,
+            gif_paused: false,
+            muted: true,
+            volume: 1.0,
+            _source_file: None,
+        };
+
+        drop(playback);
+        assert!(worker.stop.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn gif_stream_buffers_and_decoders_have_global_limits() {
+        assert!(reserve_gif_stream_bytes(GIF_STREAM_BUFFER_BUDGET));
+        assert!(!reserve_gif_stream_bytes(1));
+        release_gif_stream_bytes(GIF_STREAM_BUFFER_BUDGET);
+        assert_eq!(GIF_STREAM_BUFFERED_BYTES.load(Ordering::Relaxed), 0);
+
+        assert_eq!(GIF_STREAM_WORKER_LIMIT, 2);
+    }
+
+    #[test]
+    fn gif_stream_decoder_slots_are_fair_between_visible_workers() {
+        let _slots = gif_slot_lock();
+        use std::sync::mpsc;
+
+        let first_slot = GifStreamPermit::acquire().expect("first slot should be free");
+        let second_slot = GifStreamPermit::acquire().expect("second slot should be free");
+        let (sender, receiver) = mpsc::channel();
+        let mut workers = Vec::new();
+        for index in 0..3 {
+            let sender = sender.clone();
+            workers.push(std::thread::spawn(move || {
+                let stop = AtomicBool::new(false);
+                let _permit = GifStreamPermit::acquire_for_worker(&stop).unwrap();
+                sender.send(index).unwrap();
+            }));
+            let expected_waiters = index + 1;
+            let deadline = Instant::now() + Duration::from_secs(1);
+            loop {
+                let (slots, _) = &*GIF_STREAM_SLOTS;
+                if slots.lock().unwrap().waiters.len() >= expected_waiters {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "worker did not join the queue");
+                std::thread::yield_now();
+            }
+        }
+        drop(sender);
+        // Open slots one at a time and verify FIFO progress. Each acquiring
+        // worker releases its slot immediately after reporting its turn.
+        drop(first_slot);
+        assert_eq!(receiver.recv_timeout(Duration::from_secs(1)).unwrap(), 0);
+        drop(second_slot);
+        assert_eq!(receiver.recv_timeout(Duration::from_secs(1)).unwrap(), 1);
+        assert_eq!(receiver.recv_timeout(Duration::from_secs(1)).unwrap(), 2);
+        for worker in workers {
+            worker.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn gif_playback_advances_frames_and_requests_the_next_repaint() {
+        let _slots = gif_slot_lock();
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("motion.gif");
+        std::fs::write(&path, crate::GIF).unwrap();
+        let Clip::Gif(frames) = prepare(path).unwrap() else {
+            panic!("expected decoded GIF frames");
+        };
+        let first_delay = frames[0].1;
+        let mut playback = Playback::open(Clip::Gif(frames), true).unwrap();
+        let ctx = Context::default();
+
+        let mut first = ctx.run_ui(egui::RawInput::default(), |ui| {
+            playback.tick(ui.ctx()).unwrap();
+        });
+        assert!(first.viewport_output[&egui::ViewportId::ROOT].repaint_delay <= first_delay);
+        first.textures_delta.clear();
+        let Source::Gif { index, next, .. } = &mut playback.source else {
+            panic!("expected GIF playback source");
+        };
+        assert_eq!(*index, 1);
+        *next = Instant::now() - Duration::from_millis(1);
+
+        let mut second = ctx.run_ui(egui::RawInput::default(), |ui| {
+            playback.tick(ui.ctx()).unwrap();
+        });
+        second.textures_delta.clear();
+        let Source::Gif { index, .. } = &playback.source else {
+            panic!("expected GIF playback source");
+        };
+        assert_eq!(*index, 2);
+    }
+
+    #[test]
+    fn mp4_gif_fixture_loops_and_updates_its_texture() {
+        use std::hash::{Hash, Hasher};
+
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/motion.mp4");
+        let Ok(mut playback) = Playback::open_with_looping(Clip::Video(path), true, true) else {
+            // GStreamer is optional in downstream builds and runtime codecs
+            // vary by machine; this fixture runs when an MP4 decoder exists.
+            return;
+        };
+        let ctx = Context::default();
+        let started = Instant::now();
+        let mut frame_hashes = std::collections::HashSet::new();
+
+        while started.elapsed() < Duration::from_secs(3) {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+                playback.tick(ui.ctx()).unwrap();
+            });
+            for delta in output.textures_delta.set.values().flatten() {
+                let egui::ImageData::Color(image) = &delta.image;
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                image.pixels.hash(&mut hasher);
+                frame_hashes.insert(hasher.finish());
+            }
+            output.textures_delta.clear();
+
+            if started.elapsed() >= Duration::from_millis(2300) {
+                assert!(!playback.ended(), "MP4-backed GIF should loop past its end");
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        assert!(started.elapsed() >= Duration::from_millis(2300));
+        assert!(frame_hashes.len() > 1, "MP4 fixture should paint changing frames");
+    }
+
     #[test]
     fn toggles_gif_pause_and_keeps_voice_speeds_above_two() {
+        let _slots = gif_slot_lock();
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("motion.gif");
         std::fs::write(&path, crate::GIF).unwrap();
@@ -1719,6 +2375,11 @@ mod tests {
                 false,
                 false,
             );
+            let play = voice_out.audio_play_rect.expect("voice play button");
+            let seek = voice_out.audio_seek_rect.expect("horizontal waveform");
+            assert!(seek.left() >= play.right());
+            assert!(seek.width() > play.width());
+            assert!(voice_out.audio_speed_rect.is_some());
             voice_prev = voice_out.audio_prev_rect.is_some();
             voice_next = voice_out.audio_next_rect.is_some();
         });

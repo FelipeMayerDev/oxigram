@@ -1,4 +1,4 @@
-// Oxigram's native window. All state lives in Rust (src/main.rs); this file
+// Rustgram's native window. All state lives in Rust (src/main.rs); this file
 // only lays it out. Sizes and colors follow the dark theme of the WebView
 // build (src/app.css, views/DialogList.svelte, views/Chat.svelte).
 
@@ -6,7 +6,7 @@ import { ScrollView, ListView } from "std-widgets.slint";
 import "../fonts/OpenSans-Regular.ttf";
 import "../fonts/OpenSans-SemiBold.ttf";
 // Colour country flags (Twemoji, CC-BY 4.0): Windows' emoji font has none.
-import "../fonts/OxigramFlags.ttf";
+import "../fonts/RustgramFlags.ttf";
 
 export struct MenuEntry {
     id: string,
@@ -250,7 +250,7 @@ export struct MessageItem {
     rich-pad: styled-text,
     // Own text message: "Изменить" in its menu
     can-edit: bool,
-    // The post in Telegram, for what Oxigram cannot draw (`media` says what)
+    // The post in Telegram, for what Rustgram cannot draw (`media` says what)
     media-link: string,
     // Inline buttons (bots, channels)
     buttons: [ButtonRow],
@@ -2650,7 +2650,7 @@ component LoginCard inherits Rectangle {
                     padding: 24px;
                     spacing: 14px;
                     Text {
-                        text: root.stage == "keys" ? @tr("Telegram API keys") : root.stage == "phone" ? @tr("Sign in to Telegram") : root.stage == "code" ? @tr("Confirmation code") : root.stage == "password" ? @tr("Cloud password") : root.stage == "locked" ? @tr("Oxigram is locked") : root.stage == "qr" ? @tr("Sign in with a QR code") : "Oxigram";
+                        text: root.stage == "keys" ? @tr("Telegram API keys") : root.stage == "phone" ? @tr("Sign in to Telegram") : root.stage == "code" ? @tr("Confirmation code") : root.stage == "password" ? @tr("Cloud password") : root.stage == "locked" ? @tr("Rustgram is locked") : root.stage == "qr" ? @tr("Sign in with a QR code") : "Rustgram";
                         color: Theme.text;
                         font-size: 18px;
                         font-weight: 600;
@@ -2679,7 +2679,7 @@ component LoginCard inherits Rectangle {
                     if root.stage == "keys": VerticalLayout {
                         spacing: 14px;
                         Text {
-                            text: @tr("Oxigram works only with your own keys. Get an api_id and api_hash at my.telegram.org → API development tools.");
+                            text: @tr("Rustgram works only with your own keys. Get an api_id and api_hash at my.telegram.org → API development tools.");
                             color: Theme.dim;
                             wrap: word-wrap;
                             width: root.text-width;
@@ -3684,7 +3684,7 @@ component SettingsPanel inherits Rectangle {
                     spacing: 10px;
                     Text {
                         text: root.passcode-on
-                            ? @tr("Oxigram data on this computer is encrypted. It can't be read without the code; when locked, Oxigram disconnects from Telegram.")
+                            ? @tr("Rustgram data on this computer is encrypted. It can't be read without the code; when locked, Rustgram disconnects from Telegram.")
                             : @tr("The passcode encrypts the session, API keys and chat cache on this computer (Argon2id and ChaCha20-Poly1305). The code is stored only by you: a forgotten code can't be recovered.");
                         color: Theme.dim;
                         font-size: 13px;
@@ -3898,7 +3898,7 @@ component SettingsPanel inherits Rectangle {
                     padding: 12px;
                     spacing: 8px;
                     Text {
-                        text: "Oxigram " + root.version;
+                        text: "Rustgram " + root.version;
                         color: Theme.text;
                         font-size: 16px;
                         font-weight: 600;
@@ -3921,14 +3921,14 @@ component SettingsPanel inherits Rectangle {
                     }
 
                     Text {
-                        text: "github.com/Timon2306/oxigram";
+                        text: "github.com/FelipeMayerDev/rustgram";
                         color: Theme.accent;
                         font-size: 14px;
                         height: 20px;
                         TouchArea {
                             mouse-cursor: pointer;
                             clicked => {
-                                root.open-url("https://github.com/Timon2306/oxigram");
+                                root.open-url("https://github.com/FelipeMayerDev/rustgram");
                             }
                         }
                     }
@@ -4012,7 +4012,7 @@ component SettingsPanel inherits Rectangle {
 }
 
 export component AppWindow inherits Window {
-    in property <string> window-title: "Oxigram";
+    in property <string> window-title: "Rustgram";
     // Sign-in: where the code went, resending it, the QR code
     in property <string> code-hint;
     in property <string> resend-text;
@@ -4410,7 +4410,7 @@ export component AppWindow inherits Window {
         }
     }
 
-    // OXIGRAM_BENCH: scrolls the open chat up by itself, to measure the
+    // RUSTGRAM_BENCH: scrolls the open chat up by itself, to measure the
     // frame rate of scrolling (with SLINT_DEBUG_PERFORMANCE).
     in property <bool> bench;
     Timer {
@@ -6496,7 +6496,7 @@ export component AppWindow inherits Window {
                 padding-bottom: 14px;
                 spacing: 2px;
                 Text {
-                    text: "Oxigram Desktop";
+                    text: "Rustgram Desktop";
                     color: Theme.dim;
                     font-size: 12px;
                 }

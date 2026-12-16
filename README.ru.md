@@ -1,8 +1,8 @@
 <div align="center">
 
-<img src="native/icons/icon.png" width="120" alt="Логотип Oxigram">
+<img src="native/icons/icon.png" width="120" alt="Логотип Rustgram">
 
-# Oxigram
+# Rustgram
 
 **Нативный клиент Telegram для компьютера на Rust, которому хватает нескольких десятков МБ памяти.**<br>
 Rust сам говорит с серверами Telegram по MTProto и сам рисует окно. Без TDLib, Electron, WebView и Qt.
@@ -16,7 +16,7 @@ Rust сам говорит с серверами Telegram по MTProto и сам
 ## Зачем
 
 Официальные клиенты держат в памяти много: большой кэш медиа, целый набор
-интерфейсных библиотек, иногда встроенный браузер. Oxigram держит только то,
+интерфейсных библиотек, иногда встроенный браузер. Rustgram держит только то,
 что на экране. Сеть, база и окно — одна небольшая программа на Rust: интерфейс
 рисует программный рендерер [Slint](https://slint.dev), поэтому в памяти нет ни
 браузерного движка, ни драйвера видеокарты.
@@ -85,29 +85,29 @@ Rust сам говорит с серверами Telegram по MTProto и сам
 
 ## Установка
 
-Установщики лежат в [релизах](https://github.com/Timon2306/oxigram/releases):
+Установщики лежат в [релизах](https://github.com/FelipeMayerDev/rustgram/releases):
 
 | Файл | Система |
 |---|---|
-| `oxigram-windows-x64-…-setup.exe` | Windows 10/11, 64 бита |
-| `oxigram-windows-x86-…-setup.exe` | Windows 10/11, 32 бита |
-| `oxigram-windows-arm64-…-setup.exe` | Windows 11 на ARM |
-| `oxigram-linux-x64-….deb` | Ubuntu 20.04+, Debian 11+, Mint |
-| `oxigram-linux-x64-….AppImage` | другие дистрибутивы (glibc 2.31+: ALT p10, Fedora 33 и новее) |
-| `oxigram-macos-apple-silicon-….dmg` | Mac на M1/M2/M3/M4 (macOS 11+) |
-| `oxigram-macos-intel-….dmg` | Mac на Intel (macOS 10.13 High Sierra+) |
+| `rustgram-windows-x64-…-setup.exe` | Windows 10/11, 64 бита |
+| `rustgram-windows-x86-…-setup.exe` | Windows 10/11, 32 бита |
+| `rustgram-windows-arm64-…-setup.exe` | Windows 11 на ARM |
+| `rustgram-linux-x64-….deb` | Ubuntu 20.04+, Debian 11+, Mint |
+| `rustgram-linux-x64-….AppImage` | другие дистрибутивы (glibc 2.31+: ALT p10, Fedora 33 и новее) |
+| `rustgram-macos-apple-silicon-….dmg` | Mac на M1/M2/M3/M4 (macOS 11+) |
+| `rustgram-macos-intel-….dmg` | Mac на Intel (macOS 10.13 High Sierra+) |
 
 Сборки без цифровой подписи. В Windows, если SmartScreen предупреждает:
 **Подробнее → Выполнить в любом случае**. В macOS при первом запуске: правый
-клик по Oxigram → **Открыть**.
+клик по Rustgram → **Открыть**.
 
 ## Как начать
 
-Oxigram поставляется **без** `api_id` / `api_hash` — нужны свои.
+Rustgram поставляется **без** `api_id` / `api_hash` — нужны свои.
 
 1. Войдите на <https://my.telegram.org> → **API development tools**.
 2. Создайте приложение (название любое), скопируйте `api_id` и `api_hash`.
-3. Запустите Oxigram, вставьте их и войдите по номеру телефона.
+3. Запустите Rustgram, вставьте их и войдите по номеру телефона.
 
 Если Telegram у вас заблокирован, сначала нажмите **Настроить прокси** на
 первом экране (ключи проверяются только подключением) и включите **Обход
@@ -122,9 +122,9 @@ SOCKS5 либо HTTP.
 Нужен [Rust](https://rustup.rs) (stable).
 
 ```sh
-git clone https://github.com/Timon2306/oxigram
-cd oxigram
-cargo run --release -p oxigram-native
+git clone https://github.com/FelipeMayerDev/rustgram
+cd rustgram
+cargo run --release -p rustgram-native
 ```
 
 В Linux сначала поставьте пакеты разработки (названия для Debian/Ubuntu):
@@ -148,7 +148,7 @@ sudo apt install build-essential pkg-config libxkbcommon-dev libwayland-dev \
 <br>
 
 ```sh
-cargo test -p oxigram-core -p oxigram-native   # юнит-тесты
+cargo test -p rustgram-core -p rustgram-native   # юнит-тесты
 cargo test -- --ignored                        # ещё и с обращением к серверам Telegram
 ```
 
@@ -178,7 +178,7 @@ native/              программа: окно на Slint и его част�
   vendor/            программный рендерер Slint с цветными эмодзи
 ```
 
-До версии 0.1 окно Oxigram рисовалось через WebView (Tauri + Svelte); с 0.2 программа полностью нативная.
+До версии 0.1 окно Rustgram рисовалось через WebView (Tauri + Svelte); с 0.2 программа полностью нативная.
 
 </details>
 
@@ -189,8 +189,8 @@ native/              программа: окно на Slint и его част�
 
 Как добавить язык:
 
-1. Скопируйте `native/translations/ru/LC_MESSAGES/oxigram-native.po` в
-   `native/translations/<код>/LC_MESSAGES/oxigram-native.po` (`<код>` —
+1. Скопируйте `native/translations/ru/LC_MESSAGES/rustgram-native.po` в
+   `native/translations/<код>/LC_MESSAGES/rustgram-native.po` (`<код>` —
    код языка: `de`, `pl`, `kk`…).
 2. Укажите `Language:` и `Plural-Forms:` в заголовке (см.
    [список gettext](https://www.gnu.org/software/gettext/manual/html_node/Plural-forms.html))
@@ -198,12 +198,12 @@ native/              программа: окно на Slint и его част�
    [Poedit](https://poedit.net) как есть.
 3. Добавьте язык в `LANGUAGES` и `resolve` в `native/src/i18n.rs`, а правило
    множественного числа в `plural_index`.
-4. `cargo test -p oxigram-native i18n` проверит, что переведено всё, затем
+4. `cargo test -p rustgram-native i18n` проверит, что переведено всё, затем
    откройте pull request.
 
 ## Честная игра
 
-Oxigram — неофициальный клиент на Telegram API, не связанный с Telegram. Он
+Rustgram — неофициальный клиент на Telegram API, не связанный с Telegram. Он
 соблюдает [условия использования API](https://core.telegram.org/api/terms):
 никакого «режима призрака», скрытого прочтения или скрытого набора текста,
 никакого сохранения удалённых и самоуничтожающихся сообщений.
@@ -212,7 +212,7 @@ Oxigram — неофициальный клиент на Telegram API, не св
 
 [MIT](LICENSE) © Timon2306
 
-Используйте, меняйте и распространяйте Oxigram свободно, в том числе в своих
+Используйте, меняйте и распространяйте Rustgram свободно, в том числе в своих
 проектах. Одно условие: сохраняйте уведомление об авторских правах из
 [LICENSE](LICENSE) с указанием Timon2306 в каждой копии и в каждом проекте на
 основе этого кода.
@@ -224,6 +224,6 @@ Oxigram — неофициальный клиент на Telegram API, не св
 ([country-flag-emoji-polyfill](https://github.com/talkjs/country-flag-emoji-polyfill),
 MIT), рисунки [Twemoji](https://github.com/twitter/twemoji) по лицензии
 [CC-BY 4.0](https://creativecommons.org/licenses/by/4.0/); см.
-`native/fonts/OxigramFlags-LICENSE.md`. Шрифт Open Sans под SIL OFL.
+`native/fonts/RustgramFlags-LICENSE.md`. Шрифт Open Sans под SIL OFL.
 
 <a href="https://slint.dev"><img src="https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png" height="48" alt="Made with Slint"></a>

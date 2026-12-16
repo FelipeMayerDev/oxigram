@@ -1,17 +1,17 @@
 [package]
-name = "oxigram-native"
+name = "rustgram-native"
 version = "0.3.3"
-description = "Oxigram with a native window: no WebView"
+description = "Rustgram with a native window: no WebView"
 authors = ["Timon2306"]
 license = "MIT"
 edition = "2024"
 
 [[bin]]
-name = "oxigram-native"
+name = "rustgram-native"
 path = "src/main.rs"
 
 [dependencies]
-oxigram-core = { path = "../core" }
+rustgram-core = { path = "../core" }
 # Software renderer is the default (see [features]): no OpenGL context, whose
 # driver memory would cost more than the whole UI. No accessibility tree for now (AccessKit keeps
 # a second copy of every widget).
@@ -121,10 +121,10 @@ tauri-winres = "0.3"
 # Installers: `cargo install cargo-packager --locked`, then, from native/,
 # `cargo packager --release` (formats are picked per OS below).
 [package.metadata.packager]
-product-name = "Oxigram"
+product-name = "Rustgram"
 identifier = "app.oxigram.desktop"
-description = "Oxigram, a fast Telegram client with a native window"
-long-description = "Oxigram is a Telegram client with a native window instead of a WebView."
+description = "Rustgram, a fast Telegram client with a native window"
+long-description = "Rustgram is a Telegram client with a native window instead of a WebView."
 authors = ["Timon2306"]
 license-file = "../LICENSE"
 category = "SocialNetworking"

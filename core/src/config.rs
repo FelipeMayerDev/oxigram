@@ -1,6 +1,6 @@
 //! User-supplied Telegram API keys, kept in a local config file.
 //!
-//! Oxigram never ships with an `api_id`: every user obtains their own at
+//! Rustgram never ships with an `api_id`: every user obtains their own at
 //! <https://my.telegram.org> and types it into the first-run screen.
 
 use std::fs;
@@ -35,6 +35,18 @@ struct ConfigFile {
 
 fn path(dir: &Path) -> PathBuf {
     dir.join(FILE_NAME)
+}
+
+/// The project's own api credentials, registered at my.telegram.org for
+/// Rustgram — the tdesktop model, where end users never enter keys. They
+/// back every sign-in (phone or QR) that has no stored keys of its own.
+pub const EMBEDDED_API_ID: i32 = 20679008;
+pub const EMBEDDED_API_HASH: &str = "cf4e738e485379953ace7a05018a3844";
+
+/// Keys embedded with the app; `None` while the project registration is
+/// pending and users are still asked for their own.
+pub fn embedded_keys() -> Option<ApiKeys> {
+    ApiKeys::parse(EMBEDDED_API_ID, EMBEDDED_API_HASH)
 }
 
 /// Returns `None` when no keys were saved yet or the file is unreadable,
@@ -94,7 +106,7 @@ mod tests {
 
     #[test]
     fn save_load_clear_roundtrip() {
-        let dir = std::env::temp_dir().join(format!("oxigram-config-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rustgram-config-test-{}", std::process::id()));
         let keys = ApiKeys::parse(42, "0123456789abcdef0123456789abcdef").unwrap();
 
         assert!(load_keys(&dir).is_none());

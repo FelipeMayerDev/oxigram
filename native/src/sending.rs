@@ -15,10 +15,10 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use oxigram_core::actions::{self, AlbumItem, OutgoingFile};
-use oxigram_core::error::UiError;
-use oxigram_core::{tr, trn};
-use oxigram_core::store::chats::MessageRow;
+use rustgram_core::actions::{self, AlbumItem, OutgoingFile};
+use rustgram_core::error::UiError;
+use rustgram_core::{tr, trn};
+use rustgram_core::store::chats::MessageRow;
 use slint::winit_030::WinitWindowAccessor;
 use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString, VecModel};
 
@@ -493,6 +493,7 @@ fn probe_tick() {
                 muted: true,
                 max_width: 4096,
                 max_height: 4096,
+                audio_only: false,
             };
             match crate::video::open(&path, options) {
                 Ok(player) => {
@@ -704,7 +705,7 @@ async fn send_group(
             token: job.token,
             video: job.video,
         };
-        return Ok(vec![actions::send_file_with_thumb(tg(), file, bytes, job.thumb).await?]);
+        return Ok(vec![actions::send_file_with_thumb(tg(), file, bytes, job.thumb, false).await?]);
     }
     let mut items = Vec::with_capacity(group.len());
     for job in &group {
@@ -716,14 +717,14 @@ async fn send_group(
             video: job.video.map(|(s, w, h)| format!("{s},{w},{h}")).unwrap_or_default(),
         });
     }
-    actions::send_album(tg(), peer, items, &caption, reply).await
+    actions::send_album(tg(), peer, items, &caption, reply, false).await
 }
 
 /// Readable text for what can go wrong while sending a file.
 fn describe(err: &UiError) -> String {
     match err.code.as_str() {
         "FILE_EMPTY" => tr!("The file is empty."),
-        "FILE_TOO_BIG" => tr!("The file is too big: Oxigram sends files up to 512 MB."),
+        "FILE_TOO_BIG" => tr!("The file is too big: Rustgram sends files up to 512 MB."),
         "FILE_READ" => tr!("Could not read the file. It may have been deleted or be in use by another program."),
         "UPLOAD_FAILED" => tr!("Could not upload the file. Check your connection and try again."),
         "CAPTION_TOO_LONG" => tr!("The caption is longer than 1024 characters."),

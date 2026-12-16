@@ -9,9 +9,9 @@
 //!
 //! Formatting is retained in rich text, including click-to-reveal spoilers.
 
-use oxigram_core::actions;
-use oxigram_core::tr;
-use oxigram_core::store::chats::{Entity, MessageRow, entity_byte_range as byte_range, mask_spoiler, spoiler_ranges};
+use rustgram_core::actions;
+use rustgram_core::tr;
+use rustgram_core::store::chats::{Entity, MessageRow, entity_byte_range as byte_range, mask_spoiler, spoiler_ranges};
 
 use crate::{format, run, tg, ui, with_app};
 
@@ -323,7 +323,7 @@ fn open(target: &str) {
     }
 }
 
-/// t.me/name and tg://resolve?domain=name open the chat in Oxigram; other
+/// t.me/name and tg://resolve?domain=name open the chat in Rustgram; other
 /// addresses go to the browser.
 pub fn open_url(url: &str) {
     if let Some(name) = telegram_username(url) {

@@ -1,25 +1,25 @@
 #!/usr/bin/env bash
-# Run from the repository root after OXIGRAM_PACKAGE=1 cargo build --release
+# Run from the repository root after RUSTGRAM_PACKAGE=1 cargo build --release
 # --locked --manifest-path experimental/egui-chat/Cargo.toml on Arch x86_64.
 set -euo pipefail
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' experimental/egui-chat/Cargo.toml)
 out="$PWD/target/v$version"
 mkdir -p "$out"
-app=$(mktemp -d "$out/Oxigram.XXXXXXXX.AppDir")
+app=$(mktemp -d "$out/Rustgram.XXXXXXXX.AppDir")
 lib="$app/usr/lib"
 licenses="$app/usr/share/licenses"
 mkdir -p "$app/usr/bin" "$lib/gstreamer-1.0" "$licenses"
-install -m755 experimental/egui-chat/target/release/oxigram-egui-chat "$app/usr/bin/oxigram"
-strip --strip-unneeded "$app/usr/bin/oxigram"
-cp LICENSE "$licenses/Oxigram.txt"
-cp native/icons/icon.png "$app/oxigram.png"
-ln -s oxigram.png "$app/.DirIcon"
-cat > "$app/oxigram.desktop" <<'DESKTOP'
+install -m755 experimental/egui-chat/target/release/rustgram-egui-chat "$app/usr/bin/rustgram"
+strip --strip-unneeded "$app/usr/bin/rustgram"
+cp LICENSE "$licenses/Rustgram.txt"
+cp native/icons/icon.png "$app/rustgram.png"
+ln -s rustgram.png "$app/.DirIcon"
+cat > "$app/rustgram.desktop" <<'DESKTOP'
 [Desktop Entry]
-Name=Oxigram
+Name=Rustgram
 Type=Application
-Exec=oxigram
-Icon=oxigram
+Exec=rustgram
+Icon=rustgram
 Terminal=false
 Categories=Network;InstantMessaging;
 DESKTOP
@@ -31,8 +31,8 @@ lib="$root/usr/lib"
 export GST_PLUGIN_SYSTEM_PATH_1_0="$lib/gstreamer-1.0"
 export GST_PLUGIN_PATH_1_0=""
 export GST_REGISTRY_FORK=no
-export GST_REGISTRY_1_0="${XDG_CACHE_HOME:-$HOME/.cache}/oxigram-gst-x86_64.bin"
-exec "$lib/ld-linux-x86-64.so.2" --library-path "$lib" "$root/usr/bin/oxigram" "$@"
+export GST_REGISTRY_1_0="${XDG_CACHE_HOME:-$HOME/.cache}/rustgram-gst-x86_64.bin"
+exec "$lib/ld-linux-x86-64.so.2" --library-path "$lib" "$root/usr/bin/rustgram" "$@"
 RUN
 chmod +x "$app/AppRun"
 plugins=(app coreelements playback typefindfunctions autodetect alsa pulseaudio
@@ -43,7 +43,7 @@ for name in "${plugins[@]}"; do
 done
 # Use a matched loader and libc without exporting LD_LIBRARY_PATH to other apps.
 cp -L /usr/lib/{ld-linux-x86-64.so.2,libayatana-appindicator3.so.1} "$lib/"
-ldd "$app/usr/bin/oxigram" "$lib"/gstreamer-1.0/*.so "$lib/libayatana-appindicator3.so.1" > "$app/deps"
+ldd "$app/usr/bin/rustgram" "$lib"/gstreamer-1.0/*.so "$lib/libayatana-appindicator3.so.1" > "$app/deps"
 if grep 'not found' "$app/deps"; then exit 1; fi
 awk '$2=="=>" && $3 ~ /^\// {print $3}' "$app/deps" | sort -u > "$app/libs"
 while read -r file; do cp -L "$file" "$lib/"; done < "$app/libs"
@@ -60,4 +60,4 @@ if [[ ! -f "$out/runtime" ]]; then
   curl -fLsS https://github.com/AppImage/type2-runtime/releases/download/continuous/runtime-x86_64 -o "$out/runtime"
 fi
 echo "617aa77314d57c8b8e4fae9c3f0b35af7b30d5529cb69e98f64f92510ed98a46  $out/runtime" | sha256sum -c -
-ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "${APPIMAGETOOL:-appimagetool}" --runtime-file "$out/runtime" "$app" "$out/Oxigram-$version-x86_64.AppImage"
+ARCH=x86_64 APPIMAGE_EXTRACT_AND_RUN=1 "${APPIMAGETOOL:-appimagetool}" --runtime-file "$out/runtime" "$app" "$out/Rustgram-$version-x86_64.AppImage"

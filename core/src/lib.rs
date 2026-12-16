@@ -1,4 +1,4 @@
-//! Everything Oxigram does that does not depend on a window toolkit: the
+//! Everything Rustgram does that does not depend on a window toolkit: the
 //! MTProto connection and login (grammers), the SQLite cache, chats,
 //! messages, media and live updates. The native window (`native/`) is a thin
 //! front end over this crate.
@@ -7,6 +7,7 @@ pub mod actions;
 pub mod chats;
 pub mod config;
 pub mod error;
+pub mod forums;
 pub mod groups;
 pub mod i18n;
 pub mod login;

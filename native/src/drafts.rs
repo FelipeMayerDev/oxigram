@@ -95,7 +95,7 @@ fn save_soon() {
 /// until the app locks or quits.
 pub fn forget_file() {
     if let Some(dir) = crate::settings::dir() {
-        oxigram_core::vault::shred(&dir.join(FILE));
+        rustgram_core::vault::shred(&dir.join(FILE));
     }
 }
 

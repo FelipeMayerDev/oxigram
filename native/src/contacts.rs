@@ -5,10 +5,10 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use oxigram_core::actions;
-use oxigram_core::chats;
-use oxigram_core::tr;
-use oxigram_core::store::chats::{DialogRow, Presence};
+use rustgram_core::actions;
+use rustgram_core::chats;
+use rustgram_core::tr;
+use rustgram_core::store::chats::{DialogRow, Presence};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 use crate::{AppWindow, ContactItem, format, open_chat, run, tg, ui, with_app};
@@ -154,6 +154,8 @@ fn pick(index: usize) {
                     bot: false,
                     presence,
                     can_post: true,
+                    can_send_text: true,
+                    can_send_media: true,
                 },
             );
         }

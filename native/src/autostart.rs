@@ -1,4 +1,4 @@
-//! Start with the system. Windows: HKCU Run value "Oxigram"; Linux: an XDG
+//! Start with the system. Windows: HKCU Run value "Rustgram"; Linux: an XDG
 //! autostart .desktop file; macOS: a LaunchAgent. All start the exe with
 //! `--autostart`, which keeps the window in the tray.
 
@@ -38,7 +38,7 @@ mod imp {
     use windows::core::{PCWSTR, w};
 
     const KEY: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-    const NAME: PCWSTR = w!("Oxigram");
+    const NAME: PCWSTR = w!("Rustgram");
 
     pub fn command(exe: &Path) -> String {
         format!("\"{}\" {}", exe.display(), super::FLAG)
@@ -114,7 +114,7 @@ mod imp {
             let _ = std::fs::create_dir_all(dir);
         }
         let text = format!(
-            "[Desktop Entry]\nType=Application\nName=Oxigram\nExec={}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+            "[Desktop Entry]\nType=Application\nName=Rustgram\nExec={}\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
             command(exe)
         );
         let _ = std::fs::write(path, text);
@@ -193,7 +193,7 @@ mod tests {
     use super::*;
 
     /// Touches the real autostart entry of this user, so run by hand:
-    /// `cargo test -p oxigram-native autostart -- --ignored`.
+    /// `cargo test -p rustgram-native autostart -- --ignored`.
     #[test]
     #[ignore]
     fn write_read_remove() {

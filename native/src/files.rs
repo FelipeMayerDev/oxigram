@@ -1,5 +1,5 @@
 //! Files (documents) in messages: the card in the bubble, downloading into
-//! Downloads/Oxigram with progress and cancel, opening with the system's
+//! Downloads/Rustgram with progress and cancel, opening with the system's
 //! application, "Показать в папке" and "Сохранить как…".
 //!
 //! Nothing downloads by itself: only a click on the card or the menu starts
@@ -12,9 +12,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 
-use oxigram_core::chats;
-use oxigram_core::store::chats::MessageRow;
-use oxigram_core::tr;
+use rustgram_core::chats;
+use rustgram_core::store::chats::MessageRow;
+use rustgram_core::tr;
 use slint::ComponentHandle;
 use slint::winit_030::WinitWindowAccessor;
 
@@ -109,9 +109,9 @@ fn safe_name(name: &str) -> String {
         .to_owned()
 }
 
-/// Downloads/Oxigram.
+/// Downloads/Rustgram.
 fn default_dir() -> Option<PathBuf> {
-    dirs::download_dir().map(|dir| dir.join("Oxigram"))
+    dirs::download_dir().map(|dir| dir.join("Rustgram"))
 }
 
 fn row_of(id: i32) -> Option<MessageRow> {
@@ -201,7 +201,7 @@ fn start(row: &MessageRow, dir: PathBuf, name: Option<String>) {
     refresh(peer, id);
 }
 
-fn done(key: (i64, i32), result: Result<String, oxigram_core::error::UiError>) {
+fn done(key: (i64, i32), result: Result<String, rustgram_core::error::UiError>) {
     // Cancelled meanwhile: the job is gone.
     let present = JOBS.with(|jobs| jobs.borrow().contains_key(&key));
     if !present {

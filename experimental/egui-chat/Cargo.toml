@@ -1,7 +1,7 @@
 [workspace]
 
 [package]
-name = "oxigram-egui-chat"
+name = "rustgram-egui-chat"
 version = "0.4.0"
 edition = "2024"
 rust-version = "1.98"
@@ -9,15 +9,19 @@ publish = false
 
 [dependencies]
 unicode-segmentation = "1"
-oxigram-core = { path = "../../core" }
+rustgram-core = { path = "../../core" }
 rusqlite = "0.42"
-tokio = { version = "1", features = ["rt-multi-thread", "time"] }
+tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
 dirs = "6"
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 sys-locale = "0.3"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+schemars = "1.2"
+getrandom = "0.4"
+base64 = "0.22"
 eframe = { version = "0.37", default-features = false, features = ["glow", "wayland", "x11", "default_fonts", "clipboard", "links", "persistence"] }
+raw-window-handle = "0.6"
 egui = { version = "0.37", default-features = false, features = ["monochrome_emoji_fonts"] }
 epaint = { version = "0.37", default-features = false, features = ["color_fonts"] }
 resvg = { version = "0.45.1", default-features = false }
@@ -28,6 +32,8 @@ rfd = { version = "0.16", default-features = false, features = ["xdg-portal", "t
 zeroize = "1"
 cpal = "0.16"
 opus = "0.4"
+symphonia = { version = "0.6", default-features = false, features = ["mp3", "aac", "isomp4", "ogg", "vorbis", "flac", "wav", "pcm", "alac"] }
+tempfile = "3"
 ogg = "0.9"
 notify-rust = "4.19"
 tray-icon = { version = "0.24", default-features = false, features = ["gtk"] }
@@ -45,16 +51,12 @@ gtk = "0.18"
 gstreamer = "0.25"
 gstreamer-app = "0.25"
 gstreamer-video = "0.25"
-tempfile = "3"
 # Video stickers (webm/VP9 + alpha): raw bindings over the system libav
 # libraries — the same engine tdesktop uses. Pinned to the ffmpeg major the
 # app builds against (9.1 on Arch today); only the demux/decode/scale
 # libraries are linked (no devices, filters or audio resampling). Needs
 # `pkg-config` and `libclang` at build time (both in Arch's base tools).
 ffmpeg-sys-next = { version = "=9.1.1", optional = true, default-features = false, features = ["avformat", "avcodec", "swscale"] }
-
-[dev-dependencies]
-tempfile = "3"
 
 [features]
 # Enables the existing Linux video backend from native/.
@@ -66,4 +68,12 @@ gstreamer = []
 webm-stickers = ["dep:ffmpeg-sys-next"]
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Registry"] }
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Imaging",
+    "Win32_Media_MediaFoundation",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Registry",
+] }
+windows-core = "0.62"

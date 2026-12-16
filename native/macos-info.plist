@@ -3,6 +3,6 @@
 <plist version="1.0">
 <dict>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Oxigram uses the microphone when you choose to record a voice message.</string>
+    <string>Rustgram uses the microphone when you choose to record a voice message.</string>
 </dict>
 </plist>

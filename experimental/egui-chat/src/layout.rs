@@ -11,6 +11,10 @@ fn default_night_mode() -> bool {
     true
 }
 
+fn default_send_on_enter() -> bool {
+    true
+}
+
 /// Saved preferences predating the per-event toggles keep them enabled.
 fn default_true() -> bool {
     true
@@ -188,9 +192,65 @@ impl Columns {
     }
 }
 
+/// tdesktop "Data and Storage" auto-download policy: which media types are
+/// fetched without a click, plus a shared size cap.
+///
+/// Defaults follow tdesktop: photos and voices on, videos on up to 30 MB,
+/// files off. `limit_mb` is decimal MB; 0 means no limit.
+///
+/// FOLLOW-UP (gap M wiring): media downloads today only happen when a row
+/// renders (bubble thumbnail `Request::Image`, voice playback
+/// `Request::Audio`). A global prefetch pass over newly loaded history
+/// pages should call [`AutoDownloadSettings::allows`] with the row kind and
+/// media size before issuing those requests, so media arrives without
+/// waiting for its bubble to be visible.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct AutoDownloadSettings {
+    pub photos: bool,
+    pub voices: bool,
+    /// Covers "video", "gif" and "round" rows.
+    pub videos: bool,
+    /// Covers "file" and "document" rows.
+    pub files: bool,
+    /// Shared size cap in MB; 0 means no limit.
+    pub limit_mb: u32,
+}
+
+impl Default for AutoDownloadSettings {
+    fn default() -> Self {
+        Self {
+            photos: true,
+            voices: true,
+            videos: true,
+            files: false,
+            limit_mb: 30,
+        }
+    }
+}
+
+impl AutoDownloadSettings {
+    /// Whether media of `kind` (a `MessageRow.kind` string) sized `bytes`
+    /// passes the policy. Stickers, links and unknown kinds are always
+    /// allowed.
+    pub fn allows(&self, kind: &str, bytes: u64) -> bool {
+        let enabled = match kind {
+            "photo" => self.photos,
+            "video" | "gif" | "round" => self.videos,
+            "voice" | "audio" => self.voices,
+            "file" | "document" => self.files,
+            _ => true,
+        };
+        enabled && (self.limit_mb == 0 || bytes <= u64::from(self.limit_mb) * 1_000_000)
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Preferences {
+    /// Empty follows the system locale; supported explicit choices are `en` and `pt-BR`.
+    #[serde(default)]
+    pub language: String,
     pub info_open: bool,
     pub message_text_size: MessageTextSize,
     pub large_emoji: bool,
@@ -205,13 +265,16 @@ pub struct Preferences {
     /// false preserves Classic v1 (`tdesktop` 7.3.2 layout and palette).
     #[serde(default)]
     pub visual_v2: bool,
+    /// Send with Enter instead of Ctrl+Enter in the message composer.
+    #[serde(default = "default_send_on_enter")]
+    pub send_on_enter: bool,
     /// Most recently used emoji from the composer picker, newest first.
     /// tdesktop keeps the recents list at roughly 18 entries.
     pub emoji_recents: Vec<String>,
     /// Selected emoji skin tone: 0 is the default yellow, 1-5 the Unicode tone levels.
     pub emoji_skin_tone: u8,
     pub interface_scale: Option<u32>,
-    pub proxies: Vec<oxigram_core::proxy::ProxyConfig>,
+    pub proxies: Vec<rustgram_core::proxy::ProxyConfig>,
     pub desktop_notifications: bool,
     /// Per-event alerts, as in tdesktop's notifications settings.
     #[serde(default = "default_true")]
@@ -232,18 +295,22 @@ pub struct Preferences {
         crate::shortcuts::ShortcutBinding,
     >,
     pub auto_lock_duration: AutoLockDuration,
+    pub auto_download: AutoDownloadSettings,
 }
 
 impl Default for Preferences {
     fn default() -> Self {
         Self {
+            language: String::new(),
             info_open: false,
             message_text_size: MessageTextSize::Normal,
             large_emoji: false,
-            wallpaper_pattern: false,
+            // tdesktop ships with the doodle-pattern wallpaper on.
+            wallpaper_pattern: true,
             wallpaper_index: 0,
             night_mode: true,
             visual_v2: false,
+            send_on_enter: true,
             emoji_recents: Vec::new(),
             emoji_skin_tone: 0,
             interface_scale: None,
@@ -260,6 +327,7 @@ impl Default for Preferences {
             autostart: false,
             shortcut_bindings: BTreeMap::new(),
             auto_lock_duration: AutoLockDuration::Never,
+            auto_download: AutoDownloadSettings::default(),
         }
     }
 }
@@ -274,6 +342,8 @@ mod tests {
         assert!(parsed.info_open);
         assert!(parsed.night_mode);
         assert!(!parsed.visual_v2);
+        assert!(parsed.send_on_enter);
+        assert!(parsed.language.is_empty());
     }
 
     #[test]
@@ -285,5 +355,65 @@ mod tests {
         let json = serde_json::to_string(&prefs).unwrap();
         let restored: Preferences = serde_json::from_str(&json).unwrap();
         assert!(restored.visual_v2);
+    }
+
+    #[test]
+    fn preferences_round_trip_enter_to_send_choice() {
+        let prefs = Preferences {
+            send_on_enter: true,
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&prefs).unwrap();
+        let restored: Preferences = serde_json::from_str(&json).unwrap();
+        assert!(restored.send_on_enter);
+    }
+
+    #[test]
+    fn preferences_round_trip_selected_language() {
+        let prefs = Preferences {
+            language: "pt-BR".to_owned(),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&prefs).unwrap();
+        let restored: Preferences = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.language, "pt-BR");
+    }
+
+    #[test]
+    fn auto_download_defaults_follow_tdesktop() {
+        let parsed: Preferences = serde_json::from_str(r#"{"info_open":true}"#).unwrap();
+        let auto = parsed.auto_download;
+        assert!(auto.photos);
+        assert!(auto.voices);
+        assert!(auto.videos);
+        assert!(!auto.files);
+        assert_eq!(auto.limit_mb, 30);
+    }
+
+    #[test]
+    fn auto_download_allows_filters_by_kind_and_size() {
+        let auto = AutoDownloadSettings::default();
+        // Files off, everything else on within the 30 MB cap.
+        assert!(auto.allows("photo", 100));
+        assert!(auto.allows("voice", 100));
+        assert!(auto.allows("video", 30_000_000));
+        assert!(!auto.allows("video", 30_000_001));
+        assert!(!auto.allows("file", 1));
+        // Disabled type blocks regardless of size; unknown kinds pass.
+        assert!(!AutoDownloadSettings {
+            videos: false,
+            ..auto
+        }
+        .allows("gif", 1));
+        assert!(auto.allows("sticker", 1));
+    }
+
+    #[test]
+    fn auto_download_zero_limit_means_no_limit() {
+        let auto = AutoDownloadSettings {
+            limit_mb: 0,
+            ..AutoDownloadSettings::default()
+        };
+        assert!(auto.allows("video", u64::MAX));
     }
 }

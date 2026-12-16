@@ -172,7 +172,7 @@ impl VectorFont {
         }
     }
 
-    /// OXIGRAM: does the font have colour glyph tables (COLR, CBDT or sbix)?
+    /// RUSTGRAM: does the font have colour glyph tables (COLR, CBDT or sbix)?
     fn has_color_tables(&self) -> bool {
         use skrifa::raw::TableProvider;
         let Ok(face) = skrifa::FontRef::from_index(self.font_blob.data(), self.font_index)
@@ -214,7 +214,7 @@ impl VectorFont {
                     .size(self.pixel_size.get() as f32)
                     .normalized_coords(&self.normalized_coords)
                     .build();
-                // OXIGRAM: colour glyphs (COLR v0 layers, CBDT/sbix bitmaps) are only
+                // RUSTGRAM: colour glyphs (COLR v0 layers, CBDT/sbix bitmaps) are only
                 // tried for fonts that carry such tables, so plain text costs nothing.
                 let mut color_image = None;
                 if self.has_color_tables() {

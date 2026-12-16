@@ -1,11 +1,11 @@
 //! The local passcode in the window: the lock screen, "Код-пароль" in the
 //! settings, auto-lock after idle time, Ctrl+L and the tray's "Заблокировать".
-//! The encryption itself is in `oxigram_core::vault` and `Telegram`.
+//! The encryption itself is in `rustgram_core::vault` and `Telegram`.
 
 use std::cell::Cell;
 use std::time::{Duration, Instant};
 
-use oxigram_core::tr;
+use rustgram_core::tr;
 use slint::SharedString;
 
 use crate::{AppWindow, format, login_step, run, tg, ui, with_app};
@@ -51,7 +51,7 @@ pub fn wire(window: &AppWindow) {
     window.on_forgot_passcode(|| {
         crate::menus::confirm(
             &tr!("Forgot the passcode?"),
-            &tr!("It cannot be recovered: the encrypted Oxigram data on this computer will be deleted, and you will have to enter the API keys and sign in again. Your Telegram account and chats are not affected; this sign-in stays in the list of active sessions until you end it from another device."),
+            &tr!("It cannot be recovered: the encrypted Rustgram data on this computer will be deleted, and you will have to enter the API keys and sign in again. Your Telegram account and chats are not affected; this sign-in stays in the list of active sessions until you end it from another device."),
             &tr!("Delete Data"),
             "",
             |_| login_step(async { tg().forget_passcode().await }),
@@ -63,7 +63,7 @@ pub fn wire(window: &AppWindow) {
             status(&tr!("The codes do not match"));
             return;
         }
-        if !oxigram_core::vault::valid_passcode(&first) {
+        if !rustgram_core::vault::valid_passcode(&first) {
             status(&tr!("At least 4 characters are needed"));
             return;
         }
@@ -124,7 +124,7 @@ fn busy(on: bool, text: &str) {
     }
 }
 
-fn done(result: Result<(), oxigram_core::error::UiError>, ok: &str) {
+fn done(result: Result<(), rustgram_core::error::UiError>, ok: &str) {
     let Some(ui) = ui() else { return };
     ui.set_passcode_busy(false);
     match result {
@@ -136,7 +136,7 @@ fn done(result: Result<(), oxigram_core::error::UiError>, ok: &str) {
     }
 }
 
-fn unlock_error(err: &oxigram_core::error::UiError) -> String {
+fn unlock_error(err: &rustgram_core::error::UiError) -> String {
     match err.code.as_str() {
         "PASSCODE_WRONG" => tr!("Wrong passcode"),
         "PASSCODE_WAIT" => tr!(

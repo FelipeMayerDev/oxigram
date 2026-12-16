@@ -1,4 +1,4 @@
-//! The local passcode ("Код-пароль"): the key that encrypts Oxigram's data
+//! The local passcode ("Код-пароль"): the key that encrypts Rustgram's data
 //! on disk while a passcode is set.
 //!
 //! * The key is Argon2id(passcode, salt). `lock.json` keeps only the salt,
@@ -267,7 +267,7 @@ mod tests {
 
     #[test]
     fn file_roundtrip() {
-        let dir = std::env::temp_dir().join(format!("oxigram-vault-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rustgram-vault-test-{}", std::process::id()));
         let (file, key) = create("pass word").unwrap();
         save(&dir, &file).unwrap();
         assert_eq!(load(&dir), Some(file.clone()));
@@ -283,7 +283,7 @@ mod tests {
     #[test]
     fn media_files() {
         let _turn = MEDIA_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("oxigram-media-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rustgram-media-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.jpg");
         let (_, key) = create("1234").unwrap();

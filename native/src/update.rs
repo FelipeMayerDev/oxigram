@@ -1,6 +1,6 @@
 //! Updates: a quiet "↑ 0.3.1" badge when a newer release is published, and
 //! in "О программе" the check, the download with its progress and the
-//! install. The request and the download are in `oxigram_core::update`
+//! install. The request and the download are in `rustgram_core::update`
 //! (through the user's proxy, SHA-256 checked); here are the window and the
 //! hand-over to the installer.
 
@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 
-use oxigram_core::update::{self, Release};
-use oxigram_core::tr;
+use rustgram_core::update::{self, Release};
+use rustgram_core::tr;
 
 use crate::{AppWindow, format, run, tg, ui, with_app};
 
@@ -121,7 +121,7 @@ fn install() {
         window.set_update_progress(0.0);
         window.set_update_status(tr!("Downloading…").into());
     }
-    let dir = std::env::temp_dir().join("oxigram-update");
+    let dir = std::env::temp_dir().join("rustgram-update");
     let proxy = tg().proxy();
     let total = asset.size;
     let last = Arc::new(AtomicI32::new(-1));
@@ -169,7 +169,7 @@ fn install() {
 fn hand_over(path: &Path) {
     #[cfg(windows)]
     {
-        // The NSIS installer replaces the program; Oxigram quits so its exe
+        // The NSIS installer replaces the program; Rustgram quits so its exe
         // is free, and the installer starts it again at the end.
         if open_file(path) {
             status(&tr!("Starting the installer…"));
@@ -197,7 +197,7 @@ fn hand_over(path: &Path) {
     #[cfg(target_os = "macos")]
     {
         if open_file(path) {
-            status(&tr!("Drag Oxigram to Applications, then restart"));
+            status(&tr!("Drag Rustgram to Applications, then restart"));
         } else {
             status(&tr!("Image downloaded: {}", path.display()));
         }

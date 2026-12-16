@@ -24,11 +24,11 @@ use crate::vault;
 use crate::store::{self, Db, session::SqliteSession};
 use crate::updates::{self, UiSink};
 
-const DB_FILE: &str = "oxigram.db";
-const LOCK_FILE: &str = "oxigram.lock";
-/// Thumbnails and avatars are small; a few at a time keeps scrolling smooth
-/// without tripping flood limits.
-const PARALLEL_DOWNLOADS: usize = 4;
+const DB_FILE: &str = "rustgram.db";
+const LOCK_FILE: &str = "rustgram.lock";
+/// Thumbnails and avatars are small; 8 at a time keeps the first chat open
+/// fast without tripping flood limits.
+const PARALLEL_DOWNLOADS: usize = 8;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -112,6 +112,12 @@ pub struct Telegram {
     pub ui: Arc<UiSink>,
     /// Files uploaded for an album and not sent yet, by their upload token.
     pub uploads: std::sync::Mutex<std::collections::HashMap<String, grammers_client::media::Uploaded>>,
+    /// Messages seen recently, so thumbnail downloads reuse their file
+    /// reference instead of refetching each message. Timestamps make stale
+    /// entries (dead file references) evictable.
+    pub recent_messages: std::sync::Mutex<
+        std::collections::HashMap<(i64, i32), (std::time::Instant, grammers_client::message::Message)>,
+    >,
     /// Held while the session is open, so the Tauri and the native build
     /// never use one authorization key from two processes at once.
     instance_lock: std::sync::Mutex<Option<std::fs::File>>,
@@ -128,7 +134,7 @@ const KEYS_SEALED: &str = "keys.enc";
 /// How long sign-out waits for auth.logOut.
 const LOGOUT_WAIT: Duration = Duration::from_secs(2);
 
-/// Marks how long a scope took (OXIGRAM_TIMING).
+/// Marks how long a scope took (RUSTGRAM_TIMING).
 struct Timed(&'static str, std::time::Instant);
 
 impl Drop for Timed {
@@ -138,13 +144,19 @@ impl Drop for Timed {
 }
 /// The 0.3.1 development format sealed the whole database; read once and
 /// converted to sealed fields.
-const DB_SEALED: &str = "oxigram.db.enc";
+const DB_SEALED: &str = "rustgram.db.enc";
 
 impl Telegram {
     pub fn new(config_dir: PathBuf, data_dir: PathBuf, cache_dir: PathBuf) -> Self {
         let passcode = vault::load(&config_dir).is_some();
         // With a passcode the keys are sealed and read only after unlocking.
-        let keys = if passcode { None } else { config::load_keys(&config_dir) };
+        let keys = if passcode {
+            None
+        } else {
+            // Stored keys win (a user may prefer their own); the project's
+            // embedded registration covers everyone else.
+            config::load_keys(&config_dir).or_else(config::embedded_keys)
+        };
         if passcode {
             // Full files (videos, originals) are kept readable for the
             // players: left by a crash, they go before anything.
@@ -167,6 +179,7 @@ impl Telegram {
             downloads: Semaphore::new(PARALLEL_DOWNLOADS),
             ui: Arc::new(UiSink::default()),
             uploads: Default::default(),
+            recent_messages: Default::default(),
             instance_lock: std::sync::Mutex::new(None),
             proxy: std::sync::Mutex::new(proxy),
         }
@@ -551,7 +564,7 @@ impl Telegram {
             }
             Err(std::fs::TryLockError::WouldBlock) => Err(UiError::new(
                 "ALREADY_RUNNING",
-                "Oxigram is already running with this account",
+                "Rustgram is already running with this account",
             )),
             Err(std::fs::TryLockError::Error(err)) => Err(err.into()),
         }
@@ -875,8 +888,8 @@ impl Telegram {
             self.config_dir.join(KEYS_SEALED),
             self.data_dir.join(DB_SEALED),
             self.data_dir.join(DB_FILE),
-            self.data_dir.join("oxigram.db-wal"),
-            self.data_dir.join("oxigram.db-shm"),
+            self.data_dir.join("rustgram.db-wal"),
+            self.data_dir.join("rustgram.db-shm"),
             self.config_dir.join("config.json"),
         ] {
             vault::shred(&path);
@@ -968,11 +981,13 @@ mod tests {
             bot: false,
             presence: None,
             can_post: true,
+            can_send_text: true,
+            can_send_media: true,
         }
     }
 
     fn file_has(dir: &std::path::Path, needle: &[u8]) -> bool {
-        ["oxigram.db", "oxigram.db-wal"].iter().any(|name| {
+        ["rustgram.db", "rustgram.db-wal"].iter().any(|name| {
             std::fs::read(dir.join(name)).is_ok_and(|bytes| bytes.windows(needle.len()).any(|w| w == needle))
         })
     }
@@ -981,7 +996,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn passcode_seals_and_restores_the_data() {
         let _turn = vault::MEDIA_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        let dir = std::env::temp_dir().join(format!("oxigram-pin-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rustgram-pin-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (config_dir, data_dir, cache_dir) = (dir.join("config"), dir.join("data"), dir.join("cache"));
         std::fs::create_dir_all(&data_dir).unwrap();
@@ -1048,7 +1063,7 @@ mod tests {
     /// messages or pictures; the API keys stay.
     #[tokio::test(flavor = "multi_thread")]
     async fn sign_out_forgets_the_account() {
-        let dir = std::env::temp_dir().join(format!("oxigram-signout-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rustgram-signout-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let (config_dir, data_dir, cache_dir) = (dir.join("config"), dir.join("data"), dir.join("cache"));
         std::fs::create_dir_all(&data_dir).unwrap();
@@ -1098,7 +1113,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     #[ignore = "needs network access to Telegram"]
     async fn made_up_keys_are_refused_when_requesting_a_code() {
-        let dir = std::env::temp_dir().join(format!("oxigram-tg-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rustgram-tg-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let telegram = Telegram::new(dir.join("config"), dir.join("data"), dir.join("cache"));
 

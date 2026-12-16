@@ -91,9 +91,9 @@ fn icon_size_for_scale(scale: f32) -> u32 {
 /// the count also goes on the icon badge and its label.
 fn tooltip_text(unread: u32) -> String {
     match unread {
-        0 => "Oxigram".to_owned(),
-        1 => "Oxigram — 1 não lida".to_owned(),
-        n => format!("Oxigram — {n} não lidas"),
+        0 => "Rustgram".to_owned(),
+        1 => "Rustgram — 1 não lida".to_owned(),
+        n => format!("Rustgram — {n} não lidas"),
     }
 }
 
@@ -152,14 +152,14 @@ fn badge_fonts() -> &'static Mutex<Fonts> {
     FONTS.get_or_init(|| {
         let mut definitions = FontDefinitions::empty();
         definitions.font_data.insert(
-            "oxigram-tray-badge".to_owned(),
+            "rustgram-tray-badge".to_owned(),
             FontData::from_static(BADGE_FONT).into(),
         );
         definitions
             .families
             .entry(FontFamily::Proportional)
             .or_default()
-            .push("oxigram-tray-badge".to_owned());
+            .push("rustgram-tray-badge".to_owned());
         let options = egui::epaint::TextOptions {
             max_texture_side: 1024,
             ..Default::default()
@@ -534,7 +534,7 @@ pub fn preview(ui: &mut egui::Ui) {
         painter.text(
             pos2(bounds.left() + 72.0, bounds.top() + 72.0),
             Align2::LEFT_CENTER,
-            "OXIGRAM",
+            "RUSTGRAM",
             FontId::proportional(13.0),
             accent,
         );
@@ -548,7 +548,7 @@ pub fn preview(ui: &mut egui::Ui) {
         painter.text(
             pos2(bounds.left() + 72.0, bounds.top() + 174.0),
             Align2::LEFT_CENTER,
-            "Keep Oxigram available while the window is hidden.",
+            "Keep Rustgram available while the window is hidden.",
             FontId::proportional(15.0),
             Color32::from_rgb(151, 171, 188),
         );
@@ -590,7 +590,7 @@ pub fn preview(ui: &mut egui::Ui) {
                             });
                         ui.vertical(|ui| {
                             ui.label(
-                                egui::RichText::new("Oxigram")
+                                egui::RichText::new("Rustgram")
                                     .strong()
                                     .color(Color32::from_rgb(232, 239, 245)),
                             );
@@ -606,7 +606,7 @@ pub fn preview(ui: &mut egui::Ui) {
                     });
                     ui.add_space(8.0);
                     ui.separator();
-                    preview_row(ui, "↗", "Open Oxigram", accent);
+                    preview_row(ui, "↗", "Open Rustgram", accent);
                     preview_row(
                         ui,
                         "◖",
@@ -689,7 +689,7 @@ impl SystemTray {
         let initial_size = icon_size_for_scale(display_scale());
         let initial_icon = render_tray_icon(initial_unread, initial_size)?;
         let muted = crate::notifications::mute_all();
-        let open = MenuItem::with_id("open", "Open Oxigram", true, None);
+        let open = MenuItem::with_id("open", "Open Rustgram", true, None);
         let mute = MenuItem::with_id("mute", mute_label(muted), true, None);
         let mark_all_read = MenuItem::with_id("markall", "Mark All Read", true, None);
         let lock = MenuItem::with_id("lock", "Lock", true, None);
@@ -864,10 +864,10 @@ mod tests {
 
     #[test]
     fn tooltip_follows_unread() {
-        assert_eq!(tooltip_text(0), "Oxigram");
-        assert_eq!(tooltip_text(1), "Oxigram — 1 não lida");
-        assert_eq!(tooltip_text(3), "Oxigram — 3 não lidas");
-        assert_eq!(tooltip_text(120), "Oxigram — 120 não lidas");
+        assert_eq!(tooltip_text(0), "Rustgram");
+        assert_eq!(tooltip_text(1), "Rustgram — 1 não lida");
+        assert_eq!(tooltip_text(3), "Rustgram — 3 não lidas");
+        assert_eq!(tooltip_text(120), "Rustgram — 120 não lidas");
     }
 
     #[test]

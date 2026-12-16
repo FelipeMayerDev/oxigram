@@ -30,6 +30,9 @@ const MAX_POLL_ANSWER_LEN: usize = 100;
 const MAX_POLL_ANSWERS: usize = 12;
 /// Telegram's fixed ID of the Archive folder.
 const ARCHIVE_FOLDER: i32 = 1;
+/// Telegram Desktop only asks the participant list for chats whose complete
+/// member list fits in one small list. Grammers fetches up to 200 per page.
+const DESKTOP_CHAT_SIZE_MAX: usize = 200;
 
 #[derive(Serialize)]
 pub struct DialogPage {
@@ -63,6 +66,10 @@ pub struct BlockedUser {
 #[serde(rename_all = "camelCase")]
 pub struct PeerSummary {
     pub kind: String,
+    /// Megagroups use the channel transport type, but Telegram groups settings
+    /// still govern their notifications.
+    #[serde(default)]
+    pub is_group: bool,
     pub title: String,
     pub photo_id: Option<String>,
     pub verified: bool,
@@ -178,6 +185,7 @@ pub async fn history(
     }
     let mut rows = Vec::with_capacity(limit);
     while let Some(message) = iter.next().await? {
+        remember_message(tg, peer_id, &message);
         rows.push(message_row(&message, peer_id));
     }
 
@@ -191,6 +199,12 @@ pub async fn history(
 /// videos, "file", "link", "voice", "round" = round video notes, "audio"),
 /// newest first, older than `before_id`. Not cached: the profile panel asks
 /// for it on demand.
+/// Per-kind counts of the locally indexed history of a chat, for the
+/// shared-media tab labels (tdesktop counts its local index the same way).
+pub async fn cached_media_counts(tg: &Telegram, peer_id: i64) -> Result<Vec<(String, i64)>, UiError> {
+    let Handles { db, .. } = tg.handles().await?;
+    with_db(&db, |conn| cache::media_counts(conn, peer_id))
+}
 pub async fn shared_media(
     tg: &Telegram,
     peer_id: i64,
@@ -225,6 +239,7 @@ pub async fn shared_media(
     }
     let mut rows = Vec::with_capacity(limit);
     while let Some(message) = iter.next().await? {
+        remember_message(tg, peer_id, &message);
         rows.push(message_row(&message, peer_id));
     }
     Ok(rows)
@@ -235,24 +250,10 @@ pub async fn shared_media(
 pub async fn scheduled_messages(tg: &Telegram, peer_id: i64) -> Result<Vec<MessageRow>, UiError> {
     let handles = tg.handles().await?;
     let peer = resolve_peer(&handles, peer_id).await?;
-    let result = handles
-        .client
-        .invoke(&tl::functions::messages::GetScheduledHistory {
-            peer: (&peer).into(),
-            hash: 0,
-        })
-        .await?;
-    let messages = match result {
-        tl::enums::messages::Messages::Messages(page) => page.messages,
-        tl::enums::messages::Messages::Slice(page) => page.messages,
-        tl::enums::messages::Messages::ChannelMessages(page) => page.messages,
-        tl::enums::messages::Messages::NotModified(_) => Vec::new(),
-    };
-    let mut rows = Vec::with_capacity(messages.len());
-    for message in messages {
-        if let tl::enums::Message::Message(raw) = message {
-            rows.push(scheduled_row(&raw, peer_id));
-        }
+    let history = scheduled_history(&handles, &peer).await?;
+    let mut rows = Vec::with_capacity(history.len());
+    for raw in &history {
+        rows.push(scheduled_row(raw, peer_id));
     }
     rows.sort_by_key(|row| row.date);
     Ok(rows)
@@ -274,6 +275,331 @@ pub async fn delete_scheduled_messages(
         })
         .await?;
     Ok(())
+}
+
+/// The chat's scheduled messages as raw TL messages, soonest first. The raw
+/// response is needed both to list them and to resend one, since scheduled
+/// content only lives server-side.
+async fn scheduled_history(
+    handles: &Handles,
+    peer: &PeerRef,
+) -> Result<Vec<tl::types::Message>, UiError> {
+    let result = handles
+        .client
+        .invoke(&tl::functions::messages::GetScheduledHistory {
+            peer: peer.into(),
+            hash: 0,
+        })
+        .await?;
+    let messages = match result {
+        tl::enums::messages::Messages::Messages(page) => page.messages,
+        tl::enums::messages::Messages::Slice(page) => page.messages,
+        tl::enums::messages::Messages::ChannelMessages(page) => page.messages,
+        tl::enums::messages::Messages::NotModified(_) => Vec::new(),
+    };
+    let mut raw_messages = Vec::with_capacity(messages.len());
+    for message in messages {
+        if let tl::enums::Message::Message(raw) = message {
+            raw_messages.push(raw);
+        }
+    }
+    raw_messages.sort_by_key(|raw| raw.date);
+    Ok(raw_messages)
+}
+
+/// Sends a scheduled message now, or re-schedules it at a new time (the
+/// scheduled list's edit). Telegram has no RPC to deliver a pending schedule
+/// immediately, so this resends the same content — fetched fresh from
+/// `messages.getScheduledHistory`, because regular history never shows
+/// scheduled messages — and then cancels the scheduled copy. Sending first:
+/// a failed cancel duplicates at worst, a failed send would lose the
+/// content.
+pub async fn send_scheduled_now(
+    tg: &Telegram,
+    peer_id: i64,
+    id: i32,
+    schedule_date: Option<i32>,
+) -> Result<(), UiError> {
+    let handles = tg.handles().await?;
+    let peer = resolve_peer(&handles, peer_id).await?;
+    let raw = scheduled_history(&handles, &peer)
+        .await?
+        .into_iter()
+        .find(|raw| raw.id == id)
+        .ok_or_else(|| UiError::new("SCHEDULED_NOT_FOUND", "scheduled message not found"))?;
+
+    let schedule_time = schedule_date.map(|date| {
+        UNIX_EPOCH + Duration::from_secs(u64::try_from(date).expect("future timestamp is positive"))
+    });
+    let mut message = grammers_client::message::InputMessage::new()
+        .text(raw.message.clone())
+        .fmt_entities(raw.entities.clone().unwrap_or_default())
+        .reply_to(scheduled_reply(&raw))
+        .schedule_date(schedule_time);
+    if let Some(media) = raw.media.as_ref()
+        && let Some(input) = scheduled_input_media(media)?
+    {
+        message = message.media(input);
+    }
+    handles.client.send_message(peer, message).await?;
+    handles
+        .client
+        .invoke(&tl::functions::messages::DeleteScheduledMessages {
+            peer: peer.into(),
+            id: vec![id],
+        })
+        .await?;
+    Ok(())
+}
+
+/// The message a scheduled message replies to, if any.
+fn scheduled_reply(raw: &tl::types::Message) -> Option<i32> {
+    match raw.reply_to.as_ref()? {
+        tl::enums::MessageReplyHeader::Header(header) => header.reply_to_msg_id,
+        _ => None,
+    }
+}
+
+/// The media of a scheduled message, re-referenced through Telegram's input
+/// types so a resend points at the same server-side file without
+/// re-uploading. Text and web previews send as plain text (`None`); media
+/// that cannot be recreated this way (polls, stories, paid media…) errors
+/// out instead of silently losing the content.
+fn scheduled_input_media(
+    media: &tl::enums::MessageMedia,
+) -> Result<Option<tl::enums::InputMedia>, UiError> {
+    use tl::enums::{GeoPoint, InputMedia as IM, MessageMedia as MM};
+    let geo_point = |point: &GeoPoint| -> Result<tl::enums::InputGeoPoint, UiError> {
+        let tl::enums::GeoPoint::Point(point) = point else {
+            return Err(unsupported_resend());
+        };
+        Ok(tl::types::InputGeoPoint {
+            lat: point.lat,
+            long: point.long,
+            accuracy_radius: point.accuracy_radius,
+        }
+        .into())
+    };
+    Ok(match media {
+        MM::Photo(photo) => {
+            let Some(tl::enums::Photo::Photo(photo)) = photo.photo.as_ref() else {
+                return Err(unsupported_resend());
+            };
+            Some(IM::Photo(
+                tl::types::InputMediaPhoto {
+                    spoiler: false,
+                    live_photo: false,
+                    id: tl::types::InputPhoto {
+                        id: photo.id,
+                        access_hash: photo.access_hash,
+                        file_reference: photo.file_reference.clone(),
+                    }
+                    .into(),
+                    ttl_seconds: None,
+                    video: None,
+                }
+                .into(),
+            ))
+        }
+        MM::Document(document) => {
+            let Some(tl::enums::Document::Document(document)) = document.document.as_ref() else {
+                return Err(unsupported_resend());
+            };
+            Some(IM::Document(tl::types::InputMediaDocument {
+                spoiler: false,
+                id: tl::types::InputDocument {
+                    id: document.id,
+                    access_hash: document.access_hash,
+                    file_reference: document.file_reference.clone(),
+                }
+                .into(),
+                video_cover: None,
+                video_timestamp: None,
+                ttl_seconds: None,
+                query: None,
+            }
+            .into()))
+        }
+        MM::Geo(geo) => Some(IM::GeoPoint(
+            tl::types::InputMediaGeoPoint {
+                geo_point: geo_point(&geo.geo)?,
+            }
+            .into(),
+        )),
+        MM::GeoLive(live) => Some(IM::GeoLive(tl::types::InputMediaGeoLive {
+            stopped: false,
+            geo_point: geo_point(&live.geo)?,
+            heading: live.heading,
+            period: Some(live.period),
+            proximity_notification_radius: live.proximity_notification_radius,
+        }
+        .into())),
+        MM::Venue(venue) => Some(IM::Venue(tl::types::InputMediaVenue {
+            geo_point: geo_point(&venue.geo)?,
+            title: venue.title.clone(),
+            address: venue.address.clone(),
+            provider: venue.provider.clone(),
+            venue_id: venue.venue_id.clone(),
+            venue_type: venue.venue_type.clone(),
+        }
+        .into())),
+        MM::Contact(contact) => Some(IM::Contact(tl::types::InputMediaContact {
+            phone_number: contact.phone_number.clone(),
+            first_name: contact.first_name.clone(),
+            last_name: contact.last_name.clone(),
+            vcard: contact.vcard.clone(),
+        }
+        .into())),
+        MM::Dice(dice) => Some(IM::Dice(tl::types::InputMediaDice {
+            emoticon: dice.emoticon.clone(),
+        }
+        .into())),
+        // A web preview is part of the text: it regenerates on resend.
+        MM::WebPage(_) | MM::Empty => None,
+        _ => return Err(unsupported_resend()),
+    })
+}
+
+/// The error for scheduled content a resend cannot recreate (polls,
+/// stories, paid media…): refusing beats silently dropping it.
+fn unsupported_resend() -> UiError {
+    UiError::new(
+        "SCHEDULED_RESEND_UNSUPPORTED",
+        "this scheduled message type cannot be resent",
+    )
+}
+
+#[cfg(test)]
+mod scheduled_resend_tests {
+    use super::scheduled_input_media;
+    use grammers_client::tl;
+
+    #[test]
+    fn photo_resend_reuses_the_server_side_file() {
+        let media = tl::enums::MessageMedia::Photo(tl::types::MessageMediaPhoto {
+            spoiler: false,
+            live_photo: false,
+            photo: Some(tl::enums::Photo::Photo(tl::types::Photo {
+                has_stickers: false,
+                id: 7,
+                access_hash: 99,
+                file_reference: vec![1, 2],
+                date: 100,
+                sizes: Vec::new(),
+                video_sizes: None,
+                dc_id: 2,
+            })),
+            ttl_seconds: None,
+            video: None,
+        });
+        let Some(tl::enums::InputMedia::Photo(input)) = scheduled_input_media(&media).unwrap()
+        else {
+            panic!("photo should map to an input media photo");
+        };
+        let tl::enums::InputPhoto::Photo(input) = input.id else {
+            panic!("expected a photo reference");
+        };
+        assert_eq!(
+            (input.id, input.access_hash, input.file_reference.as_slice()),
+            (7, 99, &[1, 2][..])
+        );
+    }
+
+    #[test]
+    fn location_resend_reuses_the_coordinates() {
+        let media = tl::enums::MessageMedia::Geo(tl::types::MessageMediaGeo {
+            geo: tl::enums::GeoPoint::Point(tl::types::GeoPoint {
+                long: -46.6,
+                lat: -23.5,
+                access_hash: 1,
+                accuracy_radius: None,
+            }),
+        });
+        let Some(tl::enums::InputMedia::GeoPoint(input)) = scheduled_input_media(&media).unwrap()
+        else {
+            panic!("location should map to an input media geo point");
+        };
+        let tl::enums::InputGeoPoint::Point(point) = input.geo_point else {
+            panic!("expected a geo point reference");
+        };
+        assert_eq!((point.lat, point.long), (-23.5, -46.6));
+    }
+
+    #[test]
+    fn web_previews_send_as_text() {
+        let media = tl::enums::MessageMedia::WebPage(tl::types::MessageMediaWebPage {
+            force_large_media: false,
+            force_small_media: false,
+            manual: false,
+            safe: false,
+            webpage: tl::enums::WebPage::Empty(tl::types::WebPageEmpty {
+                id: 1,
+                url: None,
+            }),
+        });
+        assert!(matches!(scheduled_input_media(&media), Ok(None)));
+    }
+
+    #[test]
+    fn empty_media_sends_as_text() {
+        assert!(matches!(
+            scheduled_input_media(&tl::enums::MessageMedia::Empty),
+            Ok(None)
+        ));
+    }
+
+    #[test]
+    fn polls_refuse_the_resend_instead_of_losing_content() {
+        let media = tl::enums::MessageMedia::Poll(Box::new(tl::types::MessageMediaPoll {
+            poll: tl::types::Poll {
+                id: 1,
+                closed: false,
+                public_voters: false,
+                multiple_choice: false,
+                quiz: false,
+                open_answers: false,
+                revoting_disabled: false,
+                shuffle_answers: false,
+                hide_results_until_close: false,
+                creator: false,
+                subscribers_only: false,
+                question: tl::enums::TextWithEntities::Entities(tl::types::TextWithEntities {
+                    text: "a".into(),
+                    entities: Vec::new(),
+                }),
+                answers: vec![tl::enums::PollAnswer::Answer(tl::types::PollAnswer {
+                    text: tl::enums::TextWithEntities::Entities(tl::types::TextWithEntities {
+                        text: "b".into(),
+                        entities: Vec::new(),
+                    }),
+                    option: vec![1],
+                    media: None,
+                    added_by: None,
+                    date: None,
+                })],
+                close_period: None,
+                close_date: None,
+                countries_iso2: None,
+                hash: 0,
+            }
+            .into(),
+            results: tl::types::PollResults {
+                min: false,
+                has_unread_votes: false,
+                can_view_stats: false,
+                results: None,
+                total_voters: None,
+                recent_voters: None,
+                solution: None,
+                solution_entities: None,
+                solution_media: None,
+            }
+            .into(),
+            attached_media: None,
+        }));
+        let error = scheduled_input_media(&media).unwrap_err();
+        assert_eq!(error.code, "SCHEDULED_RESEND_UNSUPPORTED");
+    }
 }
 
 /// A scheduled message as a history row, from the raw response of
@@ -303,9 +629,13 @@ fn scheduled_row(raw: &tl::types::Message, peer_id: i64) -> MessageRow {
         date: i64::from(raw.date),
         text,
         kind: kind.to_owned(),
+        sticker_emoji: String::new(),
         special_media: None,
         outgoing: raw.out,
+        protected: raw.noforwards,
         edited: false,
+        forward_from: String::new(),
+        forward_id: 0,
         send_state: cache::SendState::Sent,
         image_w: 0,
         image_h: 0,
@@ -373,6 +703,7 @@ fn scheduled_media_details(media: &tl::enums::MessageMedia) -> (&'static str, St
 }
 
 /// A visible member of a group and their title, when they have one.
+#[derive(Serialize)]
 pub struct GroupMember {
     pub id: i64,
     pub name: String,
@@ -454,6 +785,7 @@ pub async fn send_message(
     reply_to: Option<i32>,
     schedule_date: Option<i32>,
     send_as_id: Option<i64>,
+    silent: bool,
 ) -> Result<MessageRow, UiError> {
     let text = text.trim();
     if text.is_empty() {
@@ -482,7 +814,8 @@ pub async fn send_message(
             .text(plain)
             .fmt_entities(entities)
             .reply_to(reply_to)
-            .schedule_date(schedule_time);
+            .schedule_date(schedule_time)
+            .silent(silent);
         let sent = handles.client.send_message(peer, message).await?;
         let mut row = message_row(&sent, peer_id);
         if row.reply_to_id.is_none() {
@@ -497,12 +830,13 @@ pub async fn send_message(
     };
 
     let send_as = resolve_send_as(&handles, &peer, send_as_id).await?;
+    let entities = resolve_input_mention_entities(&handles.session, entities).await?;
     let random_id = random_message_id()?;
     let updates = handles
         .client
         .invoke(&tl::functions::messages::SendMessage {
             no_webpage: false,
-            silent: false,
+            silent,
             background: false,
             clear_draft: false,
             noforwards: false,
@@ -548,6 +882,48 @@ pub async fn send_message(
     save_sent_message(&handles, peer_id, reply_to, sent)
 }
 
+/// The regular `Client::send_message` resolves `MentionName` to an
+/// `InputMessageEntityMentionName` internally. `send_as` uses a raw TL call,
+/// so resolve each mentioned user from the session and do the same conversion.
+async fn resolve_input_mention_entities(
+    session: &crate::store::session::SqliteSession,
+    mut entities: Vec<tl::enums::MessageEntity>,
+) -> Result<Vec<tl::enums::MessageEntity>, UiError> {
+    use tl::enums::MessageEntity as Entity;
+
+    for entity in &mut entities {
+        let Entity::MentionName(mention) = entity else {
+            continue;
+        };
+        let (offset, length, user_id) = (mention.offset, mention.length, mention.user_id);
+        let auth = session
+            .peer(PeerId::user_unchecked(user_id))
+            .await
+            .map_err(UiError::internal)?
+            .and_then(|peer| peer.auth())
+            .unwrap_or_default();
+        *entity = input_mention_name_entity(offset, length, user_id, auth.hash());
+    }
+    Ok(entities)
+}
+
+fn input_mention_name_entity(
+    offset: i32,
+    length: i32,
+    user_id: i64,
+    access_hash: i64,
+) -> tl::enums::MessageEntity {
+    tl::types::InputMessageEntityMentionName {
+        offset,
+        length,
+        user_id: tl::enums::InputUser::User(tl::types::InputUser {
+            user_id,
+            access_hash,
+        }),
+    }
+    .into()
+}
+
 /// Sends a regular Telegram poll through `messages.sendMedia` with
 /// `inputMediaPoll`, then stores the returned message in the local cache.
 pub async fn send_poll(
@@ -559,6 +935,7 @@ pub async fn send_poll(
     multiple_choice: bool,
     reply_to: Option<i32>,
     send_as_id: Option<i64>,
+    silent: bool,
 ) -> Result<MessageRow, UiError> {
     let question = question.trim();
     if question.is_empty() {
@@ -653,7 +1030,7 @@ pub async fn send_poll(
         let updates = handles
             .client
             .invoke(&tl::functions::messages::SendMedia {
-                silent: false,
+                silent,
                 background: false,
                 clear_draft: false,
                 noforwards: false,
@@ -691,7 +1068,8 @@ pub async fn send_poll(
 
     let message = grammers_client::message::InputMessage::new()
         .media(media)
-        .reply_to(reply_to);
+        .reply_to(reply_to)
+        .silent(silent);
     let sent = handles.client.send_message(peer, message).await?;
     save_sent_message(&handles, peer_id, reply_to, sent)
 }
@@ -734,9 +1112,14 @@ pub async fn poll_vote(
             tl::enums::PollAnswer::InputPollAnswer(_) => None,
         })
         .collect::<Vec<_>>();
+    validate_poll_vote_options(
+        options,
+        answers.len(),
+        poll.raw.multiple_choice,
+        poll.raw.revoting_disabled,
+    )?;
     let picked = options
         .iter()
-        .filter(|index| **index < answers.len())
         .map(|index| answers[*index].clone())
         .collect::<Vec<_>>();
     handles
@@ -760,6 +1143,40 @@ pub async fn poll_vote(
     Ok(message_row(&fresh, peer_id))
 }
 
+fn validate_poll_vote_options(
+    options: &[usize],
+    answer_count: usize,
+    multiple_choice: bool,
+    revoting_disabled: bool,
+) -> Result<(), UiError> {
+    if options.iter().any(|index| *index >= answer_count) {
+        return Err(UiError::new(
+            "POLL_OPTION_INVALID",
+            "poll answer is not available",
+        ));
+    }
+    let unique_options = options.iter().copied().collect::<std::collections::HashSet<_>>();
+    if unique_options.len() != options.len() {
+        return Err(UiError::new(
+            "POLL_OPTION_DUPLICATE",
+            "poll answers must be unique",
+        ));
+    }
+    if !multiple_choice && options.len() > 1 {
+        return Err(UiError::new(
+            "POLL_OPTIONS_INVALID",
+            "this poll accepts only one answer",
+        ));
+    }
+    if options.is_empty() && revoting_disabled {
+        return Err(UiError::new(
+            "POLL_REVOTING_DISABLED",
+            "this poll does not allow retracting a vote",
+        ));
+    }
+    Ok(())
+}
+
 fn scheduled_message_row(
     id: i32,
     peer_id: i64,
@@ -779,9 +1196,13 @@ fn scheduled_message_row(
         date,
         text: text.to_owned(),
         kind: "text".into(),
+        sticker_emoji: String::new(),
         special_media: None,
         outgoing: true,
+        protected: false,
         edited: false,
+        forward_from: String::new(),
+        forward_id: 0,
         send_state: cache::SendState::Sent,
         image_w: 0,
         image_h: 0,
@@ -1021,6 +1442,10 @@ pub async fn messages_by_id(
     for chunk in ids.chunks(100) {
         let found = handles.client.get_messages_by_id(peer, chunk).await?;
         for (id, message) in chunk.iter().zip(found) {
+            // Deleted messages come back as `MessageEmpty` stubs; callers use
+            // `None` to mean "gone", so never surface them as rows.
+            let message =
+                message.filter(|m| !matches!(m.raw, tl::enums::Message::Empty(_)));
             out.push((*id, message.map(|m| message_row(&m, peer_id))));
         }
     }
@@ -1104,6 +1529,16 @@ pub async fn next_mention(tg: &Telegram, peer_id: i64) -> Result<Option<i32>, Ui
     Ok(Some(id))
 }
 
+/// Stashes a fetched message so thumbnail downloads skip the per-image
+/// refetch; the file reference stays valid long enough for the visible page.
+pub(crate) fn remember_message(tg: &Telegram, peer_id: i64, message: &Message) {
+    let mut cache = tg.recent_messages.lock().expect("recent messages");
+    if cache.len() > 1000 {
+        cache.clear();
+    }
+    cache.insert((peer_id, message.id()), (std::time::Instant::now(), message.clone()));
+}
+
 /// Path of the picture for a message (photo thumbnail, sticker or preview
 /// frame), downloading it on first use.
 pub async fn message_image(tg: &Telegram, peer_id: i64, message_id: i32) -> Result<String, UiError> {
@@ -1119,7 +1554,32 @@ pub async fn message_image(tg: &Telegram, peer_id: i64, message_id: i32) -> Resu
     let handles = tg.handles().await?;
     let peer = resolve_peer(&handles, peer_id).await?;
     let _permit = tg.downloads.acquire().await.map_err(UiError::internal)?;
-    // Refetching the message also yields a fresh file reference.
+    // The recent-messages cache usually holds the page just loaded, saving a
+    // refetch per image; a stale entry (dead file reference) falls back to it.
+    let cached = tg.recent_messages.lock().expect("recent messages").get(&(peer_id, message_id)).filter(|(seen, _)| seen.elapsed() < std::time::Duration::from_secs(1800)).map(|(_, message)| message.clone());
+    let message = if let Some(message) = cached
+        && media::describe(&message).image.is_some()
+    {
+        message
+    } else {
+        // Refetching the message also yields a fresh file reference.
+        let message = handles
+            .client
+            .get_messages_by_id(peer, &[message_id])
+            .await?
+            .into_iter()
+            .next()
+            .flatten()
+            .ok_or_else(no_picture)?;
+        remember_message(tg, peer_id, &message);
+        message
+    };
+    let source = media::describe(&message).image.ok_or_else(no_picture)?;
+    let path = dir.join(format!("{peer_id}_{message_id}.{}", source.ext));
+    if media::fetch(&handles.client, &source, &path).await.is_ok() {
+        return Ok(path_string(path));
+    }
+    // A cached file reference may have gone stale: refetch and try once more.
     let message = handles
         .client
         .get_messages_by_id(peer, &[message_id])
@@ -1128,8 +1588,8 @@ pub async fn message_image(tg: &Telegram, peer_id: i64, message_id: i32) -> Resu
         .next()
         .flatten()
         .ok_or_else(no_picture)?;
+    remember_message(tg, peer_id, &message);
     let source = media::describe(&message).image.ok_or_else(no_picture)?;
-    let path = dir.join(format!("{peer_id}_{message_id}.{}", source.ext));
     media::fetch(&handles.client, &source, &path).await?;
     Ok(path_string(path))
 }
@@ -1542,6 +2002,9 @@ fn no_file() -> UiError {
 pub struct PeerInfo {
     pub id: i64,
     pub kind: String,
+    /// Megagroups use Telegram's channel transport but have a member list.
+    #[serde(default)]
+    pub is_group: bool,
     pub title: String,
     pub photo_id: Option<String>,
     pub username: Option<String>,
@@ -1558,6 +2021,10 @@ pub struct PeerInfo {
     pub invite_link: Option<String>,
     pub muted: bool,
     pub can_manage: bool,
+    /// Whether Telegram's cached rights allow the current account to pin
+    /// messages. None means the peer type did not expose enough data.
+    #[serde(default)]
+    pub can_pin_messages: Option<bool>,
     pub verified: bool,
     /// Shared media, files and links in the chat, non-zero counts only.
     pub media: Vec<MediaCount>,
@@ -1619,6 +2086,20 @@ pub async fn bot_commands(tg: &Telegram, peer_id: i64) -> Result<Vec<(String, St
 }
 
 pub async fn peer_info(tg: &Telegram, peer_id: i64) -> Result<PeerInfo, UiError> {
+    peer_info_impl(tg, peer_id, false).await
+}
+
+/// Desktop-parity profile details. Group online counts come from the visible
+/// participant list rather than Telegram's approximate `getOnlines` counter.
+pub async fn desktop_peer_info(tg: &Telegram, peer_id: i64) -> Result<PeerInfo, UiError> {
+    peer_info_impl(tg, peer_id, true).await
+}
+
+async fn peer_info_impl(
+    tg: &Telegram,
+    peer_id: i64,
+    desktop_presence: bool,
+) -> Result<PeerInfo, UiError> {
     let handles = tg.handles().await?;
     let peer_ref = resolve_peer(&handles, peer_id).await?;
     let peer = handles.client.resolve_peer(peer_ref).await?;
@@ -1692,7 +2173,9 @@ pub async fn peer_info(tg: &Telegram, peer_id: i64) -> Result<PeerInfo, UiError>
     };
 
     if peer_ref.id.kind() != PeerKind::User {
-        extra.online = onlines(&handles, &peer_ref).await;
+        if !desktop_presence {
+            extra.online = onlines(&handles, &peer_ref).await;
+        }
     }
 
     // Counters are a nicety: a failure leaves the sections out.
@@ -1719,6 +2202,7 @@ pub async fn peer_info(tg: &Telegram, peer_id: i64) -> Result<PeerInfo, UiError>
     Ok(PeerInfo {
         id: peer_id,
         kind: summary.kind,
+        is_group: summary.is_group,
         title: summary.title,
         photo_id: summary.photo_id,
         username: peer.username().map(str::to_owned),
@@ -1739,9 +2223,155 @@ pub async fn peer_info(tg: &Telegram, peer_id: i64) -> Result<PeerInfo, UiError>
             Peer::Channel(channel) => channel.raw.creator || channel.raw.admin_rights.is_some(),
             _ => false,
         },
+        can_pin_messages: peer_pin_messages_permission(&peer, unix_now()),
         verified: summary.verified,
         media,
     })
+}
+
+fn peer_pin_messages_permission(peer: &Peer, now: i64) -> Option<bool> {
+    use tl::enums::Chat as ChatType;
+
+    let permission = |creator: bool,
+                      admin_rights: Option<&tl::enums::ChatAdminRights>,
+                      current: Option<&tl::enums::ChatBannedRights>,
+                      defaults: Option<&tl::enums::ChatBannedRights>| {
+        if creator {
+            Some(true)
+        } else if let Some(rights) = admin_rights {
+            Some(matches!(rights, tl::enums::ChatAdminRights::Rights(rights) if rights.pin_messages))
+        } else {
+            Some(member_can_pin_messages(current, defaults, now))
+        }
+    };
+
+    match peer {
+        Peer::Group(group) => match &group.raw {
+            ChatType::Chat(raw) => Some(if raw.creator {
+                true
+            } else if let Some(rights) = &raw.admin_rights {
+                matches!(rights, tl::enums::ChatAdminRights::Rights(rights) if rights.pin_messages)
+            } else {
+                member_can_pin_messages(None, raw.default_banned_rights.as_ref(), now)
+            }),
+            ChatType::Channel(raw) => permission(
+                raw.creator,
+                raw.admin_rights.as_ref(),
+                raw.banned_rights.as_ref(),
+                raw.default_banned_rights.as_ref(),
+            ),
+            ChatType::Forbidden(_) | ChatType::ChannelForbidden(_) => None,
+            _ => None,
+        },
+        // Broadcast channels keep the existing posting-rights gate; this
+        // capability is only used to refine group and supergroup pinning.
+        Peer::Channel(_) => None,
+        Peer::Community(community) => permission(
+            community.raw.creator,
+            community.raw.admin_rights.as_ref(),
+            None,
+            community.raw.default_banned_rights.as_ref(),
+        ),
+        Peer::User(_) => None,
+    }
+}
+
+fn member_can_pin_messages(
+    current: Option<&tl::enums::ChatBannedRights>,
+    defaults: Option<&tl::enums::ChatBannedRights>,
+    now: i64,
+) -> bool {
+    !has_banned_right(current, now, |rights| rights.pin_messages)
+        && !has_banned_right(defaults, now, |rights| rights.pin_messages)
+}
+
+/// Online member count shown by Telegram Desktop in a small group or
+/// megagroup. `None` means the member list is unavailable/too large, or that
+/// its only online member is the account itself.
+pub async fn desktop_group_onlines(
+    tg: &Telegram,
+    peer_id: i64,
+) -> Result<Option<i32>, UiError> {
+    let handles = tg.handles().await?;
+    let peer_ref = resolve_peer(&handles, peer_id).await?;
+    let peer = handles.client.resolve_peer(peer_ref).await?;
+
+    match &peer {
+        Peer::Group(group) => match &group.raw {
+            tl::enums::Chat::Chat(chat)
+                if !chat.left && !chat.deactivated && chat.migrated_to.is_none() => {}
+            tl::enums::Chat::Channel(channel) if channel.megagroup => {}
+            _ => return Ok(None),
+        },
+        Peer::Channel(channel) if channel.raw.megagroup && !channel.raw.broadcast => {}
+        _ => return Ok(None),
+    }
+
+    if peer_ref.id.kind() == PeerKind::Channel {
+        let request = tl::functions::channels::GetFullChannel {
+            channel: (&peer_ref).into(),
+        };
+        let Ok(tl::enums::messages::ChatFull::Full(full)) = handles.client.invoke(&request).await else {
+            return Ok(None);
+        };
+        let tl::enums::ChatFull::ChannelFull(full) = full.full_chat else {
+            return Ok(None);
+        };
+        // tdesktop's "N online" is the server-computed online_count from the
+        // full channel info; participant statuses arrive stale, so counting
+        // them here drifts from the official client. Shown raw like tdesktop.
+        if let Some(online) = full.online_count.filter(|count| *count > 0) {
+            return Ok(Some(online));
+        }
+        if !full.can_view_participants
+            || full
+                .participants_count
+                .is_none_or(|count| count as usize > DESKTOP_CHAT_SIZE_MAX)
+        {
+            return Ok(None);
+        }
+    }
+
+    let mut participants = handles.client.iter_participants(peer_ref);
+    let total = match participants.total().await {
+        Ok(total) => total,
+        Err(_) => return Ok(None),
+    };
+    if total == 0 || total > DESKTOP_CHAT_SIZE_MAX {
+        return Ok(None);
+    }
+
+    let now = unix_timestamp();
+    let mut online = 0_i32;
+    let mut self_online = false;
+    let mut fetched = 0;
+    loop {
+        let participant = match participants.next().await {
+            Ok(Some(participant)) => participant,
+            Ok(None) => break,
+            Err(_) => return Ok(None),
+        };
+        fetched += 1;
+        if let tl::enums::UserStatus::Online(status) = participant.user.status()
+            && presence_is_active(status.expires, now)
+        {
+            online += 1;
+            self_online |= participant.user.is_self();
+        }
+    }
+    if fetched != total {
+        return Ok(None);
+    }
+
+    Ok(desktop_online_display_count(online, self_online))
+}
+
+fn presence_is_active(expires: i32, now: i64) -> bool {
+    i64::from(expires) > now
+}
+
+fn desktop_online_display_count(online: i32, self_online: bool) -> Option<i32> {
+    (online > 0 && !(online == 1 && self_online)).then_some(online)
 }
 
 /// Profile details that only some kinds of chat have.
@@ -1775,6 +2405,30 @@ fn no_picture() -> UiError {
 
 fn path_string(path: PathBuf) -> String {
     path.to_string_lossy().into_owned()
+}
+
+#[cfg(test)]
+mod desktop_presence_tests {
+    use super::{desktop_online_display_count, presence_is_active};
+
+    #[test]
+    fn desktop_count_hides_empty_and_self_only() {
+        assert_eq!(desktop_online_display_count(0, false), None);
+        assert_eq!(desktop_online_display_count(1, true), None);
+    }
+
+    #[test]
+    fn desktop_count_includes_self_when_another_member_is_online() {
+        assert_eq!(desktop_online_display_count(2, true), Some(2));
+        assert_eq!(desktop_online_display_count(1, false), Some(1));
+    }
+
+    #[test]
+    fn only_unexpired_online_statuses_are_active() {
+        assert!(presence_is_active(101, 100));
+        assert!(!presence_is_active(100, 100));
+        assert!(!presence_is_active(99, 100));
+    }
 }
 
 /// Turns a dialog ID from the frontend back into something requests can
@@ -1811,16 +2465,21 @@ pub fn display_name(peer: &Peer) -> String {
 }
 
 pub fn peer_summary(peer: Option<&Peer>) -> PeerSummary {
-    let (kind, photo_id) = match peer {
+    let (kind, photo_id, is_group) = match peer {
         // The chat with oneself is "Saved Messages"; the frontend names it.
-        Some(Peer::User(user)) if user.is_self() => ("saved", None),
-        Some(Peer::User(user)) => ("user", user.photo().map(|photo| photo.photo_id)),
-        Some(Peer::Group(group)) => ("group", group.photo().map(|photo| photo.photo_id)),
-        Some(Peer::Channel(channel)) => ("channel", channel.photo().map(|photo| photo.photo_id)),
-        _ => ("group", None),
+        Some(Peer::User(user)) if user.is_self() => ("saved", None, false),
+        Some(Peer::User(user)) => ("user", user.photo().map(|photo| photo.photo_id), false),
+        Some(Peer::Group(group)) => ("group", group.photo().map(|photo| photo.photo_id), true),
+        Some(Peer::Channel(channel)) => (
+            "channel",
+            channel.photo().map(|photo| photo.photo_id),
+            !channel.raw.broadcast,
+        ),
+        _ => ("group", None, true),
     };
     PeerSummary {
         kind: kind.to_owned(),
+        is_group,
         title: match (kind, peer) {
             ("saved", _) | (_, None) => String::new(),
             (_, Some(peer)) => display_name(peer),
@@ -1884,12 +2543,7 @@ fn dialog_row(dialog: &Dialog) -> DialogRow {
         Peer::User(user) if !user.is_self() && !user.is_bot() => Some(presence(user.status())),
         _ => None,
     };
-    let can_post = match dialog.peer() {
-        Peer::Channel(channel) if !channel.raw.megagroup => {
-            channel.admin_rights().is_some_and(|rights| rights.post_messages)
-        }
-        _ => true,
-    };
+    let (can_post, can_send_text, can_send_media) = dialog_send_permissions(dialog.peer(), unix_now());
     let summary = peer_summary(Some(dialog.peer()));
     let is_saved = summary.kind == "saved";
     let last = dialog.last_message.as_ref();
@@ -1926,7 +2580,101 @@ fn dialog_row(dialog: &Dialog) -> DialogRow {
         bot,
         presence,
         can_post,
+        can_send_text,
+        can_send_media,
     }
+}
+
+/// Telegram can ban plain text while still allowing media. Keep the general
+/// `can_post` capability separate so existing clients don't hide attachments.
+fn dialog_send_permissions(peer: &Peer, now: i64) -> (bool, bool, bool) {
+    use tl::enums::Chat as ChatType;
+
+    let (current, defaults, privileged) = match peer {
+        Peer::Channel(channel) => {
+            let can_post = channel.raw.creator
+                || channel.admin_rights().is_some_and(|rights| rights.post_messages);
+            return (can_post, can_post, can_post);
+        }
+        Peer::Group(group) => match &group.raw {
+            ChatType::Chat(chat) => (
+                None,
+                chat.default_banned_rights.as_ref(),
+                chat.creator || chat.admin_rights.is_some(),
+            ),
+            ChatType::Channel(channel) => (
+                channel.banned_rights.as_ref(),
+                channel.default_banned_rights.as_ref(),
+                channel.creator || channel.admin_rights.is_some(),
+            ),
+            ChatType::Forbidden(_) | ChatType::ChannelForbidden(_) => return (false, false, false),
+            _ => return (true, true, true),
+        },
+        Peer::Community(community) => (
+            None,
+            community.raw.default_banned_rights.as_ref(),
+            community.raw.creator || community.raw.admin_rights.is_some(),
+        ),
+        Peer::User(_) => return (true, true, true),
+    };
+    send_permissions_from_banned_rights(current, defaults, privileged, now)
+}
+
+fn send_permissions_from_banned_rights(
+    current: Option<&tl::enums::ChatBannedRights>,
+    defaults: Option<&tl::enums::ChatBannedRights>,
+    privileged: bool,
+    now: i64,
+) -> (bool, bool, bool) {
+    if privileged {
+        return (true, true, true);
+    }
+
+    let banned = |flag: fn(&tl::types::ChatBannedRights) -> bool| {
+        has_banned_right(current, now, flag) || has_banned_right(defaults, now, flag)
+    };
+    let blocked_all = banned(|rights| rights.send_messages);
+    let can_send_text = !blocked_all && !banned(|rights| rights.send_plain);
+    let can_send_media = !blocked_all
+        && !banned(|rights| rights.send_media)
+        && [
+            banned(|rights| rights.send_photos),
+            banned(|rights| rights.send_videos),
+            banned(|rights| rights.send_roundvideos),
+            banned(|rights| rights.send_audios),
+            banned(|rights| rights.send_voices),
+            banned(|rights| rights.send_docs),
+            banned(|rights| rights.send_stickers),
+            banned(|rights| rights.send_gifs),
+            banned(|rights| rights.send_polls),
+        ]
+        .into_iter()
+        .any(|blocked| !blocked);
+    (can_send_text || can_send_media, can_send_text, can_send_media)
+}
+
+fn has_banned_right(
+    rights: Option<&tl::enums::ChatBannedRights>,
+    now: i64,
+    flag: fn(&tl::types::ChatBannedRights) -> bool,
+) -> bool {
+    match rights {
+        Some(tl::enums::ChatBannedRights::Rights(rights)) => {
+            banned_rights_active(rights.until_date, now) && flag(rights)
+        }
+        None => false,
+    }
+}
+
+fn banned_rights_active(until_date: i32, now: i64) -> bool {
+    until_date == 0 || i64::from(until_date) > now
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs() as i64
 }
 
 /// A chat folder, with the rules official clients use to fill it.
@@ -2623,9 +3371,9 @@ pub async fn peer_presence(tg: &Telegram, peer_id: i64) -> Result<Option<Presenc
 pub fn message_row(message: &Message, peer_id: i64) -> MessageRow {
     let info = media::describe(message);
     let (image_w, image_h) = info
-        .image
-        .as_ref()
-        .map_or((0, 0), |image| (image.width, image.height));
+        .dimensions
+        .or_else(|| info.image.as_ref().map(|image| (image.width, image.height)))
+        .unwrap_or((0, 0));
     MessageRow {
         id: message.id(),
         peer_id,
@@ -2646,11 +3394,44 @@ pub fn message_row(message: &Message, peer_id: i64) -> MessageRow {
         date: message.date().as_second(),
         text: service::text(message).unwrap_or_else(|| message.text().to_owned()),
         kind: info.kind.to_owned(),
+        sticker_emoji: media::sticker_emoji(message),
         special_media: special_media_details(message),
         outgoing: message.outgoing(),
+        protected: matches!(&message.raw, tl::enums::Message::Message(raw) if raw.noforwards),
         // Telegram also stamps an edit date for changes it marks hidden
         // (reactions, for one); official clients do not say "edited" then.
         edited: message.edit_date().is_some() && !message.edit_hide(),
+        // Forward attribution: Telegram sends either a display name
+        // ("from_name", hidden senders) or a channel's "post_author"; a
+        // plain user forward carries only `from_id`, which the front end
+        // resolves against its dialog list.
+        forward_from: match &message.raw {
+            tl::enums::Message::Message(raw) => match raw.fwd_from.as_ref() {
+                Some(tl::enums::MessageFwdHeader::Header(fwd)) => fwd
+                    .from_name
+                    .clone()
+                    .or_else(|| fwd.post_author.clone())
+                    .unwrap_or_default(),
+                _ => String::new(),
+            },
+            _ => String::new(),
+        },
+        forward_id: match &message.raw {
+            tl::enums::Message::Message(raw) => match raw.fwd_from.as_ref() {
+                Some(tl::enums::MessageFwdHeader::Header(fwd)) => fwd
+                    .from_id
+                    .as_ref()
+                    .and_then(|peer| match peer {
+                        tl::enums::Peer::User(user) => PeerId::user(user.user_id),
+                        tl::enums::Peer::Chat(chat) => PeerId::chat(chat.chat_id),
+                        tl::enums::Peer::Channel(channel) => PeerId::channel(channel.channel_id),
+                    })
+                    .map(dialog_id)
+                    .unwrap_or(0),
+                _ => 0,
+            },
+            _ => 0,
+        },
         send_state: cache::SendState::Sent,
         image_w,
         image_h,
@@ -2801,7 +3582,7 @@ mod save_tests {
 
     #[test]
     fn existing_files_are_not_overwritten() {
-        let dir = std::env::temp_dir().join(format!("oxigram-save-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rustgram-save-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("x.txt"), b"1").unwrap();
         std::fs::write(dir.join("x (1).txt"), b"1").unwrap();
@@ -2817,7 +3598,7 @@ mod cache_tests {
 
     #[test]
     fn oldest_files_go_first_and_the_new_one_stays() {
-        let dir = std::env::temp_dir().join(format!("oxigram-trim-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rustgram-trim-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         for name in ["a", "b", "c"] {
             std::fs::write(dir.join(name), [0u8; 10]).unwrap();
@@ -2961,5 +3742,152 @@ mod reactions_tests {
         raw.recent_reactions = None;
         let peers = reaction_peers(Some(&reactions), &[], &[]);
         assert!(peers.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod mention_tests {
+    use super::{input_mention_name_entity, tl};
+
+    #[test]
+    fn send_as_mention_resolves_to_input_entity_with_the_user_access_hash() {
+        let entity = input_mention_name_entity(4, 3, 123, 456);
+        let tl::enums::MessageEntity::InputMessageEntityMentionName(entity) = entity else {
+            panic!("expected InputMessageEntityMentionName");
+        };
+        assert_eq!((entity.offset, entity.length), (4, 3));
+        assert!(matches!(
+            &entity.user_id,
+            tl::enums::InputUser::User(user)
+                if user.user_id == 123 && user.access_hash == 456
+        ));
+    }
+}
+
+#[cfg(test)]
+mod dialog_permission_tests {
+    use super::{member_can_pin_messages, send_permissions_from_banned_rights, tl};
+
+    fn rights(
+        send_messages: bool,
+        send_plain: bool,
+        send_media: bool,
+        pin_messages: bool,
+        until_date: i32,
+    ) -> tl::enums::ChatBannedRights {
+        tl::types::ChatBannedRights {
+            view_messages: false,
+            send_messages,
+            send_media,
+            send_stickers: false,
+            send_gifs: false,
+            send_games: false,
+            send_inline: false,
+            embed_links: false,
+            send_polls: false,
+            change_info: false,
+            invite_users: false,
+            pin_messages,
+            manage_topics: false,
+            send_photos: false,
+            send_videos: false,
+            send_roundvideos: false,
+            send_audios: false,
+            send_voices: false,
+            send_docs: false,
+            send_plain,
+            edit_rank: false,
+            send_reactions: false,
+            manage_linked_peers: false,
+            until_date,
+        }
+        .into()
+    }
+
+    #[test]
+    fn group_pin_permission_respects_current_and_default_bans() {
+        let default_ban = rights(false, false, false, true, 200);
+        assert!(!member_can_pin_messages(None, Some(&default_ban), 100));
+
+        let expired_ban = rights(false, false, false, true, 99);
+        assert!(member_can_pin_messages(Some(&expired_ban), None, 100));
+
+        let current_ban = rights(false, false, false, true, 200);
+        assert!(!member_can_pin_messages(Some(&current_ban), None, 100));
+    }
+
+    #[test]
+    fn plain_text_ban_keeps_media_available_and_expires() {
+        let ban = rights(false, true, false, false, 2_000);
+        assert_eq!(
+            send_permissions_from_banned_rights(Some(&ban), None, false, 1_000),
+            (true, false, true),
+        );
+        assert_eq!(
+            send_permissions_from_banned_rights(Some(&ban), None, false, 2_000),
+            (true, true, true),
+        );
+
+        let permanent = rights(false, true, false, false, 0);
+        assert_eq!(
+            send_permissions_from_banned_rights(None, Some(&permanent), false, 1_000),
+            (true, false, true),
+        );
+    }
+
+    #[test]
+    fn global_send_ban_blocks_text_and_media_but_admin_bypasses_it() {
+        let ban = rights(true, false, false, false, 2_000);
+        assert_eq!(
+            send_permissions_from_banned_rights(Some(&ban), None, false, 1_000),
+            (false, false, false),
+        );
+        assert_eq!(
+            send_permissions_from_banned_rights(Some(&ban), None, true, 1_000),
+            (true, true, true),
+        );
+    }
+
+    #[test]
+    fn media_ban_does_not_disable_plain_text() {
+        let ban = rights(false, false, true, false, 2_000);
+        assert_eq!(
+            send_permissions_from_banned_rights(Some(&ban), None, false, 1_000),
+            (true, true, false),
+        );
+    }
+}
+
+#[cfg(test)]
+mod poll_vote_validation_tests {
+    use super::validate_poll_vote_options;
+
+    #[test]
+    fn rejects_invalid_duplicate_and_multiple_answers_on_single_choice_polls() {
+        assert_eq!(
+            validate_poll_vote_options(&[3], 3, true, false).unwrap_err().code,
+            "POLL_OPTION_INVALID"
+        );
+        assert_eq!(
+            validate_poll_vote_options(&[1, 1], 3, true, false).unwrap_err().code,
+            "POLL_OPTION_DUPLICATE"
+        );
+        assert_eq!(
+            validate_poll_vote_options(&[0, 1], 3, false, false)
+                .unwrap_err()
+                .code,
+            "POLL_OPTIONS_INVALID"
+        );
+    }
+
+    #[test]
+    fn empty_vote_is_allowed_only_when_revoting_is_enabled() {
+        assert!(validate_poll_vote_options(&[], 3, true, false).is_ok());
+        assert_eq!(
+            validate_poll_vote_options(&[], 3, true, true)
+                .unwrap_err()
+                .code,
+            "POLL_REVOTING_DISABLED"
+        );
     }
 }

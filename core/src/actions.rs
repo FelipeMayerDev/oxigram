@@ -109,26 +109,97 @@ pub async fn set_typing(tg: &Telegram, peer_id: i64) -> Result<(), UiError> {
     Ok(())
 }
 
-/// Sets the user's reaction to `emoji`, or removes it when `emoji` is empty.
+/// Sets a single reaction, or clears the selection when `emoji` is empty.
 pub async fn react(tg: &Telegram, peer_id: i64, message_id: i32, emoji: &str) -> Result<(), UiError> {
+    let emojis = if emoji.is_empty() {
+        Vec::new()
+    } else {
+        vec![emoji.to_owned()]
+    };
+    react_selection(tg, peer_id, message_id, &emojis).await
+}
+
+/// Sets the user's complete reaction selection for a message.
+pub async fn react_selection(
+    tg: &Telegram,
+    peer_id: i64,
+    message_id: i32,
+    emojis: &[String],
+) -> Result<(), UiError> {
     let handles = tg.handles().await?;
     let peer = resolve_peer(&handles, peer_id).await?;
-    // Telegram names its reactions without the "emoji presentation" mark
-    // that keyboards and pickers add (the red heart is the usual victim).
-    let emoji = emoji.replace('\u{fe0f}', "");
-    // A custom emoji already under the message can be added by anyone; it
-    // is named "custom:<document ID>" (see `chats::reactions`).
-    if emoji == "paid" {
-        return Err(UiError::new("REACTION_INVALID", "paid reactions are not sent"));
+    let mut reactions = Vec::with_capacity(emojis.len());
+    for emoji in emojis {
+        // Telegram names its reactions without the "emoji presentation" mark
+        // that keyboards and pickers add (the red heart is the usual victim).
+        let emoji = emoji.replace('\u{fe0f}', "");
+        // A custom emoji already under the message can be added by anyone; it
+        // is named "custom:<document ID>" (see `chats::reactions`).
+        if emoji == "paid" {
+            return Err(UiError::new("REACTION_INVALID", "paid reactions are not sent"));
+        }
+        let reaction = match emoji
+            .strip_prefix("custom:")
+            .and_then(|id| id.parse::<i64>().ok())
+        {
+            Some(document_id) => {
+                tl::enums::Reaction::CustomEmoji(tl::types::ReactionCustomEmoji { document_id })
+            }
+            None => tl::enums::Reaction::Emoji(tl::types::ReactionEmoji { emoticon: emoji }),
+        };
+        reactions.push(reaction);
     }
-    let custom = emoji.strip_prefix("custom:").and_then(|id| id.parse::<i64>().ok());
-    let reactions = match custom {
-        Some(document_id) => InputReactions::custom_emoji(document_id),
-        None if emoji.is_empty() => InputReactions::remove(),
-        None => InputReactions::emoticon(emoji),
-    };
-    handles.client.send_reactions(peer, message_id, reactions).await?;
+    handles
+        .client
+        .send_reactions(peer, message_id, InputReactions::from(reactions))
+        .await?;
     Ok(())
+}
+
+/// The account's configured per-message reaction cap. Telegram publishes the
+/// default and Premium limits in appConfig; callers cache this for a session.
+pub async fn reaction_user_max(tg: &Telegram) -> Result<usize, UiError> {
+    let handles = tg.handles().await?;
+    let response = handles
+        .client
+        .invoke(&tl::functions::help::GetAppConfig { hash: 0 })
+        .await?;
+    let tl::enums::help::AppConfig::Config(config) = response else {
+        return Err(UiError::new(
+            "REACTION_CONFIG",
+            "reaction configuration is unavailable",
+        ));
+    };
+    let default_limit = json_number(&config.config, "reactions_user_max_default")
+        .and_then(|value| usize::try_from(value).ok())
+        .filter(|value| *value > 0)
+        .ok_or_else(|| UiError::new("REACTION_CONFIG", "default reaction limit is unavailable"))?;
+    let me = handles.client.get_me().await?;
+    let premium = matches!(me.raw, tl::enums::User::User(user) if user.premium);
+    Ok(if premium {
+        json_number(&config.config, "reactions_user_max_premium")
+            .and_then(|value| usize::try_from(value).ok())
+            .filter(|value| *value > 0)
+            .unwrap_or(default_limit)
+    } else {
+        default_limit
+    })
+}
+
+fn json_number(value: &tl::enums::Jsonvalue, key: &str) -> Option<u64> {
+    let tl::enums::Jsonvalue::JsonObject(object) = value else {
+        return None;
+    };
+    object.value.iter().find_map(|entry| {
+        let tl::enums::JsonobjectValue::JsonObjectValue(entry) = entry;
+        if entry.key != key {
+            return None;
+        }
+        let tl::enums::Jsonvalue::JsonNumber(number) = &entry.value else {
+            return None;
+        };
+        u64::try_from(number.value as i64).ok()
+    })
 }
 
 /// The reactions a chat allows: `None` when any emoji goes, otherwise the
@@ -213,6 +284,7 @@ pub async fn message_link(tg: &Telegram, peer_id: i64, message_id: i32) -> Resul
     Ok(link.link)
 }
 
+#[derive(serde::Serialize)]
 pub enum ReportStep {
     Choose {
         title: String,
@@ -330,75 +402,91 @@ pub async fn forward(
     ids: &[i32],
     to_peer_id: i64,
 ) -> Result<Vec<MessageRow>, UiError> {
-    forward_with_options(tg, from_peer_id, ids, to_peer_id, false).await
+    forward_with_options(tg, from_peer_id, ids, to_peer_id, false, false).await
 }
 
-/// Forwards messages and optionally hides the original sender's identity.
+/// Forwards messages and optionally hides the original sender's identity or
+/// notifies recipients (`silent`).
 pub async fn forward_with_options(
     tg: &Telegram,
     from_peer_id: i64,
     ids: &[i32],
     to_peer_id: i64,
     drop_author: bool,
+    silent: bool,
 ) -> Result<Vec<MessageRow>, UiError> {
+    if ids.is_empty() {
+        return Err(UiError::new("NO_MESSAGES", "select at least one message to forward"));
+    }
     let handles = tg.handles().await?;
     let source = resolve_peer(&handles, from_peer_id).await?;
     let destination = resolve_peer(&handles, to_peer_id).await?;
-    let sent = if drop_author {
-        let random_ids = forwarding_random_ids(ids.len())?;
-        let request = tl::functions::messages::ForwardMessages {
-            silent: false,
-            background: false,
-            with_my_score: false,
-            drop_author: true,
-            drop_media_captions: false,
-            noforwards: false,
-            allow_paid_floodskip: false,
-            from_ephemeral: false,
-            from_peer: (&source).into(),
-            id: ids.to_vec(),
-            random_id: random_ids.clone(),
-            to_peer: (&destination).into(),
-            top_msg_id: None,
-            reply_to: None,
-            schedule_date: None,
-            schedule_repeat_period: None,
-            send_as: None,
-            quick_reply_shortcut: None,
-            effect: None,
-            video_timestamp: None,
-            allow_paid_stars: None,
-            suggested_post: None,
-        };
-        let updates = handles.client.invoke(&request).await?;
-        let updates = match updates {
-            tl::enums::Updates::Updates(updates) => updates.updates,
-            tl::enums::Updates::Combined(updates) => updates.updates,
-            _ => Vec::new(),
-        };
-        let sent_ids: Vec<i32> = random_ids
-            .iter()
-            .filter_map(|random_id| {
-                updates.iter().find_map(|update| match update {
-                    tl::enums::Update::MessageId(message_id)
-                        if message_id.random_id == *random_id =>
-                    {
-                        Some(message_id.id)
-                    }
-                    _ => None,
-                })
+    // The UI flag is only fresh while its history row is loaded. Recheck on
+    // Telegram immediately before either forwarding path so stale cache data
+    // cannot bypass content protection.
+    let originals = handles.client.get_messages_by_id(source, ids).await?;
+    if originals.iter().flatten().any(|message| {
+        matches!(&message.raw, tl::enums::Message::Message(raw) if raw.noforwards)
+    }) {
+        return Err(UiError::new(
+            "PROTECTED_CONTENT",
+            "Telegram does not allow forwarding protected messages",
+        ));
+    }
+    // One construction serves both paths, so `silent` applies with and
+    // without `drop_author` (`Client::forward_messages` hardcodes
+    // `silent: false`).
+    let random_ids = forwarding_random_ids(ids.len())?;
+    let request = tl::functions::messages::ForwardMessages {
+        silent,
+        background: false,
+        with_my_score: false,
+        drop_author,
+        drop_media_captions: false,
+        noforwards: false,
+        allow_paid_floodskip: false,
+        from_ephemeral: false,
+        from_peer: (&source).into(),
+        id: ids.to_vec(),
+        random_id: random_ids.clone(),
+        to_peer: (&destination).into(),
+        top_msg_id: None,
+        reply_to: None,
+        schedule_date: None,
+        schedule_repeat_period: None,
+        send_as: None,
+        quick_reply_shortcut: None,
+        effect: None,
+        video_timestamp: None,
+        allow_paid_stars: None,
+        suggested_post: None,
+    };
+    let updates = handles.client.invoke(&request).await?;
+    let updates = match updates {
+        tl::enums::Updates::Updates(updates) => updates.updates,
+        tl::enums::Updates::Combined(updates) => updates.updates,
+        _ => Vec::new(),
+    };
+    let sent_ids: Vec<i32> = random_ids
+        .iter()
+        .filter_map(|random_id| {
+            updates.iter().find_map(|update| match update {
+                tl::enums::Update::MessageId(message_id)
+                    if message_id.random_id == *random_id =>
+                {
+                    Some(message_id.id)
+                }
+                _ => None,
             })
-            .collect();
-        if sent_ids.is_empty() {
-            Vec::new()
-        } else {
-            handles
-                .client
-                .get_messages_by_id(destination, &sent_ids)
-                .await?
-        }
+        })
+        .collect();
+    let sent = if sent_ids.is_empty() {
+        Vec::new()
     } else {
-        handles.client.forward_messages(destination, ids, source).await?
+        handles
+            .client
+            .get_messages_by_id(destination, &sent_ids)
+            .await?
     };
     let rows: Vec<MessageRow> = sent
         .into_iter()
@@ -559,7 +647,7 @@ pub async fn send_file(
     file: OutgoingFile,
     bytes: Vec<u8>,
 ) -> Result<MessageRow, UiError> {
-    send_file_with_thumb_as(tg, file, bytes, None, None).await
+    send_file_with_thumb_as(tg, file, bytes, None, None, false).await
 }
 
 /// Uploads and sends a file from the composer as an allowed channel identity.
@@ -569,7 +657,7 @@ pub async fn send_file_as(
     bytes: Vec<u8>,
     send_as_id: i64,
 ) -> Result<MessageRow, UiError> {
-    send_file_with_thumb_as(tg, file, bytes, None, Some(send_as_id)).await
+    send_file_with_thumb_as(tg, file, bytes, None, Some(send_as_id), false).await
 }
 
 /// Like [`send_file`]; `thumb` is a small JPEG shown as the preview of a
@@ -580,16 +668,18 @@ pub async fn send_file_with_thumb(
     bytes: Vec<u8>,
     thumb: Option<Vec<u8>>,
 ) -> Result<MessageRow, UiError> {
-    send_file_with_thumb_as(tg, file, bytes, thumb, None).await
+    send_file_with_thumb_as(tg, file, bytes, thumb, None, false).await
 }
 
-/// Like [`send_file_with_thumb`], with an optional allowed channel identity.
+/// Like [`send_file_with_thumb`], with an optional allowed channel identity;
+/// `silent` sends without notifying recipients.
 pub async fn send_file_with_thumb_as(
     tg: &Telegram,
     file: OutgoingFile,
     bytes: Vec<u8>,
     thumb: Option<Vec<u8>>,
     send_as_id: Option<i64>,
+    silent: bool,
 ) -> Result<MessageRow, UiError> {
     use grammers_client::message::InputMessage;
 
@@ -660,13 +750,15 @@ pub async fn send_file_with_thumb_as(
             caption,
             entities,
             send_as_id,
+            silent,
         )
         .await;
     }
     let message = InputMessage::new()
         .text(caption)
         .fmt_entities(entities)
-        .reply_to(file.reply_to);
+        .reply_to(file.reply_to)
+        .silent(silent);
     let message = if file.as_photo {
         message.photo(uploaded)
     } else if let Some((seconds, w, h)) = file.video {
@@ -700,10 +792,11 @@ pub async fn send_voice(
     duration: std::time::Duration,
     waveform: Vec<u8>,
 ) -> Result<MessageRow, UiError> {
-    send_voice_as(tg, peer_id, reply_to, bytes, duration, waveform, None).await
+    send_voice_as(tg, peer_id, reply_to, bytes, duration, waveform, None, false).await
 }
 
-/// Sends an Ogg Opus voice note as an allowed channel identity when supplied.
+/// Sends an Ogg Opus voice note as an allowed channel identity when supplied;
+/// `silent` sends without notifying recipients.
 pub async fn send_voice_as(
     tg: &Telegram,
     peer_id: i64,
@@ -712,6 +805,7 @@ pub async fn send_voice_as(
     duration: std::time::Duration,
     waveform: Vec<u8>,
     send_as_id: Option<i64>,
+    silent: bool,
 ) -> Result<MessageRow, UiError> {
     let handles = tg.handles().await?;
     let peer = resolve_peer(&handles, peer_id).await?;
@@ -747,6 +841,7 @@ pub async fn send_voice_as(
             String::new(),
             Vec::new(),
             send_as_id,
+            silent,
         )
         .await;
     }
@@ -754,7 +849,8 @@ pub async fn send_voice_as(
         .reply_to(reply_to)
         .document(uploaded)
         .mime_type("audio/ogg")
-        .attribute(grammers_client::media::Attribute::Voice { duration, waveform: Some(waveform) });
+        .attribute(grammers_client::media::Attribute::Voice { duration, waveform: Some(waveform) })
+        .silent(silent);
     send_and_cache(&handles, peer_id, peer, message).await
 }
 
@@ -779,13 +875,14 @@ async fn send_media_with_send_as(
     caption: String,
     entities: Vec<tl::enums::MessageEntity>,
     send_as_id: i64,
+    silent: bool,
 ) -> Result<MessageRow, UiError> {
     let send_as = chats::resolve_send_as(handles, &peer, send_as_id).await?;
     let random_id = chats::random_message_id()?;
     let updates = handles
         .client
         .invoke(&tl::functions::messages::SendMedia {
-            silent: false,
+            silent,
             background: false,
             clear_draft: false,
             noforwards: false,
@@ -822,6 +919,7 @@ async fn send_media_with_send_as(
 }
 
 /// A saved animation or an installed sticker available to the composer.
+#[derive(Clone)]
 pub struct ComposerMedia {
     pub id: i64,
     pub label: String,
@@ -864,16 +962,47 @@ pub async fn animated_emoji_pack(tg: &Telegram) -> Result<Vec<(String, ComposerM
     let tl::enums::messages::StickerSet::Set(set) = result else {
         return Ok(Vec::new());
     };
-    let mut documents: std::collections::HashMap<_, _> =
-        composer_media_documents(set.documents, &mut std::collections::HashSet::new())
+    let documents: std::collections::HashMap<_, _> =
+        composer_media_documents(
+            set.documents,
+            &mut std::collections::HashSet::new(),
+            usize::MAX,
+        )
             .into_iter().map(|media| (media.id, media)).collect();
-    let mut entries = Vec::new();
-    for tl::enums::StickerPack::Pack(pack) in set.packs {
-        if let Some(media) = pack.documents.iter().find_map(|id| documents.remove(id)) {
-            entries.push((pack.emoticon, media));
-        }
-    }
-    Ok(entries)
+    let available: std::collections::HashSet<_> = documents.keys().copied().collect();
+    let mappings = animated_emoji_document_mappings(
+        set.packs.into_iter().map(|tl::enums::StickerPack::Pack(pack)| {
+            (pack.emoticon, pack.documents)
+        }),
+        &available,
+    );
+    Ok(mappings
+        .into_iter()
+        .filter_map(|(emoji, document_id)| {
+            documents
+                .get(&document_id)
+                .cloned()
+                .map(|media| (emoji, media))
+        })
+        .collect())
+}
+
+/// Resolve each animated-emoji alias independently. Telegram can map several
+/// emoji spellings to the same document, so callers must not consume a
+/// document after the first alias has found it.
+fn animated_emoji_document_mappings(
+    packs: impl IntoIterator<Item = (String, Vec<i64>)>,
+    available_documents: &std::collections::HashSet<i64>,
+) -> Vec<(String, i64)> {
+    packs
+        .into_iter()
+        .filter_map(|(emoji, documents)| {
+            documents
+                .into_iter()
+                .find(|document| available_documents.contains(document))
+                .map(|document| (emoji, document))
+        })
+        .collect()
 }
 
 pub async fn composer_media(tg: &Telegram, stickers: bool) -> Result<Vec<ComposerMedia>, UiError> {
@@ -921,24 +1050,99 @@ pub async fn composer_media(tg: &Telegram, stickers: bool) -> Result<Vec<Compose
     }).take(72).collect())
 }
 
-/// Documents as `ComposerMedia`, skipping duplicates already listed.
+const PICKER_STICKER_LIMIT: usize = 72;
+
+fn picker_sticker_room(total: usize) -> usize {
+    PICKER_STICKER_LIMIT.saturating_sub(total.min(PICKER_STICKER_LIMIT))
+}
+
+fn picker_favorite_limit(favorite_count: usize, recent_count: usize) -> usize {
+    let reserve_recent = usize::from(
+        favorite_count >= PICKER_STICKER_LIMIT && recent_count > 0,
+    );
+    favorite_count.min(picker_sticker_room(reserve_recent))
+}
+
+fn take_unique_picker_items<T>(
+    items: impl IntoIterator<Item = (i64, T)>,
+    seen: &mut std::collections::HashSet<i64>,
+    limit: usize,
+) -> Vec<T> {
+    let mut result = Vec::new();
+    for (id, item) in items {
+        if result.len() >= limit {
+            break;
+        }
+        if seen.insert(id) {
+            result.push(item);
+        }
+    }
+    result
+}
+
+/// Documents as `ComposerMedia`, skipping duplicates already listed and
+/// leaving documents beyond `limit` out of `seen` for later sections.
 fn composer_media_documents(
     documents: Vec<tl::enums::Document>,
     seen: &mut std::collections::HashSet<i64>,
+    limit: usize,
 ) -> Vec<ComposerMedia> {
-    documents
-        .into_iter()
-        .filter_map(|document| {
+    take_unique_picker_items(documents.into_iter().filter_map(|document| {
             let tl::enums::Document::Document(raw) = document else { return None };
-            if !seen.insert(raw.id) { return None; }
             let label = raw.attributes.iter().find_map(|attribute| match attribute {
                 tl::enums::DocumentAttribute::Sticker(sticker) => Some(sticker.alt.clone()),
                 tl::enums::DocumentAttribute::Filename(file) => Some(file.file_name.clone()),
                 _ => None,
             }).filter(|label| !label.trim().is_empty()).unwrap_or_default();
-            Some(ComposerMedia { id: raw.id, label, raw })
-        })
-        .collect()
+            Some((raw.id, ComposerMedia { id: raw.id, label, raw }))
+        }), seen, limit)
+}
+
+#[cfg(test)]
+mod picker_sticker_tests {
+    use super::{
+        animated_emoji_document_mappings, picker_favorite_limit, picker_sticker_room,
+        take_unique_picker_items,
+    };
+    use std::collections::HashSet;
+
+    #[test]
+    fn favorite_stickers_leave_space_for_recents_when_server_returns_too_many() {
+        assert_eq!(picker_favorite_limit(40, 20), 40);
+        assert_eq!(picker_favorite_limit(72, 20), 71);
+        assert_eq!(picker_favorite_limit(90, 20), 71);
+        assert_eq!(picker_favorite_limit(90, 0), 72);
+        assert_eq!(picker_sticker_room(71), 1);
+    }
+
+    #[test]
+    fn truncated_sticker_documents_do_not_hide_later_sections() {
+        let mut seen = HashSet::new();
+        let shown = take_unique_picker_items([(1, "a"), (2, "b"), (3, "c")], &mut seen, 2);
+        assert_eq!(shown, ["a", "b"]);
+        assert!(!seen.contains(&3));
+        let later = take_unique_picker_items([(3, "c")], &mut seen, 1);
+        assert_eq!(later, ["c"]);
+    }
+
+    #[test]
+    fn animated_emoji_aliases_can_share_a_document() {
+        let documents = HashSet::from([42, 43]);
+        let mappings = animated_emoji_document_mappings(
+            [
+                ("👍".to_owned(), vec![42]),
+                ("👍🏻".to_owned(), vec![42]),
+                ("🔥".to_owned(), vec![999, 43]),
+                ("🫥".to_owned(), vec![999]),
+            ],
+            &documents,
+        );
+
+        assert_eq!(
+            mappings,
+            [("👍".to_owned(), 42), ("👍🏻".to_owned(), 42), ("🔥".to_owned(), 43)]
+        );
+    }
 }
 
 /// An installed sticker set available to the composer panel. `title` is `None`
@@ -953,31 +1157,58 @@ pub struct ComposerStickerSet {
     pub items: Vec<ComposerMedia>,
 }
 
-/// Installed sticker sets for the composer panel, recent stickers first,
-/// capped like `composer_media` at 72 documents. Archived sets follow, so
-/// the panel can restore them.
+/// Favorite and recent stickers, then installed sets for the composer panel,
+/// capped at 72 documents. Archived sets follow, so the panel can restore them.
 pub async fn composer_sticker_sets(tg: &Telegram) -> Result<Vec<ComposerStickerSet>, UiError> {
     let handles = tg.handles().await?;
     let client = &handles.client;
     let mut sets = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut total = 0;
-    if let tl::enums::messages::RecentStickers::Stickers(recent) =
-        client.invoke(&tl::functions::messages::GetRecentStickers {
-            attached: false,
-            hash: 0,
-        }).await?
+    let recent_documents = match client.invoke(&tl::functions::messages::GetRecentStickers {
+        attached: false,
+        hash: 0,
+    }).await? {
+        tl::enums::messages::RecentStickers::Stickers(recent) => recent.stickers,
+        _ => Vec::new(),
+    };
+    let favorite_documents = match client
+        .invoke(&tl::functions::messages::GetFavedStickers { hash: 0 })
+        .await
     {
-        let items = composer_media_documents(recent.stickers, &mut seen);
+        Ok(tl::enums::messages::FavedStickers::Stickers(favorites)) => favorites.stickers,
+        _ => Vec::new(),
+    };
+    if !favorite_documents.is_empty() {
+        let limit = picker_favorite_limit(favorite_documents.len(), recent_documents.len());
+        let items = composer_media_documents(
+            favorite_documents,
+            &mut seen,
+            limit,
+        );
         if !items.is_empty() {
             total += items.len();
             sets.push(ComposerStickerSet {
-                title: None,
+                title: Some("Favoritos".to_owned()),
                 short_name: String::new(),
                 archived: false,
                 items,
             });
         }
+    }
+    let items = composer_media_documents(
+        recent_documents,
+        &mut seen,
+        picker_sticker_room(total),
+    );
+    if !items.is_empty() {
+        total += items.len();
+        sets.push(ComposerStickerSet {
+            title: None,
+            short_name: String::new(),
+            archived: false,
+            items,
+        });
     }
     let installed = match client.invoke(&tl::functions::messages::GetAllStickers { hash: 0 }).await? {
         tl::enums::messages::AllStickers::Stickers(installed) => installed,
@@ -990,7 +1221,11 @@ pub async fn composer_sticker_sets(tg: &Telegram) -> Result<Vec<ComposerStickerS
             hash: 0,
         };
         if let Ok(tl::enums::messages::StickerSet::Set(result)) = client.invoke(&request).await {
-            let items = composer_media_documents(result.documents, &mut seen);
+            let items = composer_media_documents(
+                result.documents,
+                &mut seen,
+                picker_sticker_room(total),
+            );
             if !items.is_empty() {
                 total += items.len();
                 sets.push(ComposerStickerSet {
@@ -1028,8 +1263,9 @@ pub async fn composer_sticker_sets(tg: &Telegram) -> Result<Vec<ComposerStickerS
             tl::enums::StickerSetCovered::StickerSetNoCovered(_) => continue,
         };
         let tl::enums::StickerSet::Set(pack) = pack;
-        let items = composer_media_documents(items, &mut seen);
+        let items = composer_media_documents(items, &mut seen, picker_sticker_room(total));
         if !items.is_empty() {
+            total += items.len();
             sets.push(ComposerStickerSet {
                 title: Some(pack.title),
                 short_name: pack.short_name,
@@ -1194,16 +1430,18 @@ pub async fn send_picker_media(
     reply_to: Option<i32>,
     media: &ComposerMedia,
 ) -> Result<MessageRow, UiError> {
-    send_picker_media_as(tg, peer_id, reply_to, media, None).await
+    send_picker_media_as(tg, peer_id, reply_to, media, None, false).await
 }
 
-/// Sends a sticker or saved GIF as an allowed channel identity when supplied.
+/// Sends a sticker or saved GIF as an allowed channel identity when supplied;
+/// `silent` sends without notifying recipients.
 pub async fn send_picker_media_as(
     tg: &Telegram,
     peer_id: i64,
     reply_to: Option<i32>,
     media: &ComposerMedia,
     send_as_id: Option<i64>,
+    silent: bool,
 ) -> Result<MessageRow, UiError> {
     let handles = tg.handles().await?;
     let peer = resolve_peer(&handles, peer_id).await?;
@@ -1229,10 +1467,14 @@ pub async fn send_picker_media_as(
             String::new(),
             Vec::new(),
             send_as_id,
+            silent,
         )
         .await;
     }
-    let message = grammers_client::message::InputMessage::new().reply_to(reply_to).media(document);
+    let message = grammers_client::message::InputMessage::new()
+        .reply_to(reply_to)
+        .media(document)
+        .silent(silent);
     send_and_cache(&handles, peer_id, peer, message).await
 }
 
@@ -1321,6 +1563,9 @@ pub fn discard_uploads(tg: &Telegram, tokens: &[String]) {
 pub struct AlbumItem {
     pub token: String,
     pub as_photo: bool,
+    /// This item's own caption; empty falls back to the album caption.
+    #[serde(default)]
+    pub caption: String,
     /// "seconds,width,height" for a video, empty otherwise.
     #[serde(default)]
     pub video: String,
@@ -1335,10 +1580,11 @@ pub async fn send_album(
     caption: &str,
     reply_to: Option<i32>,
 ) -> Result<Vec<MessageRow>, UiError> {
-    send_album_as(tg, peer_id, items, caption, reply_to, None).await
+    send_album_as(tg, peer_id, items, caption, reply_to, None, false).await
 }
 
-/// Sends files as an album, optionally using an allowed channel identity.
+/// Sends files as an album, optionally using an allowed channel identity;
+/// `silent` sends without notifying recipients.
 pub async fn send_album_as(
     tg: &Telegram,
     peer_id: i64,
@@ -1346,8 +1592,9 @@ pub async fn send_album_as(
     caption: &str,
     reply_to: Option<i32>,
     send_as_id: Option<i64>,
+    silent: bool,
 ) -> Result<Vec<MessageRow>, UiError> {
-    use grammers_client::media::{Attribute, InputMedia};
+    use grammers_client::media::Attribute;
 
     // Whatever happens next, the uploads leave the waiting room.
     let mut uploaded = Vec::with_capacity(items.len());
@@ -1369,136 +1616,164 @@ pub async fn send_album_as(
     let peer = resolve_peer(&handles, peer_id).await?;
     let (caption, entities) = crate::markup::parse(caption.trim());
 
-    let mut medias = Vec::with_capacity(items.len());
+    // One request serves both paths (`Client::send_album` hardcodes
+    // `silent: false`); items already carry their uploaded files, so the
+    // plain `InputMedia` pass of the grammers helper is not needed.
     let mut multi_media = Vec::with_capacity(items.len());
     let mut random_ids = Vec::with_capacity(items.len());
     for (index, ((item, file), thumb)) in items.iter().zip(uploaded).zip(thumbs).enumerate() {
         let file = file.ok_or_else(|| UiError::new("UPLOAD_FAILED", "the upload is gone"))?;
-        if send_as_id.is_some() {
-            let media = if item.as_photo {
-                tl::types::InputMediaUploadedPhoto {
-                    spoiler: false,
-                    file: file.raw,
-                    stickers: None,
-                    ttl_seconds: None,
-                    live_photo: false,
-                    video: None,
-                }
-                .into()
-            } else {
-                let file_name = uploaded_file_name(&file).to_owned();
-                let mime_type = mime_guess::from_path(&file_name)
-                    .first()
-                    .map(|mime| mime.essence_str().to_owned())
-                    .unwrap_or_else(|| "application/octet-stream".to_owned());
-                let mut attributes: Vec<tl::enums::DocumentAttribute> = vec![
-                    Attribute::FileName(file_name).into(),
-                ];
-                if let Some((seconds, w, h)) = parse_video(&item.video) {
-                    attributes.push(
-                        Attribute::Video {
-                            round_message: false,
-                            supports_streaming: true,
-                            duration: std::time::Duration::from_secs(seconds),
-                            w,
-                            h,
-                        }
-                        .into(),
-                    );
-                }
-                tl::types::InputMediaUploadedDocument {
-                    nosound_video: false,
-                    force_file: false,
-                    spoiler: false,
-                    file: file.raw,
-                    thumb: thumb.map(|thumb| thumb.raw),
-                    mime_type,
-                    attributes,
-                    stickers: None,
-                    ttl_seconds: None,
-                    video_cover: None,
-                    video_timestamp: None,
-                }
-                .into()
-            };
-            let random_id = chats::random_message_id()?;
-            random_ids.push(random_id);
-            multi_media.push(tl::enums::InputSingleMedia::Media(
-                tl::types::InputSingleMedia {
-                    media,
-                    random_id,
-                    message: if index == 0 { caption.clone() } else { String::new() },
-                    entities: (index == 0 && !entities.is_empty()).then(|| entities.clone()),
-                },
-            ));
-            continue;
-        }
-        let mut media = InputMedia::new();
-        if index == 0 {
-            media = media.caption(caption.clone()).fmt_entities(entities.clone()).reply_to(reply_to);
-        }
-        media = if item.as_photo {
-            media.photo(file)
-        } else if let Some((seconds, w, h)) = parse_video(&item.video) {
-            let media = media.document(file).attribute(Attribute::Video {
-                round_message: false,
-                supports_streaming: true,
-                duration: std::time::Duration::from_secs(seconds),
-                w,
-                h,
-            });
-            match thumb {
-                Some(thumb) => media.thumbnail(thumb),
-                None => media,
-            }
+        // tdesktop: every album item carries its own caption; empty ones
+        // fall back to the composer caption on the first item only.
+        let (item_caption, item_entities) = if item.caption.is_empty() && index != 0 {
+            (String::new(), Vec::new())
+        } else if item.caption.is_empty() {
+            (caption.clone(), entities.clone())
         } else {
-            media.document(file)
+            crate::markup::parse(item.caption.trim())
         };
-        medias.push(media);
+        let media: tl::enums::InputMedia = if item.as_photo {
+            tl::types::InputMediaUploadedPhoto {
+                spoiler: false,
+                file: file.raw,
+                stickers: None,
+                ttl_seconds: None,
+                live_photo: false,
+                video: None,
+            }
+            .into()
+        } else {
+            let file_name = uploaded_file_name(&file).to_owned();
+            let mime_type = mime_guess::from_path(&file_name)
+                .first()
+                .map(|mime| mime.essence_str().to_owned())
+                .unwrap_or_else(|| "application/octet-stream".to_owned());
+            let mut attributes: Vec<tl::enums::DocumentAttribute> = vec![
+                Attribute::FileName(file_name).into(),
+            ];
+            if let Some((seconds, w, h)) = parse_video(&item.video) {
+                attributes.push(
+                    Attribute::Video {
+                        round_message: false,
+                        supports_streaming: true,
+                        duration: std::time::Duration::from_secs(seconds),
+                        w,
+                        h,
+                    }
+                    .into(),
+                );
+            }
+            tl::types::InputMediaUploadedDocument {
+                nosound_video: false,
+                force_file: false,
+                spoiler: false,
+                file: file.raw,
+                thumb: thumb.map(|thumb| thumb.raw),
+                mime_type,
+                attributes,
+                stickers: None,
+                ttl_seconds: None,
+                video_cover: None,
+                video_timestamp: None,
+            }
+            .into()
+        };
+        let random_id = chats::random_message_id()?;
+        random_ids.push(random_id);
+        multi_media.push(tl::enums::InputSingleMedia::Media(
+            tl::types::InputSingleMedia {
+                media,
+                random_id,
+                message: item_caption.clone(),
+                entities: (!item_entities.is_empty()).then(|| item_entities.clone()),
+            },
+        ));
     }
 
-    if let Some(send_as_id) = send_as_id {
-        let send_as = chats::resolve_send_as(&handles, &peer, send_as_id).await?;
-        let updates = handles
-            .client
-            .invoke(&tl::functions::messages::SendMultiMedia {
-                silent: false,
-                background: false,
-                clear_draft: false,
-                noforwards: false,
-                update_stickersets_order: false,
-                invert_media: false,
-                allow_paid_floodskip: false,
-                peer: (&peer).into(),
-                reply_to: reply_to.map(chats::input_reply_to),
-                multi_media,
-                schedule_date: None,
-                send_as: Some(send_as),
-                quick_reply_shortcut: None,
-                effect: None,
-                allow_paid_stars: None,
-            })
-            .await?;
-        let ids = chats::sent_message_ids(updates, &random_ids);
-        if ids.is_empty() {
-            return Err(UiError::new("SEND_FAILED", "Telegram did not return the sent messages"));
-        }
-        let mut rows = Vec::with_capacity(ids.len());
-        for sent in handles.client.get_messages_by_id(peer, &ids).await?.into_iter().flatten() {
-            rows.push(chats::message_row(&sent, peer_id));
-        }
-        with_db(&handles.db, |conn| cache::save_messages(conn, &rows))?;
-        return Ok(rows);
+    let send_as = match send_as_id {
+        Some(send_as_id) => Some(chats::resolve_send_as(&handles, &peer, send_as_id).await?),
+        None => None,
+    };
+    let updates = handles
+        .client
+        .invoke(&send_multi_media_request(&peer, multi_media, reply_to, send_as, silent))
+        .await?;
+    let ids = chats::sent_message_ids(updates, &random_ids);
+    if ids.is_empty() {
+        return Err(UiError::new("SEND_FAILED", "Telegram did not return the sent messages"));
     }
-
-    let sent = handles.client.send_album(peer, medias).await?;
-    let rows: Vec<MessageRow> = sent
-        .iter()
-        .flatten()
-        .map(|message| chats::message_row(message, peer_id))
-        .collect();
+    let mut rows = Vec::with_capacity(ids.len());
+    for sent in handles.client.get_messages_by_id(peer, &ids).await?.into_iter().flatten() {
+        rows.push(chats::message_row(&sent, peer_id));
+    }
     with_db(&handles.db, |conn| cache::save_messages(conn, &rows))?;
     Ok(rows)
+}
+
+/// The `messages.sendMultiMedia` request for album sends, shared by the
+/// plain and send-as paths so `silent` reaches both.
+fn send_multi_media_request(
+    peer: &PeerRef,
+    multi_media: Vec<tl::enums::InputSingleMedia>,
+    reply_to: Option<i32>,
+    send_as: Option<tl::enums::InputPeer>,
+    silent: bool,
+) -> tl::functions::messages::SendMultiMedia {
+    tl::functions::messages::SendMultiMedia {
+        silent,
+        background: false,
+        clear_draft: false,
+        noforwards: false,
+        update_stickersets_order: false,
+        invert_media: false,
+        allow_paid_floodskip: false,
+        peer: peer.into(),
+        reply_to: reply_to.map(chats::input_reply_to),
+        multi_media,
+        schedule_date: None,
+        send_as,
+        quick_reply_shortcut: None,
+        effect: None,
+        allow_paid_stars: None,
+    }
+}
+
+#[cfg(test)]
+mod silent_send_tests {
+    use super::{send_multi_media_request, tl};
+    use grammers_session::types::{PeerAuth, PeerId, PeerRef};
+
+    fn peer() -> PeerRef {
+        PeerRef {
+            id: PeerId::user(42).expect("test id in range"),
+            auth: PeerAuth::from_hash(7),
+        }
+    }
+
+    #[test]
+    fn silent_flag_reaches_the_send_multi_media_request() {
+        let request = send_multi_media_request(&peer(), Vec::new(), None, None, true);
+        assert!(request.silent, "silent send must set messages.sendMultiMedia.silent");
+
+        let request = send_multi_media_request(&peer(), Vec::new(), None, None, false);
+        assert!(!request.silent);
+    }
+
+    #[test]
+    fn send_multi_media_request_maps_reply_and_send_as() {
+        let send_as = tl::enums::InputPeer::PeerSelf;
+        let request = send_multi_media_request(&peer(), Vec::new(), Some(31), Some(send_as.clone()), true);
+        let Some(tl::enums::InputReplyTo::Message(reply)) = request.reply_to else {
+            panic!("reply_to must map to inputReplyToMessage");
+        };
+        assert_eq!(reply.reply_to_msg_id, 31);
+        assert_eq!(request.send_as, Some(send_as));
+        assert_eq!(request.multi_media, Vec::new());
+
+        let request = send_multi_media_request(&peer(), Vec::new(), None, None, false);
+        assert!(request.reply_to.is_none());
+        assert_eq!(request.send_as, None);
+    }
 }
 
 /// "seconds,width,height" of a video, as the window measured them.
@@ -1629,6 +1904,7 @@ pub async fn search_peers(tg: &Telegram, query: &str, limit: i32) -> Result<Vec<
 }
 
 /// What a bot answered to a pressed callback button.
+#[derive(serde::Serialize)]
 pub struct ButtonAnswer {
     pub message: Option<String>,
     /// Show `message` as a dialog rather than a toast.
@@ -2080,9 +2356,150 @@ pub async fn import_contact(
     })
 }
 
+/// One peer row of the sidebar stories bar: their newest story against the
+/// highest one already read on any device.
+#[derive(Clone)]
+pub struct StoriesBarEntry {
+    pub peer: i64,
+    pub name: String,
+    /// `0` when the peer has no avatar photo yet.
+    pub photo: i64,
+    /// Highest live story id; stories above `max_read_id` are unseen.
+    pub max_story_id: i32,
+    pub max_read_id: i32,
+}
+
+/// The sidebar stories bar: peers with stories, newest story first, from
+/// `stories.getAllStories`. Read state changes arrive as
+/// [`crate::updates::UiEvent::StoriesChanged`], which refetches this.
+pub async fn stories_bar(tg: &Telegram) -> Result<Vec<StoriesBarEntry>, UiError> {
+    use grammers_session::{Session, types::{PeerId, PeerInfo}};
+
+    let handles = tg.handles().await?;
+    let request = tl::functions::stories::GetAllStories {
+        next: false,
+        hidden: false,
+        state: None,
+    };
+    let tl::enums::stories::AllStories::Stories(all) = handles.client.invoke(&request).await?
+    else {
+        return Ok(Vec::new());
+    };
+    handles
+        .session
+        .cache_peers(
+            all.users
+                .iter()
+                .cloned()
+                .map(PeerInfo::from)
+                .chain(all.chats.iter().cloned().map(PeerInfo::from))
+                .collect(),
+        )
+        .await
+        .map_err(UiError::internal)?;
+
+    // Both maps are a handful of rows; a linear scan beats a HashMap here.
+    let mut rows: Vec<(StoriesBarEntry, i32)> = Vec::new();
+    for wrapped in all.peer_stories {
+        let stories = match wrapped {
+            tl::enums::PeerStories::Stories(stories) => stories,
+        };
+        let peer_id = chats::dialog_id(PeerId::from(&stories.peer));
+        let newest = stories
+            .stories
+            .iter()
+            .filter_map(|story| match story {
+                tl::enums::StoryItem::Item(item) => Some(item.date),
+                tl::enums::StoryItem::Skipped(item) => Some(item.date),
+                tl::enums::StoryItem::Deleted(_) => None,
+            })
+            .max()
+            .unwrap_or(0);
+        if newest == 0 {
+            continue;
+        }
+        let (name, photo) = match &stories.peer {
+            tl::enums::Peer::User(user_id) => all
+                .users
+                .iter()
+                .find_map(|user| match user {
+                    tl::enums::User::User(user) if user.id == user_id.user_id => {
+                        let name = [user.first_name.as_deref(), user.last_name.as_deref()]
+                            .into_iter()
+                            .flatten()
+                            .filter(|part| !part.is_empty())
+                            .collect::<Vec<_>>()
+                            .join(" ");
+                        let photo = match &user.photo {
+                            Some(tl::enums::UserProfilePhoto::Photo(photo)) => photo.photo_id,
+                            _ => 0,
+                        };
+                        Some((name, photo))
+                    }
+                    _ => None,
+                })
+                .unwrap_or_default(),
+            tl::enums::Peer::Chat(chat_id) => all
+                .chats
+                .iter()
+                .find_map(|chat| match chat {
+                    tl::enums::Chat::Chat(chat) if chat.id == chat_id.chat_id => Some((
+                        chat.title.clone(),
+                        match &chat.photo {
+                            tl::enums::ChatPhoto::Photo(photo) => photo.photo_id,
+                            _ => 0,
+                        },
+                    )),
+                    _ => None,
+                })
+                .unwrap_or_default(),
+            tl::enums::Peer::Channel(_) => all
+                .chats
+                .iter()
+                .find_map(|chat| match chat {
+                    tl::enums::Chat::Channel(channel) => Some((
+                        channel.title.clone(),
+                        match &channel.photo {
+                            tl::enums::ChatPhoto::Photo(photo) => photo.photo_id,
+                            _ => 0,
+                        },
+                    )),
+                    _ => None,
+                })
+                .unwrap_or_default(),
+        };
+        rows.push((
+            StoriesBarEntry {
+                peer: peer_id,
+                name,
+                photo,
+                max_story_id: stories.stories.iter().map(|s| s.id()).max().unwrap_or(0),
+                max_read_id: stories.max_read_id.unwrap_or(0),
+            },
+            newest,
+        ));
+    }
+    rows.sort_by(|a, b| b.1.cmp(&a.1));
+    Ok(rows.into_iter().map(|(entry, _)| entry).collect())
+}
+
 #[cfg(test)]
 mod account_contacts_tests {
-    use super::{is_valid_username, normalize_contact_phone};
+    use super::{is_valid_username, json_number, normalize_contact_phone, tl};
+
+    #[test]
+    fn reads_account_reaction_limit_from_app_config() {
+        let value = tl::types::JsonObject {
+            value: vec![tl::types::JsonObjectValue {
+                key: "reactions_user_max_premium".into(),
+                value: tl::enums::Jsonvalue::JsonNumber(tl::types::JsonNumber { value: 3.0 }),
+            }
+            .into()],
+        };
+        let value = tl::enums::Jsonvalue::JsonObject(value);
+        assert_eq!(json_number(&value, "reactions_user_max_premium"), Some(3));
+        assert_eq!(json_number(&value, "reactions_user_max_default"), None);
+    }
 
     #[test]
     fn username_validation_follows_telegram_rules() {

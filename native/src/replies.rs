@@ -7,9 +7,9 @@ use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
-use oxigram_core::chats;
-use oxigram_core::store::chats::MessageRow;
-use oxigram_core::tr;
+use rustgram_core::chats;
+use rustgram_core::store::chats::MessageRow;
+use rustgram_core::tr;
 
 use crate::{App, format, run, tg, with_app};
 
@@ -46,7 +46,7 @@ fn who(app: &App, row: &MessageRow) -> String {
 
 /// One line of `row`: its text, or what it contains ("Фото", "Файл"…).
 fn line(row: &MessageRow) -> String {
-    let masked = oxigram_core::store::chats::mask_spoilers(&row.text, &row.entities);
+    let masked = rustgram_core::store::chats::mask_spoilers(&row.text, &row.entities);
     let text = masked.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
     if !text.is_empty() {
         return text.to_owned();

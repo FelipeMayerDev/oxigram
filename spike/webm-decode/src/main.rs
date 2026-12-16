@@ -1,4 +1,4 @@
-//! THROWAWAY spike binary for the webm/VP9 decode decision (oxigram issue #7).
+//! THROWAWAY spike binary for the webm/VP9 decode decision (rustgram issue #7).
 //!
 //! Usage: webm-spike <backend> <file> [passes]
 //!   pipe      hand-rolled ffmpeg child -> rawvideo RGBA over a pipe (zero deps)

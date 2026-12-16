@@ -238,7 +238,7 @@ impl ShortcutAction {
             Self::MinimizeWindow => "Minimize window",
             Self::CloseWindow => "Close window",
             Self::CloseWindowF4 => "Close window (alternate)",
-            Self::QuitApp => "Quit Oxigram",
+            Self::QuitApp => "Quit Rustgram",
         }
     }
 

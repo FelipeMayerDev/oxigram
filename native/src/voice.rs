@@ -3,7 +3,7 @@
 use std::cell::RefCell;
 use std::time::Duration;
 
-use oxigram_core::{actions, tr};
+use rustgram_core::{actions, tr};
 
 use crate::{
     AppWindow, format, menus, messages::Compose, run, tg, ui, voice_recording,
@@ -145,6 +145,7 @@ fn send() {
                 voice.bytes,
                 voice.duration,
                 voice.waveform,
+                false,
             )
             .await
             .map_err(|err| format::error(&err))

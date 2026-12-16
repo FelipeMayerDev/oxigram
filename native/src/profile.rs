@@ -4,10 +4,10 @@
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use oxigram_core::chats::{self, PeerInfo};
+use rustgram_core::chats::{self, PeerInfo};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
-use oxigram_core::{tr, trn};
+use rustgram_core::{tr, trn};
 
 use crate::{AppWindow, ProfileEntry, ProfileLine, format, run, tg, ui, with_app};
 
@@ -261,7 +261,7 @@ fn load_photo(peer: i64, photo_id: String, generation: u64) {
 }
 
 /// What is known before the profile arrives.
-fn basic_subtitle(dialog: &oxigram_core::store::chats::DialogRow) -> String {
+fn basic_subtitle(dialog: &rustgram_core::store::chats::DialogRow) -> String {
     match dialog.kind.as_str() {
         "saved" => tr!("Saved Messages"),
         "user" if dialog.bot => tr!("bot"),

@@ -1,17 +1,17 @@
 # Maintainer: Timon2306 <https://github.com/Timon2306>
-pkgname=oxigram
+pkgname=rustgram
 pkgver=0.3.2
 pkgrel=1
 pkgdesc="Native Telegram desktop client in Rust that runs in a few MB of RAM"
 arch=('x86_64' 'aarch64')
-url="https://github.com/Timon2306/oxigram"
+url="https://github.com/FelipeMayerDev/rustgram"
 license=('MIT')
 depends=('gtk3' 'libayatana-appindicator' 'alsa-lib' 'libxkbcommon' 'fontconfig' 'dbus'
          'gstreamer' 'gst-plugins-base-libs' 'hicolor-icon-theme')
 makedepends=('cargo' 'cmake' 'pkgconf' 'xdotool' 'wayland')
 optdepends=('gst-plugins-good: more video formats'
             'gst-libav: H.264 and other common codecs for video')
-conflicts=('oxigram-bin')
+conflicts=('rustgram-bin')
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
 sha256sums=('ebc8a197228ef2d568544dfcf92a023314b8a0cefc30291fbe23c914a72c896e')
@@ -26,32 +26,32 @@ build() {
   cd "$pkgname-$pkgver"
   export RUSTUP_TOOLCHAIN=stable
   export CARGO_TARGET_DIR=target
-  cargo build --frozen --release -p oxigram-native --features gstreamer
+  cargo build --frozen --release -p rustgram-native --features gstreamer
 }
 
 check() {
   cd "$pkgname-$pkgver"
   export RUSTUP_TOOLCHAIN=stable
-  cargo test --frozen --release -p oxigram-core -p oxigram-native --features oxigram-native/gstreamer
+  cargo test --frozen --release -p rustgram-core -p rustgram-native --features rustgram-native/gstreamer
 }
 
 package() {
   cd "$pkgname-$pkgver"
-  install -Dm755 target/release/oxigram-native "$pkgdir/usr/bin/oxigram-native"
-  install -Dm644 native/icons/icon.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/oxigram-native.png"
-  install -Dm644 native/icons/128x128.png "$pkgdir/usr/share/icons/hicolor/128x128/apps/oxigram-native.png"
-  install -Dm644 native/icons/64x64.png "$pkgdir/usr/share/icons/hicolor/64x64/apps/oxigram-native.png"
-  install -Dm644 native/icons/32x32.png "$pkgdir/usr/share/icons/hicolor/32x32/apps/oxigram-native.png"
-  install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/oxigram-native.desktop" <<DESKTOP
+  install -Dm755 target/release/rustgram-native "$pkgdir/usr/bin/rustgram-native"
+  install -Dm644 native/icons/icon.png "$pkgdir/usr/share/icons/hicolor/512x512/apps/rustgram-native.png"
+  install -Dm644 native/icons/128x128.png "$pkgdir/usr/share/icons/hicolor/128x128/apps/rustgram-native.png"
+  install -Dm644 native/icons/64x64.png "$pkgdir/usr/share/icons/hicolor/64x64/apps/rustgram-native.png"
+  install -Dm644 native/icons/32x32.png "$pkgdir/usr/share/icons/hicolor/32x32/apps/rustgram-native.png"
+  install -Dm644 /dev/stdin "$pkgdir/usr/share/applications/rustgram-native.desktop" <<DESKTOP
 [Desktop Entry]
-Name=Oxigram
+Name=Rustgram
 Comment=Telegram client with a native window
-Exec=oxigram-native
-Icon=oxigram-native
+Exec=rustgram-native
+Icon=rustgram-native
 Terminal=false
 Type=Application
 Categories=Network;InstantMessaging;
-StartupWMClass=oxigram-native
+StartupWMClass=rustgram-native
 DESKTOP
   install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }

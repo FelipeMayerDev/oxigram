@@ -2,8 +2,8 @@
 //! dialog, callbacks answered by the bot (a toast, or a dialog for alerts),
 //! copy buttons, profile buttons. The rest works only in Telegram's apps.
 
-use oxigram_core::actions;
-use oxigram_core::store::chats::{InlineButton, MessageRow};
+use rustgram_core::actions;
+use rustgram_core::store::chats::{InlineButton, MessageRow};
 use slint::{ModelRc, VecModel};
 
 use crate::{AppWindow, ButtonRow, KeyButton, format, run, tg, ui, with_app};
@@ -53,7 +53,7 @@ fn press(id: i32, row: i32, col: i32) {
             if let Some(ui) = ui() {
                 ui.invoke_copy_text(b.value.into());
             }
-            crate::menus::toast(oxigram_core::tr!("Copied"));
+            crate::menus::toast(rustgram_core::tr!("Copied"));
         }
         "user" => {
             if let Ok(user) = b.value.parse::<i64>() {
@@ -78,6 +78,6 @@ fn press(id: i32, row: i32, col: i32) {
                 Err(err) => crate::menus::toast(format::error(&err)),
             });
         }
-        _ => crate::menus::toast(oxigram_core::tr!("This button works only in the Telegram app")),
+        _ => crate::menus::toast(rustgram_core::tr!("This button works only in the Telegram app")),
     }
 }

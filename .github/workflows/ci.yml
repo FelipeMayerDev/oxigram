@@ -5,7 +5,7 @@ name: CI
 on:
   workflow_dispatch:
 
-# Read-only token, and no secrets anywhere: Oxigram ships without API keys.
+# Read-only token, and no secrets anywhere: Rustgram ships without API keys.
 permissions:
   contents: read
 
@@ -55,7 +55,7 @@ jobs:
           workspaces: .
 
       - name: Tests
-        run: cargo test -p oxigram-core -p oxigram-native ${{ matrix.features }}
+        run: cargo test -p rustgram-core -p rustgram-native ${{ matrix.features }}
 
       - name: Build
-        run: cargo build --release -p oxigram-native ${{ matrix.features }}
+        run: cargo build --release -p rustgram-native ${{ matrix.features }}

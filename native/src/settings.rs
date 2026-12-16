@@ -5,7 +5,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use oxigram_core::tr;
+use rustgram_core::tr;
 use serde::{Deserialize, Serialize};
 use slint::platform::WindowEvent;
 use slint::winit_030::WinitWindowAccessor;
@@ -150,7 +150,7 @@ impl Settings {
             ("prefetchChats", tr!("Preload top chats"), tr!("The top ten chats open at once, without waiting for the network.")),
             ("gpuRender", tr!("GPU rendering"), tr!("Smoother scrolling and colour emoji, but the OpenGL driver adds about 75 MB of RAM. Applies after a restart.")),
             ("muteAll", tr!("Turn off all notifications"), tr!("System notifications about new messages are not shown.")),
-            ("autostart", tr!("Start with the system"), tr!("Oxigram starts when you sign in to the system and waits in the tray; the window does not open.")),
+            ("autostart", tr!("Start with the system"), tr!("Rustgram starts when you sign in to the system and waits in the tray; the window does not open.")),
             ("lightTheme", tr!("Light theme"), tr!("A light look instead of the dark one.")),
             ("autoUpdate", tr!("Check for updates automatically"), tr!("Once a day, one request to GitHub, through the proxy if one is set.")),
         ];
@@ -181,7 +181,7 @@ fn group(key: &str) -> &'static str {
 pub fn language_label(setting: &str) -> String {
     match crate::i18n::LANGUAGES.iter().find(|(code, _)| *code == setting) {
         Some((_, name)) => (*name).to_owned(),
-        None => oxigram_core::tr!("As in the system"),
+        None => rustgram_core::tr!("As in the system"),
     }
 }
 
@@ -420,7 +420,7 @@ mod tests {
     use super::*;
 
     fn temp(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("oxigram-settings-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("rustgram-settings-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir

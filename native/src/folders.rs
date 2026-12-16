@@ -4,9 +4,9 @@
 
 use std::cell::RefCell;
 
-use oxigram_core::chats::{self, Folder};
-use oxigram_core::store::chats::DialogRow;
-use oxigram_core::tr;
+use rustgram_core::chats::{self, Folder};
+use rustgram_core::store::chats::DialogRow;
+use rustgram_core::tr;
 use slint::{ModelRc, VecModel};
 
 use crate::{AppWindow, FolderTab, run, tg, ui, with_app};
@@ -193,6 +193,8 @@ mod tests {
             bot: false,
             presence: None,
             can_post: true,
+            can_send_text: true,
+            can_send_media: true,
         }
     }
 

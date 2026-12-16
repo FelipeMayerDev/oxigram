@@ -7,10 +7,10 @@ use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use oxigram_core::actions::{self, FoundChat, FoundMessage};
-use oxigram_core::chats;
-use oxigram_core::store::chats::{DialogRow, MessageRow};
-use oxigram_core::{tr, trn};
+use rustgram_core::actions::{self, FoundChat, FoundMessage};
+use rustgram_core::chats;
+use rustgram_core::store::chats::{DialogRow, MessageRow};
+use rustgram_core::{tr, trn};
 use slint::{Model, ModelRc, SharedString, VecModel};
 
 use crate::{App, AppWindow, DialogItem, SearchHit, format, request_avatar, run, tg, with_app};
@@ -182,7 +182,7 @@ pub fn wire(ui: &AppWindow) {
 /// One line of a message for lists: the text on a single line, or what
 /// stands in for its content.
 fn snippet(m: &MessageRow) -> String {
-    let masked = oxigram_core::store::chats::mask_spoilers(&m.text, &m.entities);
+    let masked = rustgram_core::store::chats::mask_spoilers(&m.text, &m.entities);
     let flat = masked.split_whitespace().collect::<Vec<_>>().join(" ");
     if flat.is_empty() {
         return format::kind_label(&m.kind).unwrap_or_else(|| tr!("Attachment"));
@@ -482,6 +482,8 @@ fn stranger_row(id: i64, kind: &str, title: &str, photo_id: Option<String>) -> D
         bot: false,
         presence: None,
         can_post: kind != "channel",
+        can_send_text: kind != "channel",
+        can_send_media: kind != "channel",
     }
 }
 
@@ -569,7 +571,7 @@ fn show_found(app: &mut App, messages: Vec<FoundMessage>, total: usize, chats: V
 #[cfg(test)]
 mod tests {
     use super::{found_line, username_of};
-    use oxigram_core::actions::FoundChat;
+    use rustgram_core::actions::FoundChat;
 
     #[test]
     fn found_lines() {

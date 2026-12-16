@@ -850,6 +850,47 @@ mod tests {
     use super::*;
     use crate::store;
 
+    /// The UI opens its own connection for the synchronous first page while
+    /// the worker keeps writing: WAL must let both run without BUSY errors
+    /// and the reader must see committed rows (issue #174 chat-open path).
+    #[test]
+    fn ui_sync_read_runs_while_worker_writes() {
+        let dir = std::env::temp_dir().join(format!("oxigram-concurrent-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("rustgram.db");
+        {
+            let db = store::open(&path).unwrap();
+            let mut conn = db.lock().unwrap();
+            let mut row = message(1);
+            row.peer_id = 42;
+            save_messages(&mut conn, &[row]).unwrap();
+        }
+        let reader = store::open(&path).unwrap();
+        let writer = store::open(&path).unwrap();
+
+        let writer_handle = std::thread::spawn(move || {
+            let mut conn = writer.lock().unwrap();
+            for id in 2..60 {
+                let mut row = message(id);
+                row.peer_id = 42;
+                save_messages(&mut conn, &[row]).unwrap();
+                std::thread::sleep(std::time::Duration::from_micros(200));
+            }
+        });
+        for _ in 0..40 {
+            let rows = load_messages(&reader.lock().unwrap(), 42, None, 50)
+                .map_err(|error| panic!("reader hit {error}"))
+                .unwrap();
+            assert!(!rows.is_empty());
+            assert!(rows.iter().all(|row| row.peer_id == 42));
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+        writer_handle.join().unwrap();
+        drop(reader);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn read_marker_never_lowers_and_saved_is_always_read() {
         let mut old = dialog(1, "a");

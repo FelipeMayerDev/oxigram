@@ -31198,6 +31198,26 @@ impl CacheChat {
                 }
             }
         });
+        if drawer_row(
+            ui,
+            "cm-info",
+            Icon::Info,
+            if dialog.kind == "group" || dialog.kind == "supergroup" {
+                "Ver informações do grupo"
+            } else {
+                "Ver informações"
+            },
+            true,
+            None,
+            false,
+            1.0,
+            None,
+        )
+        .clicked()
+        {
+            self.info_open = true;
+            ui.close();
+        }
         if dialog.muted {
             if drawer_row(
                 ui,
@@ -31261,24 +31281,6 @@ impl CacheChat {
                 ui.close();
             }
         }
-        if drawer_row(
-            ui,
-            "cm-search",
-            Icon::Search,
-            "Buscar",
-            connected,
-            None,
-            false,
-            1.0,
-            None,
-        )
-        .clicked()
-        {
-            self.search_open = true;
-            self.message_search_focus = true;
-            ui.close();
-        }
-        ui.separator();
         if dialog.kind != "channel" {
             let clear = drawer_row(
                 ui,

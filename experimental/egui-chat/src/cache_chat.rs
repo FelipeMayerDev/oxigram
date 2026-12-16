@@ -7987,6 +7987,17 @@ fn online_worker(
                     sink.publish(Update::Discussion { peer, result });
                 });
             }
+                    // An RPC failure must NOT read as "all deleted": publish no
+                    // missing ids so the repair retries another frame.
+                    let rows = online::messages_by_id(&telegram, peer, &ids).await;
+                    let rows = match rows {
+                        Ok(rows) => rows,
+                        Err(error) => {
+                            eprintln!("[check-deleted] erro ({error:?}); ids={ids:?}");
+                            sink.publish(Update::CheckedDeleted { peer, found: Vec::new(), missing: Vec::new() });
+                            return;
+                        }
+                    };
             Request::DiscussionRoot { peer, id } => {
                 let sink = sink.clone();
                 let telegram = telegram.clone();
@@ -33116,13 +33127,17 @@ impl CacheChat {
                         ui.separator();
                         let heading = if group_members.is_some() {
                             peer_info_members.map_or_else(
-                                || "Membros".to_owned(),
-                                |count| format!("Membros ({count})"),
+                                || "MEMBROS".to_owned(),
+                                |count| format!("{count} MEMBROS"),
                             )
                         } else {
-                            "Membros".to_owned()
+                            "MEMBROS".to_owned()
                         };
-                        ui.label(heading);
+                        ui.label(
+                            egui::RichText::new(heading)
+                                .size(12.0)
+                                .color(colors.dialogs_name_fg),
+                        );
                         if let Some(members) = group_members.as_ref() {
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.member_search)

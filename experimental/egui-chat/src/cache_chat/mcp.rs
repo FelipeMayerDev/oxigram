@@ -313,17 +313,28 @@ impl Call {
 
 // UI state stays on the egui thread. Telegram calls go to the existing worker.
 pub(super) fn dispatch(app: &mut super::CacheChat, ctx: &egui::Context) {
-    let Some(call) = app.mcp.as_ref().and_then(|s| s.pending.try_recv().ok()) else {
-        return;
-    };
-    if call.created.elapsed() >= WAIT || app.signing_out {
-        return;
-    }
-    if is_local(call.params["name"].as_str().unwrap_or_default()) {
-        let result = local(app, ctx, &call.params, call.write);
-        let _ = call.reply.send(content(result));
-    } else {
-        let _ = app.request.send(Request::Mcp(call));
+    // Drain every queued call each frame; handing out one per repaint turned
+    // bursts into frame-paced serial round trips.
+    loop {
+        // Scoped borrow: released before `local` re-borrows `app` mutably.
+        let call = {
+            let Some(server) = app.mcp.as_ref() else {
+                return;
+            };
+            server.pending.try_recv().ok()
+        };
+        let Some(call) = call else {
+            return;
+        };
+        if call.created.elapsed() >= WAIT || app.signing_out {
+            continue;
+        }
+        if is_local(call.params["name"].as_str().unwrap_or_default()) {
+            let result = local(app, ctx, &call.params, call.write);
+            let _ = call.reply.send(content(result));
+        } else {
+            let _ = app.request.send(Request::Mcp(call));
+        }
     }
 }
 

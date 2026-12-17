@@ -177,6 +177,9 @@ pub struct Palette {
     /// Translucent gray unread pill — mentions use `dialogs_unread_bg`.
     #[serde(deserialize_with = "color")]
     pub dialogs_unread_bg_soft: Color32,
+    /// tdesktop `dialogsUnreadBgMuted`: gray pill behind muted counters.
+    #[serde(deserialize_with = "color")]
+    pub dialogs_unread_bg_muted: Color32,
     /// #1D2B3A — egui-only.
     #[serde(deserialize_with = "color")]
     pub fab_bg: Color32,
@@ -736,6 +739,7 @@ pub const DEFAULT_THEME: Theme = Theme {
         msg_service_bg: Color32::from_rgba_unmultiplied_const(0x21, 0x30, 0x40, 0xD5),
         dialogs_unread_bg: Color32::from_rgb(0x40, 0x82, 0xBC),
         dialogs_unread_bg_soft: Color32::from_rgba_unmultiplied_const(0x70, 0x75, 0x79, 0x66),
+        dialogs_unread_bg_muted: Color32::from_rgb(0x3E, 0x54, 0x6A),
         fab_bg: Color32::from_rgb(0x1D, 0x2B, 0x3A),
         fab_hover: Color32::from_rgb(0x24, 0x34, 0x46),
         fab_fg: Color32::from_rgb(0xAD, 0xB4, 0xBA),
@@ -986,6 +990,7 @@ pub const LIGHT_THEME: Theme = Theme {
         msg_service_bg: Color32::from_rgba_unmultiplied_const(0x4A, 0x6E, 0x92, 0x99),
         dialogs_unread_bg: Color32::from_rgb(0x42, 0x9A, 0xED),
         dialogs_unread_bg_soft: Color32::from_rgba_unmultiplied_const(0x70, 0x75, 0x79, 0x33),
+        dialogs_unread_bg_muted: Color32::from_rgb(0xBB, 0xBB, 0xBB),
         fab_bg: Color32::from_rgb(0xFF, 0xFF, 0xFF),
         fab_hover: Color32::from_rgb(0xF1, 0xF3, 0xF5),
         fab_fg: Color32::from_rgb(0x99, 0x99, 0x99),

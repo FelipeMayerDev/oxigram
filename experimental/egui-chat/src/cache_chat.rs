@@ -32198,19 +32198,24 @@ impl CacheChat {
                 appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_NAME),
                 colors.window_fg,
             );
-            if let Some(last) = self
-                .dialogs
-                .iter()
-                .filter(|row| row.archived)
-                .max_by_key(|row| row.last_date)
-            {
-                list_line(
+            // tdesktop lists the archived chats by recency, unread ones highlighted.
+            let mut archived: Vec<_> = self.dialogs.iter().filter(|row| row.archived).collect();
+            archived.sort_by_key(|row| std::cmp::Reverse(row.last_date));
+            let font = appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_PREVIEW);
+            let mut parts = Vec::new();
+            for (i, row) in archived.iter().take(12).enumerate() {
+                if i > 0 {
+                    parts.push((", ", font.clone(), colors.dialogs_text_fg));
+                }
+                let color = if row.unread > 0 { colors.window_fg } else { colors.dialogs_text_fg };
+                parts.push((dialog_title(row), font.clone(), color));
+            }
+            if !parts.is_empty() {
+                list_line_parts(
                     ui,
                     rect.left_top() + vec2(metrics.dialog_name_left, metrics.dialog_preview_top),
                     rect.width() - metrics.dialog_name_left - 44.0,
-                    dialog_title(last),
-                    appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_PREVIEW),
-                    colors.dialogs_text_fg,
+                    &parts,
                 );
             }
             let unread = crate::rich_text::archived_badge_count(
@@ -32366,8 +32371,30 @@ impl CacheChat {
                     );
                         let mut status_right =
                             rect.right() - metrics.dialog_right_padding - date_width - 4.0;
-                    let status_icons = usize::from(row.pinned) + usize::from(row.muted);
-                    for (shown, icon) in [(row.pinned, Icon::Pin), (row.muted, Icon::Mute)] {
+                    // tdesktop paints the sent/read ticks on the name line, just
+                    // left of the date (`dialogsSendStateSkip`).
+                    let ticks = if row.last_outgoing { 15.0 } else { 0.0 };
+                    if row.last_outgoing {
+                        let read = row.last_id <= row.read_outbox_limit();
+                        appearance::draw_checkmarks(
+                            &p,
+                            pos2(
+                                status_right - 2.0,
+                                rect.top() + metrics.dialog_date_top + 8.0,
+                            ),
+                            read,
+                            if active {
+                                colors.window_fg
+                            } else if read {
+                                colors.window_active_text_fg
+                            } else {
+                                colors.msg_out_date_fg
+                            },
+                        );
+                        status_right -= ticks;
+                    }
+                    let status_icons = usize::from(row.muted);
+                    for (shown, icon) in [(row.muted, Icon::Mute)] {
                         if shown {
                             crate::icons::draw(
                                 &p,
@@ -32385,7 +32412,7 @@ impl CacheChat {
                         let left = rect.left_top()
                             + vec2(metrics.dialog_name_left, metrics.dialog_name_top);
                         let name_width =
-                            rect.right() - left.x - date_width - 18.0 - status_icons as f32 * 15.0;
+                            rect.right() - left.x - date_width - 18.0 - ticks - status_icons as f32 * 15.0;
                     let title_icon = if row.bot {
                         Some(Icon::Bot)
                     } else if matches!(row.kind.as_str(), "group" | "supergroup")
@@ -32487,8 +32514,9 @@ impl CacheChat {
                     } else {
                         0.0
                     };
-                    // Own last messages carry the sent/read ticks before any counter.
-                    let ticks = if row.last_outgoing { 18.0 } else { 0.0 };
+                    // tdesktop: a pinned chat without counters shows the pin where the badge goes.
+                    let pin_slot = row.pinned && badges == 0.0;
+                    let badges = if pin_slot { 16.0 } else { badges };
                     let preview_font = appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_PREVIEW);
                     let preview_color = if typing_preview.is_some() {
                         colors.window_active_text_fg
@@ -32529,10 +32557,11 @@ impl CacheChat {
                                 line.push((
                                     format!("{sender}: "),
                                     preview_font.clone(),
-                                    if row.last_outgoing {
+                                    // tdesktop `dialogsTextFgService`: one accent for every "Name:" prefix.
+                                    if active || typing_preview.is_some() {
                                         preview_color
                                     } else {
-                                        appearance::sender_name_color(&colors, sender)
+                                        colors.window_active_text_fg
                                     },
                                 ));
                             }
@@ -32561,7 +32590,7 @@ impl CacheChat {
                     list_line_parts(
                         ui,
                         preview_origin,
-                        rect.right() - left.x - badges - ticks - metrics.dialog_right_padding,
+                        rect.right() - left.x - badges - metrics.dialog_right_padding,
                         &line,
                     );
                     if let Some(texture) = preview_thumb.as_ref() {
@@ -32578,20 +32607,16 @@ impl CacheChat {
                         );
                         paint_preview_thumb(ui, texture, thumb);
                     }
-                    if row.last_outgoing {
-                        let read = row.last_id <= row.read_outbox_limit();
-                        appearance::draw_checkmarks(
+                    if pin_slot {
+                        crate::icons::draw(
                             &p,
                             pos2(
-                                rect.right() - metrics.dialog_right_padding - badges - 9.0,
+                                rect.right() - metrics.dialog_right_padding - 7.0,
                                 rect.top() + metrics.dialog_badge_top,
                             ),
-                            read,
-                            if read {
-                                colors.window_active_text_fg
-                            } else {
-                                colors.msg_out_date_fg
-                            },
+                            Icon::Pin,
+                            14.0,
+                            if active { colors.window_fg } else { colors.dialogs_text_fg },
                         );
                     }
                     if mentions {

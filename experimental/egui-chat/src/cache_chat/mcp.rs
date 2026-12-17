@@ -193,7 +193,7 @@ impl Server {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
                             backlog.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                            let _ = serve(&mut stream, &key, &tx, &flag, write, &ctx, &backlog);
+                            let _ = serve(&mut stream, &key, &tx, &flag, write, &ctx);
                             backlog.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
                         }
                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
@@ -221,7 +221,6 @@ fn serve(
     active: &tokio::sync::watch::Receiver<()>,
     write: bool,
     ctx: &egui::Context,
-    backlog: &std::sync::Arc<std::sync::atomic::AtomicUsize>,
 ) -> io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(3)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;

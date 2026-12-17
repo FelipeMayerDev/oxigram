@@ -147,8 +147,8 @@ pub fn badge(p: &egui::Painter, right: f32, center_y: f32, count: i32, muted: bo
         vec2(width, theme::BADGE_HEIGHT),
     );
     let (bg, fg) = if muted {
-        // tdesktop: muted chats fade the count, no pill background.
-        (Color32::TRANSPARENT, theme.colors.dialogs_text_fg)
+        // tdesktop `dialogsUnreadBgMuted`: gray pill, same white count.
+        (theme.colors.dialogs_unread_bg_muted, Color32::WHITE)
     } else {
         (theme.colors.dialogs_unread_bg, Color32::WHITE)
     };

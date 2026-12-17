@@ -2579,7 +2579,14 @@ impl Bubble {
         } else if standalone_media {
             media
         } else {
-            let mut h = pad_y + if classic_media_at_top { 0.0 } else { pad_y };
+            // tdesktop: an uncaptioned photo under a name/reply runs to the
+            // bubble bottom — no bottom padding strip.
+            let classic_media_at_bottom = classic_aspect_media
+                && body.is_none()
+                && reactions.is_empty()
+                && preview.is_empty();
+            let mut h = pad_y
+                + if classic_media_at_top || classic_media_at_bottom { 0.0 } else { pad_y };
             if let Some(f) = &forward {
                 h += f.size().y + 3.0;
             }
@@ -2592,7 +2599,14 @@ impl Bubble {
                 h += 5.0;
             }
             if media > 0.0 && preview.is_empty() {
-                h += media + if body.is_some() { 6.0 } else { 4.0 };
+                h += media
+                    + if body.is_some() {
+                        6.0
+                    } else if classic_media_at_bottom {
+                        0.0
+                    } else {
+                        4.0
+                    };
             }
             if document_card.is_some() {
                 h += DocumentCard::HEIGHT + if body.is_some() { 6.0 } else { 4.0 };
@@ -3464,6 +3478,15 @@ impl Bubble {
                                 sw: 0,
                                 se: 0,
                             },
+                        )
+                    } else if classic_aspect_media
+                        && self.body.is_none()
+                        && self.reactions.is_empty()
+                        && media_width >= rect.width() - 0.5
+                    {
+                        (
+                            area,
+                            CornerRadius { nw: 0, ne: 0, sw: corners.sw, se: corners.se },
                         )
                     } else if classic_aspect_media {
                         (area, CornerRadius::same(8))
@@ -4795,6 +4818,28 @@ mod tests {
         ];
         assert_eq!(super::reaction_rows(&reactions, 190.0), 1);
         assert_eq!(super::reaction_rows(&reactions, 158.0), 2);
+    }
+
+    #[test]
+    fn classic_uncaptioned_group_photo_runs_to_the_bubble_bottom() {
+        // tdesktop: name on top, photo flush to the bubble bottom — no strip.
+        let ctx = egui::Context::default();
+        let theme = theme::DEFAULT_THEME;
+        appearance::apply_theme(&ctx, theme);
+        let mut message = test_message(1, false, 71, "Caduzito", "");
+        message.kind = "photo".into();
+        message.image_w = 1280;
+        message.image_h = 720;
+        let rows = [message];
+        let _ = ctx.run_ui(egui::RawInput::default(), |ui| {
+            let bubble = Bubble::measure(
+                ui, &rows, 0, 420.0, true, false, false, theme, 1.0, true, None, None,
+                &Default::default(),
+            );
+            let sender = bubble.sender.as_ref().expect("group photo shows the name").size().y;
+            assert!(bubble.media > 0.0);
+            assert_eq!(bubble.height, bubble.pad_y + sender + 3.0 + bubble.media);
+        });
     }
 
     #[test]

@@ -11943,6 +11943,9 @@ pub struct CacheChat {
     layout_message_text_size: crate::layout::MessageTextSize,
     layout_large_emoji: bool,
     reply_highlight: Option<(MediaKey, Instant)>,
+    /// Row whose hover area has been continuously hovered; the reply chip and
+    /// quick reactions only appear after this delay, like tdesktop's ~1s.
+    hover_overlay_since: Option<(MediaKey, Instant)>,
     /// Reply targets kept while another chat is open.
     pending_replies: HashMap<i64, i32>,
     /// Live messages that arrived this session, animating their entrance.
@@ -12930,6 +12933,7 @@ impl CacheChat {
             layout_message_text_size: crate::layout::MessageTextSize::Normal,
             layout_large_emoji: false,
             reply_highlight: None,
+            hover_overlay_since: None,
             pending_replies: HashMap::new(),
             entry_anim: HashMap::new(),
             pending_jump: None,
@@ -36240,6 +36244,28 @@ impl CacheChat {
                         .interact_pos()
                         .is_some_and(|pointer| overlay_hover_area.contains(pointer))
                 });
+                // tdesktop shows the reply chip and quick reactions only after
+                // the pointer rests on the message (~1s); instant overlays
+                // flash on pass-through cursor moves. The timer key also
+                // gates the widgets: they cannot appear in the same frame the
+                // pointer arrives, so a click can never race their creation.
+                const HOVER_OVERLAY_DELAY: Duration = Duration::from_millis(800);
+                if line_hovered {
+                    let started = match self.hover_overlay_since {
+                        Some((k, at)) if k == key => at,
+                        _ => Instant::now(),
+                    };
+                    self.hover_overlay_since = Some((key, started));
+                } else if self
+                    .hover_overlay_since
+                    .is_some_and(|(k, _)| k == key)
+                {
+                    self.hover_overlay_since = None;
+                }
+                let line_hovered = self.hover_overlay_since.is_some_and(|(k, at)| {
+                    k == key
+                        && at.elapsed() >= HOVER_OVERLAY_DELAY
+                });
                 if !selection_mode && self.connected {
                     let progress = ui.ctx().animate_value_with_time(
                         ui.scope_id().with((key, "hover-overlay")),
@@ -36288,7 +36314,9 @@ impl CacheChat {
                         }
 
                         let emojis = ["❤", "🔥", "🗿", "😎", "👻", "👍"];
-                        let bar_size = vec2(emojis.len() as f32 * 30.0, 30.0);
+                        // tdesktop's quick-reaction bar is smaller than our
+                        // first pass: 24px cells, 14pt glyphs.
+                        let bar_size = vec2(emojis.len() as f32 * 24.0, 24.0);
                         let bar_rect = Rect::from_min_size(
                             pos2(
                                 bounds.right() - bar_size.x,
@@ -36307,7 +36335,7 @@ impl CacheChat {
                                     bar_rect.left() + emoji_index as f32 * 30.0,
                                     bar_rect.top(),
                                 ),
-                                vec2(30.0, 30.0),
+                                vec2(24.0, 24.0),
                             );
                             let cell = ui.interact(
                                 cell,
@@ -36326,7 +36354,7 @@ impl CacheChat {
                                 cell.rect.center(),
                                 Align2::CENTER_CENTER,
                                 *emoji,
-                                egui::FontId::proportional(16.0),
+                                egui::FontId::proportional(14.0),
                                 colors.window_fg.gamma_multiply(fade),
                             );
                             if cell.clicked() {

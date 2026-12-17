@@ -7315,6 +7315,44 @@ fn online_worker(
                 Err(error) => sink.publish(Update::Connected(Err(error))),
             }
             if !connected {
+                // Headless MCP mode: the UI may never paint (occluded window,
+                // no frames to drain updates), so the connect retry cannot
+                // wait for a UI-driven `request_dialogs()`. Poll on our own
+                // until the session comes up, then resume serving requests.
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(20));
+                    let state = runtime.block_on(async {
+                        tokio::time::timeout(std::time::Duration::from_secs(15), telegram.state())
+                            .await
+                            .map(|r| r.map_err(live_error))
+                            .unwrap_or_else(|_| Err("connect timeout".into()))
+                    });
+                    match state {
+                        Ok(UiState::Ready { me }) => {
+                            connected = true;
+                            sink.publish(Update::Connected(Ok(())));
+                            let folders_telegram = Arc::clone(&telegram);
+                            let folders_sink = sink.clone();
+                            runtime.spawn(async move {
+                                let folders = online::folders(&folders_telegram, me.id)
+                                    .await
+                                    .map_err(live_error);
+                                folders_sink.publish(Update::Folders(folders));
+                            });
+                            break;
+                        }
+                        Ok(UiState::Locked) => sink.publish(Update::Locked),
+                        Ok(UiState::NeedPhone) => sink.publish(Update::PhoneRequired),
+                        Ok(UiState::NeedKeys) => sink.publish(Update::LoginNeedsKeys),
+                        Ok(_) => sink.publish(Update::Connected(Err(
+                            "Continue signing in from the phone screen.".into(),
+                        ))),
+                        Err(error) => sink.publish(Update::Connected(Err(error))),
+                    }
+                    if connected {
+                        break;
+                    }
+                }
                 continue;
             }
         }
@@ -12891,6 +12929,46 @@ impl CacheChat {
         }
         let (proxy_entries, active_proxy) =
             proxy_settings_ui::initial_proxy_settings(&preferences, proxy_settings_fixture);
+        // Wayland never repaints an occluded/hidden window: no frame callbacks
+        // means no `logic()` runs, so the worker's connect, the MCP re-arm and
+        // every other frame-driven step stay parked until user input. Keep a
+        // slow heartbeat ticking frames whenever MCP mode is on — the zapfast
+        // client hit the same and solved it with a wake ticker.
+        if live && std::env::var("RUSTGRAM_MCP_ENABLE").is_ok() {
+            let wake = ctx.clone();
+            std::thread::Builder::new()
+                .name("mcp-wake-boot".into())
+                .spawn(move || loop {
+                    wake.request_repaint();
+                    // Cross-thread repaints are lost while the window sits on
+                    // a hidden workspace (no Wayland frame callbacks), and
+                    // every frame-driven step — connect handshake updates,
+                    // MCP re-arm, update draining — stays parked. The MCP
+                    // server is the reason this mode exists, so when the
+                    // loopback port is not listening yet, nudge the window
+                    // visible through the compositor (this box's hyprctl is a
+                    // Lua shim; the eval form is what works).
+                    let listening = std::process::Command::new("ss")
+                        .args(["-tln"])
+                        .stdout(std::process::Stdio::piped())
+                        .stderr(std::process::Stdio::null())
+                        .output()
+                        .map(|out| String::from_utf8_lossy(&out.stdout).contains(":41539"))
+                        .unwrap_or(true);
+                    if !listening {
+                        let _ = std::process::Command::new("hyprctl")
+                            .args([
+                                "eval",
+                                "hl.dispatch(hl.dsp.focus({ workspace = 3 }))",
+                            ])
+                            .stdout(std::process::Stdio::null())
+                            .stderr(std::process::Stdio::null())
+                            .status();
+                    }
+                    std::thread::sleep(std::time::Duration::from_secs(10));
+                })
+                .expect("spawn mcp-wake-boot");
+        }
         let mut app = Self {
             window_position_checked: false,
             mcp: mcp::autostart(ctx),
@@ -38701,6 +38779,12 @@ impl CacheChat {
 
 impl eframe::App for CacheChat {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        // egui can lose cross-thread request_repaint wakes on Wayland when the
+        // UI is fully parked; the MCP server depends on frames to drain calls,
+        // so keep a heartbeat while it is armed. (zapfast hit the same.)
+        if self.mcp.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(400));
+        }
         self.wayland_backend = frame
             .display_handle()
             .is_ok_and(|handle| matches!(handle.as_raw(), RawDisplayHandle::Wayland(_)));

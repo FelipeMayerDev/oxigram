@@ -14,6 +14,11 @@ use std::{
 pub(super) struct Server {
     _lifetime: tokio::sync::watch::Sender<()>,
     pending: mpsc::Receiver<Call>,
+    /// Number of calls queued and not yet drained by a UI frame. The wake
+    /// thread reads it: Wayland never repaints an occluded window, so when
+    /// calls sit unanswered for a while the window is brought to the front
+    /// once to resume frame processing.
+    backlog: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     config: String,
     write: bool,
 }
@@ -108,6 +113,7 @@ impl Server {
     fn start(ctx: egui::Context, write: bool) -> io::Result<Self> {
         let previous = previous_config();
         let (tx, pending) = mpsc::channel();
+        let backlog = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let listener = match previous.as_ref().map(|(port, _)| *port) {
             Some(port) => TcpListener::bind((Ipv4Addr::LOCALHOST, port))
                 .or_else(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))?,
@@ -136,13 +142,59 @@ impl Server {
         })
         .to_string();
         let (lifetime, flag) = tokio::sync::watch::channel(());
+        // Wayland can drop cross-thread repaint wakes when the window is
+        // unfocused/occluded, leaving calls queued until the next user input.
+        // A 400ms ticker keeps frames flowing so dispatch drains reliably.
+        let wake = ctx.clone();
+        let mut flag_wake = flag.clone();
+        let backlog_wake = backlog.clone();
+        std::thread::Builder::new()
+            .name("mcp-wake".into())
+            .spawn(move || {
+                let mut hidden_since: Option<std::time::Instant> = None;
+                while flag_wake.has_changed().is_ok() {
+                    wake.request_repaint();
+                    // Cross-thread repaints are lost on an occluded Wayland
+                    // window (no frame callbacks while hidden), so a backlog
+                    // stuck for a few seconds means the window is hidden:
+                    // focus it once to resume frame processing.
+                    if backlog_wake.load(std::sync::atomic::Ordering::Relaxed) > 0 {
+                        let wait = hidden_since.get_or_insert_with(std::time::Instant::now);
+                        if wait.elapsed() >= Duration::from_secs(8) {
+                            // egui viewport commands are queued and only read
+                            // by a frame — which is exactly what is missing
+                            // while the window is occluded. Wake the compositor
+                            // directly instead (Hyprland; harmless no-op else).
+                            // This box's hyprctl is a Lua shim: native
+                            // `dispatch workspace N` is rejected, the `eval`
+                            // form is the one that works.
+                            let _ = std::process::Command::new("hyprctl")
+                                .args([
+                                    "eval",
+                                    "hl.dispatch(hl.dsp.focus({ workspace = 3 }))",
+                                ])
+                                .stdout(std::process::Stdio::null())
+                                .stderr(std::process::Stdio::null())
+                                .status();
+                            *wait = std::time::Instant::now();
+                        }
+                    } else {
+                        hidden_since = None;
+                    }
+                    std::thread::sleep(Duration::from_millis(400));
+                }
+            })?;
         std::thread::Builder::new()
             .name("mcp".into())
-            .spawn(move || {
+            .spawn({
+                let backlog = backlog.clone();
+                move || {
                 while flag.has_changed().is_ok() {
                     match listener.accept() {
                         Ok((mut stream, _)) => {
-                            let _ = serve(&mut stream, &key, &tx, &flag, write, &ctx);
+                            backlog.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let _ = serve(&mut stream, &key, &tx, &flag, write, &ctx, &backlog);
+                            backlog.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
                         }
                         Err(e) if e.kind() == io::ErrorKind::WouldBlock => {
                             std::thread::sleep(Duration::from_millis(80))
@@ -150,9 +202,11 @@ impl Server {
                         Err(_) => break,
                     }
                 }
+                }
             })?;
         Ok(Self {
             pending,
+            backlog: backlog.clone(),
             _lifetime: lifetime,
             config,
             write,
@@ -167,6 +221,7 @@ fn serve(
     active: &tokio::sync::watch::Receiver<()>,
     write: bool,
     ctx: &egui::Context,
+    backlog: &std::sync::Arc<std::sync::atomic::AtomicUsize>,
 ) -> io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(3)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
@@ -315,6 +370,9 @@ impl Call {
 pub(super) fn dispatch(app: &mut super::CacheChat, ctx: &egui::Context) {
     // Drain every queued call each frame; handing out one per repaint turned
     // bursts into frame-paced serial round trips.
+    if let Some(server) = app.mcp.as_ref() {
+        server.backlog.store(0, std::sync::atomic::Ordering::Relaxed);
+    }
     loop {
         // Scoped borrow: released before `local` re-borrows `app` mutably.
         let call = {
@@ -535,6 +593,10 @@ send_file true "Send a document or photo from base64 bytes (up to 10 MiB)" {peer
     let bytes=file_bytes(&name,data)?;
     a::send_file_with_thumb_as(tg,a::OutgoingFile{peer_id:peer,name,caption:caption.unwrap_or_default(),reply_to:reply,as_photo,token:"mcp".into(),video:None},bytes,None,send_as,false)
 };
+send_audio true "Send an audio file as a document (base64, up to 10 MiB)" {peer:i64,name:String,data:String,caption:Option<String>,reply:Option<i32>,send_as:Option<i64>} => {
+    let bytes=file_bytes(&name,data)?;
+    a::send_file_with_thumb_as(tg,a::OutgoingFile{peer_id:peer,name,caption:caption.unwrap_or_default(),reply_to:reply,as_photo:false,token:"mcp".into(),video:None},bytes,None,send_as,false)
+};
 mark_read true "Mark chat as read" {peer:i64} => c::mark_read(tg,peer);
 mark_unread true "Set or clear unread flag" {peer:i64,unread:bool} => a::mark_unread(tg,peer,unread);
 archive true "Archive or restore a chat" {peer:i64,archived:bool} => a::archive(tg,peer,archived);
@@ -634,6 +696,8 @@ mod tests {
             assert_eq!(tool["inputSchema"]["additionalProperties"], false);
         }
         assert!(names.contains("history"));
+        assert!(names.contains("send_voice"));
+        assert!(names.contains("send_audio"));
     }
 
     fn offline(dir: &tempfile::TempDir) -> Telegram {

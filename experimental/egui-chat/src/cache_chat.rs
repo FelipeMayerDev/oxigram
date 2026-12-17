@@ -2689,6 +2689,10 @@ enum Request {
         before: Option<i32>,
         revision: u64,
     },
+    /// Background history prefetch: fetches a page purely to cache it in
+    /// SQLite. Never published to the UI; the queue in the UI thread tracks
+    /// completion through this update.
+    PrefetchPage { peer: i64, before: i32 },
     Image {
         key: MediaKey,
         original: bool,
@@ -6530,6 +6534,8 @@ fn worker(
             let update = match request {
                 Request::CacheSize | Request::CacheUsage | Request::ClearCache => continue,
                 Request::MyAccount => continue,
+                // Prefetch only runs on the live worker.
+                Request::PrefetchPage { .. } => continue,
                 #[cfg(any(target_os = "linux", target_os = "windows"))]
                 Request::Clip(key) => Update::Clip(
                     key,
@@ -7291,6 +7297,15 @@ fn online_worker(
             Request::Mcp(call) => {
                 let telegram = telegram.clone();
                 runtime.spawn(async move { call.run(&telegram).await });
+            }
+            Request::PrefetchPage { peer, before } => {
+                // Fetch only to warm the SQLite cache; drop the rows. The UI
+                // queue throttles the next request, so ordering is preserved.
+                let telegram = Arc::clone(&telegram);
+                runtime.spawn(async move {
+                    let _ = online::history(&telegram, peer, Some(before), PAGE_SIZE).await;
+                });
+                continue;
             }
             Request::CancelAttachments { .. } => continue,
             Request::CacheSize => sink.publish(Update::CacheSize(telegram.cache_size())),
@@ -11943,6 +11958,9 @@ pub struct CacheChat {
     layout_message_text_size: crate::layout::MessageTextSize,
     layout_large_emoji: bool,
     reply_highlight: Option<(MediaKey, Instant)>,
+    /// Background history prefetch queue (zapfast port): serial, throttled,
+    /// per-chat budgeted. Driven from the update loop; see `drive_prefetch`.
+    prefetch: rustgram_core::prefetch::PrefetchQueue,
     /// Row whose hover area has been continuously hovered; the reply chip and
     /// quick reactions only appear after this delay, like tdesktop's ~1s.
     hover_overlay_since: Option<(MediaKey, Instant)>,
@@ -12933,6 +12951,7 @@ impl CacheChat {
             layout_message_text_size: crate::layout::MessageTextSize::Normal,
             layout_large_emoji: false,
             reply_highlight: None,
+            prefetch: rustgram_core::prefetch::PrefetchQueue::new(),
             hover_overlay_since: None,
             pending_replies: HashMap::new(),
             entry_anim: HashMap::new(),
@@ -15243,6 +15262,9 @@ impl CacheChat {
             self.open_unread = None;
             self.scroll_to_unread = false;
         }
+        // The user asked for this chat: jump its queued pages ahead and let an
+        // in-flight background request stand in for this open (budget refund).
+        self.prefetch.promote(peer, None);
         self.page(None);
         self.load_pinned(peer);
         self.scheduled = None;
@@ -16535,6 +16557,37 @@ impl CacheChat {
             .map_err(|error| error.to_string())
     }
 
+    /// Feeds the background prefetch queue: seeds neighbors of the recent
+    /// chats when the session is idle, and fires the next due page through
+    /// the worker. The queue itself enforces the zapfast safety rules (300s
+    /// global pacing, 5 pages per chat, exponential backoff on failure).
+    fn drive_prefetch(&mut self, ctx: &egui::Context) {
+        if !self.live || !self.connected || self.locked || self.signing_out {
+            return;
+        }
+        // Seed: newest dialog first pages, oldest activity last, skipping the
+        // open chat and anything already queued or spent for this session.
+        if !self.prefetch.seeded() {
+            let recent: Vec<i64> = self
+                .dialogs
+                .iter()
+                .filter(|row| Some(row.id) != self.peer)
+                .take(8)
+                .map(|row| row.id)
+                .collect();
+            for peer in recent {
+                self.prefetch.seed(peer);
+            }
+        }
+        if let Some(page) = self.prefetch.next() {
+            let _ = self.request.send(Request::PrefetchPage {
+                peer: page.peer,
+                before: page.before,
+            });
+            ctx.request_repaint(); // wake the loop for the completion update
+        }
+    }
+
     fn page(&mut self, before: Option<i32>) {
         if self.live
             && (!self.connected
@@ -17491,8 +17544,19 @@ impl CacheChat {
                     self.pending = false;
                     self.connection_activity = None;
                     match rows {
-                        Ok(rows) => self.merge_history_page(peer, before, rows, ctx, false),
+                        Ok(rows) => {
+                            if let Some(before) = before {
+                                self.prefetch.complete(
+                                    rustgram_core::prefetch::Page { peer, before },
+                                    rows.len() == PAGE_SIZE,
+                                );
+                            }
+                            self.merge_history_page(peer, before, rows, ctx, false)
+                        }
                         Err(err) => {
+                            if let Some(before) = before {
+                                self.prefetch.fail(rustgram_core::prefetch::Page { peer, before });
+                            }
                             self.pending_jump = None;
                             self.error = Some(err);
                         }
@@ -38573,6 +38637,7 @@ impl eframe::App for CacheChat {
             self.mcp = mcp::autostart(ctx);
         }
         mcp::dispatch(self, ctx);
+        self.drive_prefetch(ctx);
         self.advance_fixture_arrivals(ctx);
         if self
             .reply_highlight

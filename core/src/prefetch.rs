@@ -52,6 +52,8 @@ pub struct PrefetchQueue {
     backoff_until: HashMap<i64, Instant>,
     paused: HashSet<i64>,
     exhausted: HashSet<i64>,
+    /// `push`-based session seeding happened; reset by `reconnect`.
+    seeded: bool,
 }
 
 impl Default for PrefetchQueue {
@@ -72,11 +74,29 @@ impl PrefetchQueue {
             backoff_until: HashMap::new(),
             paused: HashSet::new(),
             exhausted: HashSet::new(),
+            seeded: false,
         }
     }
 
     /// Queue a page request. A request already queued or in flight is not
     /// duplicated.
+    /// One-time session seeding: enqueue the first background page of each
+    /// chat passed in (UI passes recent dialogs, oldest activity last so the
+    /// newest-activity chats drain first). Later calls are no-ops until
+    /// `reconnect`.
+    pub fn seed(&mut self, peer: i64) {
+        if self.seeded {
+            return;
+        }
+        self.seeded = true;
+        self.push(peer, 0);
+    }
+
+    /// Whether the session's initial seeding has happened.
+    pub fn seeded(&self) -> bool {
+        self.seeded
+    }
+
     pub fn push(&mut self, peer: i64, before: i32) {
         let page = Page { peer, before };
         if self.queue.contains(&page)
@@ -187,6 +207,7 @@ impl PrefetchQueue {
         self.strikes.clear();
         self.backoff_until.clear();
         self.in_flight = None;
+        self.seeded = false;
     }
 
     fn eligible(&self, page: &Page, now: Instant) -> bool {

@@ -20678,8 +20678,9 @@ impl CacheChat {
                 draft.text.chars().count() >= COMPOSER_COUNTER_VISIBLE_AT;
             let counter_width = if show_character_count { 68.0 } else { 0.0 };
             let counter_spacing = if show_character_count { 8.0 } else { 0.0 };
+            // Sticker, emoji and mic/send trail the editor.
             let text_width = (ui.available_width()
-                - 2.0 * button_size - ui.spacing().item_spacing.x
+                - 3.0 * (button_size + ui.spacing().item_spacing.x)
                 - schedule_button_width
                 - 8.0
                 - counter_width

@@ -91,15 +91,38 @@ pub(super) fn autostart(ctx: &egui::Context) -> Option<Server> {
 
 const MAX: u64 = 16 * 1024 * 1024;
 const WAIT: Duration = Duration::from_secs(90);
+/// Reads the last recorded loopback secret so the registered MCP client
+/// configuration survives restarts: port and key are reused when the old port
+/// is still free, and only regenerated as a fallback.
+fn previous_config() -> Option<(u16, String)> {
+    let path = dirs::config_dir()?.join(super::APP_ID).join("mcp-server.json");
+    let raw = std::fs::read_to_string(path).ok()?;
+    let v: Value = serde_json::from_str(&raw).ok()?;
+    let env = &v["mcpServers"]["rustgram"]["env"];
+    let port = env["RUSTGRAM_MCP_PORT"].as_str()?.parse().ok()?;
+    let key = env["RUSTGRAM_MCP_KEY"].as_str()?.to_owned();
+    (key.len() == 44).then_some((port, key))
+}
+
 impl Server {
     fn start(ctx: egui::Context, write: bool) -> io::Result<Self> {
+        let previous = previous_config();
         let (tx, pending) = mpsc::channel();
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let listener = match previous.as_ref().map(|(port, _)| *port) {
+            Some(port) => TcpListener::bind((Ipv4Addr::LOCALHOST, port))
+                .or_else(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)))?,
+            None => TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?,
+        };
         listener.set_nonblocking(true)?;
         let port = listener.local_addr()?.port();
-        let mut bytes = [0; 32];
-        getrandom::fill(&mut bytes).map_err(io::Error::other)?;
-        let key = STANDARD.encode(bytes);
+        let key = match previous {
+            Some((_, key)) => key,
+            None => {
+                let mut bytes = [0; 32];
+                getrandom::fill(&mut bytes).map_err(io::Error::other)?;
+                STANDARD.encode(bytes)
+            }
+        };
         let config = json!({
             "mcpServers": {"rustgram": {
                 "command": std::env::current_exe()?.to_string_lossy(),

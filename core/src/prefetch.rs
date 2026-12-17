@@ -96,6 +96,16 @@ impl PrefetchQueue {
     pub fn seeded(&self) -> bool {
         self.seeded
     }
+    /// Diagnostics for the debug log: (queued, in flight, pages completed
+    /// this session, chats currently in backoff after failures).
+    pub fn stats(&self) -> (usize, bool, u32, usize) {
+        (
+            self.queue.len(),
+            self.in_flight.is_some(),
+            self.pages.values().sum(),
+            self.backoff_until.len(),
+        )
+    }
 
     pub fn push(&mut self, peer: i64, before: i32) {
         let page = Page { peer, before };

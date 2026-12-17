@@ -611,6 +611,14 @@ pub fn set_last_message(conn: &Connection, row: &MessageRow) -> rusqlite::Result
     Ok(())
 }
 
+/// Peer ids from the cached dialog list, most recent position first. Used to
+/// seed the background history prefetch with old-but-visited chats.
+pub fn recent_dialog_peers(conn: &Connection, limit: usize) -> rusqlite::Result<Vec<i64>> {
+    let mut stmt = conn.prepare("SELECT peer_id FROM dialogs ORDER BY position LIMIT ?1")?;
+    let rows = stmt.query_map([limit as i64], |row| row.get::<_, i64>(0))?;
+    Ok(rows.filter_map(Result::ok).collect())
+}
+
 pub fn load_dialogs(conn: &Connection) -> rusqlite::Result<Vec<DialogRow>> {
     let mut stmt = conn.prepare(
         "SELECT peer_id, kind, dec(title), dec(last_text), last_date, last_outgoing, unread, read_inbox, pinned, archived, photo_id,
@@ -997,6 +1005,16 @@ mod tests {
         // A first page replaces everything.
         save_dialogs(&mut conn, 0, &[dialog(9, "z")]).unwrap();
         assert_eq!(titles(&conn), ["z"]);
+    }
+    #[test]
+    fn recent_dialog_peers_follows_position_order() {
+        let db = store::open(":memory:").unwrap();
+        let mut conn = db.lock().unwrap();
+        save_dialogs(&mut conn, 0, &[dialog(1, "a"), dialog(2, "b")]).unwrap();
+        assert_eq!(recent_dialog_peers(&conn, 1).unwrap(), [1]);
+        assert_eq!(recent_dialog_peers(&conn, 10).unwrap(), [1, 2]);
+        save_dialogs(&mut conn, 2, &[dialog(3, "c")]).unwrap();
+        assert_eq!(recent_dialog_peers(&conn, 10).unwrap(), [1, 2, 3]);
     }
 
     #[test]

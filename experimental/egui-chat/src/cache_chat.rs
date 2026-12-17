@@ -1769,6 +1769,15 @@ fn merge_cached_rows(history: &mut Vec<MessageRow>, rows: Vec<MessageRow>) -> bo
 /// bubble's first paint. Newest-first so the visible screen wins the
 /// in-flight slots; `want_key` dedups against cached and pending keys.
 // ponytail: fixed 24-thumb cap; raise THUMB_PREFETCH if open still pops in.
+/// Skip new history prefetches once the media cache is over 2 GiB.
+const PREFETCH_CACHE_LIMIT: u64 = 2 * 1024 * 1024 * 1024;
+const PREFETCH_USAGE_TTL: Duration = Duration::from_secs(60);
+const PREFETCH_DEBUG_TTL: Duration = Duration::from_secs(5);
+
+fn prefetch_cache_ok(usage: u64) -> bool {
+    usage <= PREFETCH_CACHE_LIMIT
+}
+
 fn prefetch_page_thumbs(
     pictures: &mut Pictures,
     request: &mpsc::Sender<Request>,
@@ -2432,7 +2441,7 @@ impl Drop for PageRequestReceiver {
 
 pub(crate) mod mcp;
 
-enum Request {
+pub(crate) enum Request {
     /// Resolves reply targets missing from the local store: found rows come
     /// back as messages, absent ids as deleted.
     CheckDeleted {
@@ -2454,6 +2463,12 @@ enum Request {
     BackToPhone(PhoneLoginStage),
     Dialogs,
     FetchStories,
+    /// The stories of one peer around `id`, for the full-screen viewer.
+    FetchStoryItems { peer: i64, id: i32 },
+    /// A story's picture, fetched into the stories cache dir.
+    StoryMedia { peer: i64, story_id: i32 },
+    /// Mark a peer's stories as read up to `max_id`.
+    ReadStory { peer: i64, max_id: i32 },
     CacheSize,
     CacheUsage,
     ClearCache,
@@ -3203,7 +3218,7 @@ impl PrivacyPane {
     }
 }
 
-enum Update {
+pub(crate) enum Update {
     /// Answer to `Request::CheckDeleted`: fetched reply targets and ids the
     /// server no longer has.
     CheckedDeleted {
@@ -3242,6 +3257,13 @@ enum Update {
     Dialogs(Result<Vec<DialogRow>, String>),
     /// Answer to `Request::FetchStories`: the sidebar stories bar rows.
     StoriesBar(Result<Vec<actions::StoriesBarEntry>, String>),
+    /// Answer to `Request::FetchStoryItems`: one peer's viewer rows.
+    StoryItems {
+        peer: i64,
+        entries: Result<Vec<actions::StoryViewEntry>, String>,
+    },
+    /// Answer to `Request::StoryMedia`: the decoded picture for that story.
+    StoryMedia((i64, i32), Option<ColorImage>),
     /// The chat's next unread mention was read; `None` when none is left.
     NextMention {
         peer: i64,
@@ -6600,6 +6622,9 @@ fn worker(
                 | Request::ActiveChat(_)
                 | Request::SaveApiKeys(..)
             | Request::FetchStories
+            | Request::FetchStoryItems { .. }
+            | Request::StoryMedia { .. }
+            | Request::ReadStory { .. }
             | Request::RequestCode(_)
                 | Request::QrLogin
                 | Request::SubmitLoginCode(_)
@@ -7360,6 +7385,35 @@ fn online_worker(
             Request::FetchStories => {
                 let result = runtime.block_on(actions::stories_bar(&telegram));
                 sink.publish(Update::StoriesBar(result.map_err(live_error)));
+            }
+            Request::FetchStoryItems { peer, id } => {
+                let result = runtime.block_on(actions::stories_items(&telegram, peer, &[id]));
+                sink.publish(Update::StoryItems {
+                    peer,
+                    entries: result.map_err(live_error),
+                });
+            }
+            Request::StoryMedia { peer, story_id } => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let image = match online::story_photo(&telegram, peer, story_id).await {
+                        Ok(path) => tokio::task::spawn_blocking(move || {
+                            decode_photo(Path::new(&path), (1080, 1920), 256 * 1024 * 1024)
+                        })
+                        .await
+                        .ok()
+                        .flatten(),
+                        Err(_) => None,
+                    };
+                    sink.publish(Update::StoryMedia((peer, story_id), image));
+                });
+            }
+            Request::ReadStory { peer, max_id } => {
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let _ = actions::stories_read(&telegram, peer, max_id).await;
+                });
             }
             Request::Contacts => {
                 let contacts = runtime
@@ -11828,6 +11882,8 @@ pub struct CacheChat {
     dialogs: Vec<DialogRow>,
     /// Sidebar stories bar rows, newest story first (see `stories_bar_paint`).
     stories_bar: Vec<actions::StoriesBarEntry>,
+    /// Full-screen stories viewer (tdesktop style).
+    stories_viewer: crate::stories_viewer::StoriesViewer,
     /// Server-side unread chat count of the Archive folder.
     archived_unread_server: Option<i32>,
     dialog_typing: HashMap<i64, Vec<DialogTyping>>,
@@ -11961,6 +12017,11 @@ pub struct CacheChat {
     /// Background history prefetch queue (zapfast port): serial, throttled,
     /// per-chat budgeted. Driven from the update loop; see `drive_prefetch`.
     prefetch: rustgram_core::prefetch::PrefetchQueue,
+    /// Logs queue state every 5s to stdout (`--fixture-prefetch`).
+    prefetch_debug: bool,
+    prefetch_debug_at: Option<Instant>,
+    /// Last (measured at, media dir bytes) for the prefetch cache guard.
+    prefetch_usage: Option<(Instant, u64)>,
     /// Row whose hover area has been continuously hovered; the reply chip and
     /// quick reactions only appear after this delay, like tdesktop's ~1s.
     hover_overlay_since: Option<(MediaKey, Instant)>,
@@ -12839,6 +12900,7 @@ impl CacheChat {
             updates,
             dialogs: Vec::new(),
             stories_bar: Vec::new(),
+            stories_viewer: Default::default(),
             archived_unread_server: None,
             dialog_typing: HashMap::new(),
             filtered: Vec::new(),
@@ -12952,6 +13014,9 @@ impl CacheChat {
             layout_large_emoji: false,
             reply_highlight: None,
             prefetch: rustgram_core::prefetch::PrefetchQueue::new(),
+            prefetch_debug: std::env::args().any(|arg| arg == "--fixture-prefetch"),
+            prefetch_debug_at: None,
+            prefetch_usage: None,
             hover_overlay_since: None,
             pending_replies: HashMap::new(),
             entry_anim: HashMap::new(),
@@ -16567,17 +16632,62 @@ impl CacheChat {
         }
         // Seed: newest dialog first pages, oldest activity last, skipping the
         // open chat and anything already queued or spent for this session.
+        // Besides the 8 session dialogs, seed the 24 most recent peers stored
+        // in the SQLite dialog table so old-but-visited chats warm up too.
         if !self.prefetch.seeded() {
-            let recent: Vec<i64> = self
+            let mut recent: Vec<i64> = self
                 .dialogs
                 .iter()
                 .filter(|row| Some(row.id) != self.peer)
                 .take(8)
                 .map(|row| row.id)
                 .collect();
-            for peer in recent {
-                self.prefetch.seed(peer);
+            let db = self.db.lock().expect("ui db mutex");
+            if let Some(conn) = db.as_ref()
+                && let Ok(stored) = chats::recent_dialog_peers(conn, 24)
+            {
+                for peer in stored {
+                    if Some(peer) != self.peer && !recent.contains(&peer) {
+                        recent.push(peer);
+                    }
+                }
             }
+            drop(db);
+            if let Some(first) = recent.first() {
+                self.prefetch.seed(*first);
+            }
+            for peer in recent.iter().skip(1) {
+                self.prefetch.push(*peer, 0);
+            }
+        }
+        // Cache size guard: measure the media dir at most once a minute and
+        // hold new prefetches while it is over the limit.
+        // ponytail: only the media dir is measured; the rest of the cache is
+        // small. Walk everything if that ever stops holding.
+        let usage = match self.prefetch_usage {
+            Some((at, usage)) if at.elapsed() < PREFETCH_USAGE_TTL => Some(usage),
+            _ => {
+                let usage = self
+                    .profile
+                    .as_ref()
+                    .map(|profile| rustgram_core::media::cache_usage(&profile.media).total());
+                self.prefetch_usage = usage.map(|usage| (Instant::now(), usage));
+                usage
+            }
+        };
+        if usage.is_some_and(|usage| !prefetch_cache_ok(usage)) {
+            return;
+        }
+        if self.prefetch_debug
+            && self
+                .prefetch_debug_at
+                .is_none_or(|at| at.elapsed() >= PREFETCH_DEBUG_TTL)
+        {
+            self.prefetch_debug_at = Some(Instant::now());
+            let (queued, in_flight, done, backoff) = self.prefetch.stats();
+            println!(
+                "[prefetch] queued={queued} in_flight={in_flight} done={done} backoff={backoff}"
+            );
         }
         if let Some(page) = self.prefetch.next() {
             let _ = self.request.send(Request::PrefetchPage {
@@ -17220,6 +17330,11 @@ impl CacheChat {
                     self.error = Some(err);
                 }
                 Update::StoriesBar(entries) => self.stories_bar = entries.unwrap_or_default(),
+                Update::StoryItems { peer, entries } => match entries {
+                    Ok(entries) => self.stories_viewer.set_entries(peer, entries),
+                    Err(err) => self.error = Some(err),
+                },
+                Update::StoryMedia(key, image) => self.stories_viewer.set_media(key, image),
                 Update::NextMention { peer, result } => {
                     self.mention_loading = false;
                     let target = match result {
@@ -24474,6 +24589,11 @@ impl CacheChat {
         }
         self.report_window(ctx);
         self.media_viewer(ctx);
+        {
+            let theme = crate::theme::current(ctx);
+            let (viewer, request) = (&mut self.stories_viewer, &self.request);
+            viewer.paint(ctx, &theme, request);
+        }
         self.profile_avatar_viewer(ctx);
         self.shortcuts_window(ctx);
     }
@@ -30626,7 +30746,14 @@ impl CacheChat {
                     .on_hover_text(&entry.name)
                     .clicked()
                     {
-                        self.open(entry.peer);
+                        let unseen = entry.max_story_id > entry.max_read_id;
+                        if unseen {
+                            // tdesktop: clicking an unseen ring opens the viewer.
+                            self.stories_viewer
+                                .open(&self.request, entry.peer, entry.max_story_id);
+                        } else {
+                            self.open(entry.peer);
+                        }
                     }
                 }
             });
@@ -40461,6 +40588,13 @@ mod tests {
             requests.try_recv().is_err(),
             "cached and in-flight keys must not be requested twice"
         );
+    }
+
+    #[test]
+    fn prefetch_holds_when_cache_over_limit() {
+        assert!(prefetch_cache_ok(0));
+        assert!(prefetch_cache_ok(PREFETCH_CACHE_LIMIT));
+        assert!(!prefetch_cache_ok(PREFETCH_CACHE_LIMIT + 1));
     }
 
     #[test]

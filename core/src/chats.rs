@@ -3369,6 +3369,10 @@ pub async fn peer_presence(tg: &Telegram, peer_id: i64) -> Result<Option<Presenc
 }
 
 pub fn message_row(message: &Message, peer_id: i64) -> MessageRow {
+    let quote_reply = match &message.raw {
+        tl::enums::Message::Message(raw) => crate::actions::quote_reply_id_of(raw),
+        _ => None,
+    };
     let info = media::describe(message);
     let (image_w, image_h) = info
         .dimensions
@@ -3443,7 +3447,7 @@ pub fn message_row(message: &Message, peer_id: i64) -> MessageRow {
         track: info.track,
         buttons: buttons(message),
         grouped_id: message.grouped_id().map(|id| id.to_string()),
-        reply_to_id: message.reply_to_message_id(),
+        reply_to_id: message.reply_to_message_id().or(quote_reply),
         entities: if message.action().is_some() {
             Vec::new()
         } else {

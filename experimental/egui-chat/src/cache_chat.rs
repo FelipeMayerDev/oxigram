@@ -52,7 +52,7 @@ const TOAST_FOR: Duration = Duration::from_millis(2_500);
 const REPLY_JUMP_HIGHLIGHT_FOR: Duration = Duration::from_millis(1_500);
 const GLOBAL_SEARCH_DEBOUNCE: Duration = Duration::from_millis(300);
 const DIALOG_TYPING_TTL: Duration = Duration::from_secs(6);
-const PINNED_LIMIT: usize = 50;
+const PINNED_LIMIT: usize = 100;
 
 /// eframe storage key for the global search's recent queries, separate from
 /// [`crate::layout::PREFERENCES_KEY`] (Preferences stays in layout.rs).
@@ -3877,7 +3877,6 @@ struct Report {
 struct Pinned {
     /// Pinned rows in the shared-media API's newest-first order.
     rows: Vec<(i32, String)>,
-    index: usize,
 }
 
 /// The channel post a chat opened as a discussion belongs to: the header
@@ -3922,7 +3921,6 @@ impl Pinned {
                 .into_iter()
                 .map(|row| (row.id, pinned_preview(&row)))
                 .collect(),
-            index: 0,
         }
     }
 }
@@ -4407,7 +4405,6 @@ fn pinned_fixture_data() -> (DialogRow, Vec<MessageRow>, Pinned) {
             (11, "Incluí as referências da paleta noturna.".into()),
             (5, "Vamos manter a tela principal compacta.".into()),
         ],
-        index: 0,
     };
     let dialog = DialogRow {
         id: peer,
@@ -11875,6 +11872,7 @@ pub struct CacheChat {
     scheduled_sequence: u64,
     poll_vote_sequences: HashMap<(i64, i32), u64>,
     scheduled_window_open: bool,
+    pinned_list_open: bool,
     confirm_cancel_schedule: Option<(i64, i32)>,
     bot_commands: HashMap<i64, Vec<(String, String)>>,
     bot_commands_requested: HashSet<i64>,
@@ -12869,6 +12867,7 @@ impl CacheChat {
             scheduled_sequence: 0,
             poll_vote_sequences: HashMap::new(),
             scheduled_window_open: false,
+            pinned_list_open: false,
             confirm_cancel_schedule: None,
             bot_commands: HashMap::new(),
             bot_commands_requested: HashSet::new(),
@@ -15219,6 +15218,7 @@ impl CacheChat {
         self.load_pinned(peer);
         self.scheduled = None;
         self.scheduled_window_open = false;
+        self.pinned_list_open = false;
         self.confirm_cancel_schedule = None;
         self.load_scheduled(peer);
         if self.connected {
@@ -24044,10 +24044,156 @@ impl CacheChat {
         }
     }
 
+    /// Height of one message row in the pinned-list bottom sheet; the list
+    /// geometry shares it so a short list never gains a row of slack.
+    const PINNED_LIST_ROW_HEIGHT: f32 = 48.0;
+
+    /// Geometry of the pinned-list bottom sheet: above the composer when its
+    /// rect is known (else at the viewport's bottom edge), horizontally
+    /// centered, content-sized but never taller than half the viewport.
+    fn pinned_list_panel_rect(
+        viewport: Rect,
+        composer: Option<Rect>,
+        row_count: usize,
+    ) -> Rect {
+        const HEADER_HEIGHT: f32 = 44.0;
+        let gap = 8.0;
+        let bottom = composer.map_or(viewport.bottom(), |rect| rect.top() - gap);
+        let width = 420.0_f32.min(viewport.width() - 2.0 * gap);
+        let height = (HEADER_HEIGHT + row_count.max(1) as f32 * Self::PINNED_LIST_ROW_HEIGHT)
+            .min(viewport.height() * 0.5);
+        let left = viewport.left() + (viewport.width() - width) * 0.5;
+        Rect::from_min_size(
+            pos2(left, (bottom - height).max(viewport.top() + gap)),
+            vec2(width, height),
+        )
+    }
+
+    /// tdesktop's stacked pinned list: the pinned bar opens this bottom sheet
+    /// above the composer; clicking a row jumps to the message and closes it.
+    fn pinned_list_panel(&mut self, ctx: &egui::Context) {
+        if !self.pinned_list_open {
+            return;
+        }
+        let Some(peer) = self.peer else {
+            self.pinned_list_open = false;
+            return;
+        };
+        let colors = crate::theme::current(ctx).colors;
+        let viewport = ctx.content_rect();
+        let composer = ctx.data(|data| data.get_temp::<Rect>(v2_composer_rect_id(peer)));
+        // Cloned so row clicks can borrow `self` for the jump below.
+        let rows = self.pinned.rows.clone();
+        let rect = Self::pinned_list_panel_rect(viewport, composer, rows.len());
+        egui::Area::new(egui::Id::unique(("pinned-list-scrim", peer)))
+            .order(egui::Order::Foreground)
+            // Hover sense keeps the stacking fixed (see main-navigation-scrim):
+            // a click sense would hoist the scrim above the panel.
+            .sense(egui::Sense::hover())
+            .fixed_pos(viewport.min)
+            .constrain(false)
+            .show(ctx, |ui| {
+                let (rect, response) =
+                    ui.allocate_exact_size(viewport.size(), egui::Sense::click());
+                ui.painter()
+                    .rect_filled(rect, 0, colors.drawer_scrim_fg.gamma_multiply(0.35));
+                if response.clicked() {
+                    self.pinned_list_open = false;
+                }
+            });
+        egui::Area::new(egui::Id::unique(("pinned-list-panel", peer)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(rect.min)
+            .constrain(false)
+            .show(ctx, |area| {
+                egui::Frame::new()
+                    .fill(colors.window_bg)
+                    .corner_radius(12)
+                    .stroke(egui::Stroke::new(1.0, colors.border))
+                    .inner_margin(egui::Margin::same(0))
+                    .show(area, |ui| {
+                        ui.set_min_size(rect.size());
+                        ui.set_max_size(rect.size());
+                        ui.horizontal(|ui| {
+                            ui.add_space(14.0);
+                            ui.label(
+                                egui::RichText::new("Mensagens fixadas")
+                                    .font(appearance::themed_font(
+                                        ui.ctx(),
+                                        appearance::STYLE_SMALL,
+                                    ))
+                                    .color(colors.window_active_text_fg),
+                            );
+                            ui.with_layout(
+                                egui::Layout::right_to_left(egui::Align::Center),
+                                |ui| {
+                                    ui.add_space(8.0);
+                                    if ui.small_button("✕").clicked() {
+                                        self.pinned_list_open = false;
+                                    }
+                                },
+                            );
+                        });
+                        ui.separator();
+                        egui::ScrollArea::vertical().show(ui, |ui| {
+                            if rows.is_empty() {
+                                ui.add_space(12.0);
+                                ui.label("Nenhuma mensagem fixada.");
+                                return;
+                            }
+                            for (id, excerpt) in &rows {
+                                let (row_rect, row) = ui.allocate_exact_size(
+                                    vec2(ui.available_width(), Self::PINNED_LIST_ROW_HEIGHT),
+                                    egui::Sense::click(),
+                                );
+                                let row =
+                                    row.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if row.hovered() {
+                                    ui.painter()
+                                        .rect_filled(row_rect, 0, colors.dialogs_bg_over);
+                                }
+                                ui.painter().rect_filled(
+                                    Rect::from_min_size(
+                                        row_rect.left_top() + vec2(10.0, 8.0),
+                                        vec2(2.0, row_rect.height() - 16.0),
+                                    ),
+                                    1.0,
+                                    colors.window_active_text_fg,
+                                );
+                                list_line(
+                                    ui,
+                                    row_rect.left_top() + vec2(22.0, 8.0),
+                                    row_rect.width() - 34.0,
+                                    excerpt,
+                                    appearance::themed_font(
+                                        ui.ctx(),
+                                        appearance::STYLE_DIALOG_PREVIEW,
+                                    ),
+                                    colors.window_fg,
+                                );
+                                list_line(
+                                    ui,
+                                    row_rect.left_top() + vec2(22.0, 28.0),
+                                    row_rect.width() - 34.0,
+                                    &format!("#{id}"),
+                                    appearance::themed_font(ui.ctx(), appearance::STYLE_SMALL),
+                                    colors.dialogs_text_fg,
+                                );
+                                if row.clicked() {
+                                    self.pinned_list_open = false;
+                                    self.navigate_to_message(peer, *id, ui.ctx());
+                                }
+                            }
+                        });
+                    });
+            });
+    }
+
     fn action_windows(&mut self, ctx: &egui::Context) {
         self.forum_topics_window(ctx);
         self.schedule_message_window(ctx);
         self.scheduled_messages_window(ctx);
+        self.pinned_list_panel(ctx);
         self.group_creator_window(ctx);
         self.channel_creator_window(ctx);
         if let Some(confirm) = self.confirm_delete.clone() {
@@ -32930,22 +33076,19 @@ impl CacheChat {
             self.pinned_bar_v2(ui);
             return;
         }
-        let Some((id, preview)) = self
+        let Some((_, preview)) = self
             .pinned
             .rows
-            .get(self.pinned.index)
+            .first()
             .map(|(id, preview)| (*id, preview.clone()))
         else {
-            return;
-        };
-        let Some(peer) = self.peer else {
             return;
         };
         let theme = crate::theme::current(ui.ctx());
         let colors = theme.colors;
         let count = self.pinned.rows.len();
         let title = if count > 1 {
-            format!("Mensagem fixada · {} de {count}", count - self.pinned.index)
+            format!("Mensagem fixada · {count}")
         } else {
             "Mensagem fixada".to_owned()
         };
@@ -32988,11 +33131,10 @@ impl CacheChat {
         );
         if response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("Abrir esta mensagem fixada e mostrar a próxima")
+            .on_hover_text("Ver todas as mensagens fixadas desta conversa")
             .clicked()
         {
-            self.pinned.index = (self.pinned.index + 1) % count;
-            self.navigate_to_message(peer, id, ui.ctx());
+            self.pinned_list_open = true;
         }
     }
 
@@ -33000,7 +33142,7 @@ impl CacheChat {
         let Some((id, preview)) = self
             .pinned
             .rows
-            .get(self.pinned.index)
+            .first()
             .map(|(id, preview)| (*id, preview.clone()))
         else {
             if let Some(peer) = self.peer {
@@ -33019,7 +33161,7 @@ impl CacheChat {
         let bar_height = 48.0;
         let count = self.pinned.rows.len();
         let title = if count > 1 {
-            format!("Mensagem fixada · {} de {count}", count - self.pinned.index)
+            format!("Mensagem fixada · {count}")
         } else {
             "Mensagem fixada".to_owned()
         };
@@ -33060,7 +33202,7 @@ impl CacheChat {
             let seg_h =
                 ((bar_total_h - seg_gap * (visible_bars - 1) as f32) / visible_bars as f32)
                     .max(3.0);
-            let active_seg = (count - 1 - self.pinned.index).min(visible_bars - 1);
+            let active_seg = visible_bars - 1;
             for idx in 0..visible_bars {
                 let seg_y = bar_top + idx as f32 * (seg_h + seg_gap);
                 let fill = if idx == active_seg {
@@ -33111,11 +33253,10 @@ impl CacheChat {
         );
         if response
             .on_hover_cursor(egui::CursorIcon::PointingHand)
-            .on_hover_text("Abrir esta mensagem fixada e mostrar a próxima")
+            .on_hover_text("Ver todas as mensagens fixadas desta conversa")
             .clicked()
         {
-            self.pinned.index = (self.pinned.index + 1) % count;
-            self.navigate_to_message(peer, id, ui.ctx());
+            self.pinned_list_open = true;
         }
     }
 
@@ -39651,6 +39792,29 @@ mod tests {
     }
 
     #[test]
+    fn pinned_list_panel_sits_above_the_composer_and_stays_in_view() {
+        let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(900.0, 700.0));
+        let composer =
+            egui::Rect::from_min_size(egui::pos2(0.0, 600.0), egui::vec2(900.0, 100.0));
+        // A short list: content-sized, anchored just above the composer.
+        let small = super::CacheChat::pinned_list_panel_rect(viewport, Some(composer), 3);
+        assert_eq!(small.width(), 420.0);
+        assert!((small.bottom() - (composer.top() - 8.0)).abs() < 0.01);
+        // A long list: clamped to half the viewport and kept inside it.
+        let tall = super::CacheChat::pinned_list_panel_rect(viewport, Some(composer), 40);
+        assert!((tall.height() - 350.0).abs() < 0.01);
+        assert!(tall.top() >= viewport.top() + 8.0);
+        assert!(tall.bottom() <= composer.top());
+        // No composer rect yet (first frame): falls back to the viewport bottom.
+        let bare = super::CacheChat::pinned_list_panel_rect(viewport, None, 3);
+        assert_eq!(bare.bottom(), viewport.bottom());
+        // A narrow window keeps the panel inside the margins.
+        let narrow_view = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(300.0, 500.0));
+        let narrow = super::CacheChat::pinned_list_panel_rect(narrow_view, None, 3);
+        assert!(narrow.left() >= narrow_view.left() + 8.0);
+        assert!(narrow.right() <= narrow_view.right() - 8.0);
+    }
+
     fn close_hides_to_tray_only_outside_wayland_and_unless_quitting() {
         assert!(should_hide_to_tray(true, false, true, false));
         assert!(!should_hide_to_tray(true, false, true, true));
@@ -39931,6 +40095,69 @@ mod tests {
             super::ChatListFilter::All,
         ));
         assert_eq!(super::folder_unread_count(&dialogs, unread_folder), 5);
+    }
+
+    #[test]
+    fn dialog_filter_include_exclude_and_flag_routing_matches_parse_contract() {
+        // `chats::folders` folds a dialog filter's `pinned_peers` and
+        // `include_peers` into `include`; the tab shows those peers, minus
+        // `exclude`, plus peers its flags route in.
+        let mut pinned = super::folder_fixture_dialog(100, "user", "Fixado", 1, false, false, false, 1);
+        pinned.bot = true;
+        let included = super::folder_fixture_dialog(200, "user", "Incluído", 0, false, false, false, 2);
+        let excluded = super::folder_fixture_dialog(300, "group", "Excluído", 3, false, false, false, 3);
+        let flagged = super::folder_fixture_dialog(400, "group", "Grupo", 1, false, false, false, 4);
+        let stray = super::folder_fixture_dialog(500, "user", "Fora", 2, false, false, false, 5);
+        let folder = Folder {
+            id: 7,
+            title: "Trabalho".into(),
+            editable: true,
+            emoticon: None,
+            contacts: false,
+            non_contacts: false,
+            groups: true,
+            channels: false,
+            bots: false,
+            exclude_muted: false,
+            exclude_read: false,
+            exclude_archived: false,
+            include: vec![pinned.id, included.id],
+            exclude: vec![excluded.id],
+        };
+        for dialog in [&pinned, &included, &flagged] {
+            assert!(
+                crate::rich_text::folder_matches(dialog, &folder),
+                "{} deve entrar na pasta",
+                dialog.title
+            );
+        }
+        for dialog in [&excluded, &stray] {
+            assert!(
+                !crate::rich_text::folder_matches(dialog, &folder),
+                "{} deve ficar fora da pasta",
+                dialog.title
+            );
+        }
+        // "Todos" ignores folders and shows the main list; the active tab
+        // routes through the filter's include/exclude/flags.
+        assert!(super::chat_list_includes(
+            &stray,
+            false,
+            None,
+            super::ChatListFilter::All,
+        ));
+        assert!(super::chat_list_includes(
+            &pinned,
+            false,
+            Some(&folder),
+            super::ChatListFilter::All,
+        ));
+        assert!(!super::chat_list_includes(
+            &excluded,
+            false,
+            Some(&folder),
+            super::ChatListFilter::All,
+        ));
     }
 
     #[test]
@@ -41030,6 +41257,29 @@ mod tests {
         assert_eq!(GlobalSearchTab::Gifs.kind(), Some("gif"));
         assert_eq!(GlobalSearchTab::Media.label(), "Media");
         assert_eq!(GlobalSearchTab::Gifs.label(), "GIFs");
+    }
+
+    #[test]
+    fn global_search_tabs_map_to_server_filters() {
+        use rustgram_core::actions::messages_filter;
+        // Text-driven tabs have no server filter; the media tabs each resolve
+        // to one, and every kind is a valid filter name.
+        for tab in GlobalSearchTab::ALL {
+            match tab.kind() {
+                None => {
+                    assert!(matches!(
+                        tab,
+                        GlobalSearchTab::Chats | GlobalSearchTab::Messages
+                    ));
+                    assert!(messages_filter(tab.kind().unwrap_or_default()).is_none());
+                }
+                Some(kind) => assert!(
+                    messages_filter(kind).is_some(),
+                    "tab {kind} has no InputMessagesFilter mapping"
+                ),
+            }
+        }
+        assert!(messages_filter("nope").is_none());
     }
 
     #[test]

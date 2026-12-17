@@ -2061,6 +2061,52 @@ pub async fn search_global(
     Ok((found, total))
 }
 
+/// The server-side `InputMessagesFilter_*` for a global search tab kind, as
+/// in the global search tabs: "media", "gif", "file", "link", "audio" (music)
+/// or "voice". `None` for unknown kinds.
+pub fn messages_filter(kind: &str) -> Option<tl::enums::MessagesFilter> {
+    use tl::enums::MessagesFilter as F;
+    match kind {
+        "media" => Some(F::InputMessagesFilterPhotoVideo),
+        "gif" => Some(F::InputMessagesFilterGif),
+        "file" => Some(F::InputMessagesFilterDocument),
+        "link" => Some(F::InputMessagesFilterUrl),
+        "audio" => Some(F::InputMessagesFilterMusic),
+        "voice" => Some(F::InputMessagesFilterVoice),
+        _ => None,
+    }
+}
+/// The message id a reply's quote block navigates to, from the raw reply
+/// header Telegram attaches to the reply message. The quote excerpt is
+/// taken from the message `reply_to_msg_id` points at, so `Some` repeats
+/// that id; the `Some`/`None` split marks replies that carry a quote block
+/// (the `quote` flag, `quote_text`/`quote_entities`, or a `reply_from`
+/// forward header) from plain replies, whose pill navigates by
+/// `reply_to_id` alone. `None` also for quote replies of another chat
+/// (`reply_to_peer_id` set) and story replies: the target lives in another
+/// peer or no message at all, where same-chat navigation cannot follow.
+pub fn quote_reply_id(raw: &tl::enums::Message) -> Option<i32> {
+    let tl::enums::Message::Message(raw) = raw else {
+        return None;
+    };
+    quote_reply_id_of(raw)
+}
+
+/// Same rule for an already-unwrapped regular message row.
+pub fn quote_reply_id_of(raw: &tl::types::Message) -> Option<i32> {
+    let tl::enums::MessageReplyHeader::Header(header) = raw.reply_to.as_ref()? else {
+        return None;
+    };
+    let quoted = header.quote
+        || header.quote_text.is_some()
+        || header.quote_entities.is_some()
+        || header.reply_from.is_some();
+    if !quoted || header.reply_to_peer_id.is_some() {
+        return None;
+    }
+    header.reply_to_msg_id
+}
+
 /// Messages of one media kind in all chats, matching `query`, newest first.
 /// `kind` is one of "media", "gif", "file", "link", "audio" (music) or
 /// "voice", as in the global search tabs. The shape follows [`search_global`].
@@ -2070,16 +2116,8 @@ pub async fn search_global_media(
     kind: &str,
     limit: usize,
 ) -> Result<(Vec<FoundMessage>, usize), UiError> {
-    use tl::enums::MessagesFilter as F;
-    let filter = match kind {
-        "media" => F::InputMessagesFilterPhotoVideo,
-        "gif" => F::InputMessagesFilterGif,
-        "file" => F::InputMessagesFilterDocument,
-        "link" => F::InputMessagesFilterUrl,
-        "audio" => F::InputMessagesFilterMusic,
-        "voice" => F::InputMessagesFilterVoice,
-        _ => return Err(UiError::new("BAD_REQUEST", "unknown media kind")),
-    };
+    let filter = messages_filter(kind)
+        .ok_or_else(|| UiError::new("BAD_REQUEST", "unknown media kind"))?;
     let query = query.trim();
     if query.chars().count() < 2 {
         return Ok((Vec::new(), 0));
@@ -2500,6 +2538,144 @@ pub async fn stories_bar(tg: &Telegram) -> Result<Vec<StoriesBarEntry>, UiError>
 }
 
 #[cfg(test)]
+mod quote_reply_id_tests {
+    use super::{quote_reply_id, tl};
+
+    fn reply_header(
+        quote: bool,
+        reply_to_msg_id: Option<i32>,
+        reply_to_peer_id: Option<tl::enums::Peer>,
+        quote_text: Option<String>,
+    ) -> tl::enums::MessageReplyHeader {
+        tl::enums::MessageReplyHeader::Header(tl::types::MessageReplyHeader {
+            reply_to_scheduled: false,
+            forum_topic: false,
+            quote,
+            reply_to_ephemeral: false,
+            reply_to_msg_id,
+            reply_to_peer_id,
+            reply_from: None,
+            reply_media: None,
+            reply_to_top_id: None,
+            quote_text,
+            quote_entities: None,
+            quote_offset: None,
+            todo_item_id: None,
+            poll_option: None,
+            quote_rich: None,
+        })
+    }
+
+    fn message(reply_to: Option<tl::enums::MessageReplyHeader>) -> tl::enums::Message {
+        tl::enums::Message::Message(tl::types::Message {
+            out: false,
+            mentioned: false,
+            media_unread: false,
+            silent: false,
+            post: false,
+            from_scheduled: false,
+            legacy: false,
+            edit_hide: false,
+            pinned: false,
+            noforwards: false,
+            invert_media: false,
+            offline: false,
+            video_processing_pending: false,
+            paid_suggested_post_stars: false,
+            paid_suggested_post_ton: false,
+            id: 21,
+            from_id: Some(tl::enums::Peer::User(tl::types::PeerUser { user_id: 100 })),
+            from_boosts_applied: None,
+            from_rank: None,
+            peer_id: tl::enums::Peer::Chat(tl::types::PeerChat { chat_id: -300 }),
+            saved_peer_id: None,
+            fwd_from: None,
+            via_bot_id: None,
+            via_business_bot_id: None,
+            guestchat_via_from: None,
+            reply_to,
+            date: 1_796_400_000,
+            message: "resposta com citação".into(),
+            media: None,
+            reply_markup: None,
+            entities: None,
+            views: None,
+            forwards: None,
+            replies: None,
+            edit_date: None,
+            post_author: None,
+            grouped_id: None,
+            reactions: None,
+            restriction_reason: None,
+            ttl_period: None,
+            quick_reply_shortcut_id: None,
+            effect: None,
+            factcheck: None,
+            report_delivery_until_date: None,
+            paid_message_stars: None,
+            suggested_post: None,
+            schedule_repeat_period: None,
+            summary_from_language: None,
+            rich_message: None,
+        })
+    }
+
+    #[test]
+    fn plain_reply_is_not_a_quote() {
+        let raw = message(Some(reply_header(false, Some(11), None, None)));
+        assert_eq!(quote_reply_id(&raw), None);
+    }
+
+    #[test]
+    fn same_chat_quote_points_at_the_replied_message() {
+        let raw = message(Some(reply_header(true, Some(11), None, Some("trecho".into()))));
+        assert_eq!(quote_reply_id(&raw), Some(11));
+    }
+
+    #[test]
+    fn quote_entities_alone_mark_a_quote() {
+        let raw = message(Some(reply_header(false, Some(11), None, None)));
+        // Rebuild with only quote_entities set.
+        let tl::enums::Message::Message(msg) = raw else {
+            unreachable!()
+        };
+        let tl::enums::MessageReplyHeader::Header(mut header) = msg.reply_to.unwrap() else {
+            unreachable!()
+        };
+        header.quote_entities = Some(Vec::new());
+        let raw = tl::enums::Message::Message(tl::types::Message {
+            reply_to: Some(tl::enums::MessageReplyHeader::Header(header)),
+            ..msg
+        });
+        assert_eq!(quote_reply_id(&raw), Some(11));
+    }
+
+    #[test]
+    fn cross_chat_quote_yields_none() {
+        let peer = Some(tl::enums::Peer::Channel(tl::types::PeerChannel {
+            channel_id: -1_000_644_444,
+        }));
+        let raw = message(Some(reply_header(true, Some(11), peer, Some("trecho".into()))));
+        assert_eq!(quote_reply_id(&raw), None);
+    }
+
+    #[test]
+    fn story_reply_and_headerless_messages_yield_none() {
+        let raw = message(Some(tl::enums::MessageReplyHeader::MessageReplyStoryHeader(
+            tl::types::MessageReplyStoryHeader {
+                peer: tl::enums::Peer::User(tl::types::PeerUser { user_id: 100 }),
+                story_id: 7,
+            },
+        )));
+        assert_eq!(quote_reply_id(&raw), None);
+        let raw = message(None);
+        assert_eq!(quote_reply_id(&raw), None);
+        let raw = tl::enums::Message::Empty(tl::types::MessageEmpty { id: 3, peer_id: None });
+        assert_eq!(quote_reply_id(&raw), None);
+    }
+}
+
+#[cfg(test)]
 mod account_contacts_tests {
     use super::{is_valid_username, json_number, normalize_contact_phone, tl};
 
@@ -2550,5 +2726,40 @@ mod account_contacts_tests {
             normalize_contact_phone("55+11987654321").unwrap_err().code,
             "PHONE_NUMBER_INVALID"
         );
+    }
+}
+
+#[cfg(test)]
+mod global_search_filter_tests {
+    use super::messages_filter;
+    use grammers_client::tl::enums::MessagesFilter as F;
+
+    #[test]
+    fn kinds_map_to_expected_input_filters() {
+        assert!(matches!(
+            messages_filter("media"),
+            Some(F::InputMessagesFilterPhotoVideo)
+        ));
+        assert!(matches!(
+            messages_filter("gif"),
+            Some(F::InputMessagesFilterGif)
+        ));
+        assert!(matches!(
+            messages_filter("file"),
+            Some(F::InputMessagesFilterDocument)
+        ));
+        assert!(matches!(
+            messages_filter("link"),
+            Some(F::InputMessagesFilterUrl)
+        ));
+        assert!(matches!(
+            messages_filter("audio"),
+            Some(F::InputMessagesFilterMusic)
+        ));
+        assert!(matches!(
+            messages_filter("voice"),
+            Some(F::InputMessagesFilterVoice)
+        ));
+        assert!(messages_filter("chat").is_none());
     }
 }

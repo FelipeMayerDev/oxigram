@@ -1617,6 +1617,66 @@ pub async fn message_photo_full(tg: &Telegram, peer_id: i64, message_id: i32) ->
     Ok(path_string(path))
 }
 
+/// Path of a story's photo, downloading it on first use.
+pub async fn story_photo(tg: &Telegram, peer_id: i64, story_id: i32) -> Result<String, UiError> {
+    let dir = tg.cache_dir.join("stories");
+    let path = dir.join(format!("{peer_id}_{story_id}.jpg"));
+    if path.is_file() {
+        return Ok(path_string(path));
+    }
+    let handles = tg.handles().await?;
+    let peer = resolve_peer(&handles, peer_id).await?;
+    let answer = handles
+        .client
+        .invoke(&tl::functions::stories::GetStoriesById {
+            peer: (&peer).into(),
+            id: vec![story_id],
+        })
+        .await?;
+    let tl::enums::stories::Stories::Stories(stories) = answer;
+    let media = stories
+        .stories
+        .iter()
+        .find_map(|item| match item {
+            tl::enums::StoryItem::Item(item) if item.id == story_id => Some(&item.media),
+            _ => None,
+        })
+        .ok_or_else(no_picture)?;
+    let photo = match media {
+        tl::enums::MessageMedia::Photo(wrapped) => match &wrapped.photo {
+            Some(tl::enums::Photo::Photo(photo)) => photo,
+            _ => return Err(no_picture()),
+        },
+        _ => return Err(no_picture()),
+    };
+    let (thumb_size, width, height) = photo
+        .sizes
+        .iter()
+        .filter_map(|size| match size {
+            tl::enums::PhotoSize::Size(size) => Some((size.r#type.clone(), size.w, size.h)),
+            _ => None,
+        })
+        .last()
+        .ok_or_else(no_picture)?;
+    let source = crate::media::ImageSource {
+        location: tl::types::InputPhotoFileLocation {
+            id: photo.id,
+            access_hash: photo.access_hash,
+            file_reference: photo.file_reference.clone(),
+            thumb_size,
+        }
+        .into(),
+        dc_id: Some(photo.dc_id),
+        width,
+        height,
+        ext: "jpg",
+    };
+    let _permit = tg.downloads.acquire().await.map_err(UiError::internal)?;
+    std::fs::create_dir_all(dir).map_err(UiError::internal)?;
+    crate::media::fetch(&handles.client, &source, &path).await?;
+    Ok(path_string(path))
+}
+
 /// Path of a chat's profile photo, downloading it on first use. A new photo
 /// has a new ID and therefore a new file.
 pub async fn avatar(tg: &Telegram, peer_id: i64, photo_id: &str) -> Result<String, UiError> {

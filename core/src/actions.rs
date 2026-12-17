@@ -2537,6 +2537,131 @@ pub async fn stories_bar(tg: &Telegram) -> Result<Vec<StoriesBarEntry>, UiError>
     Ok(rows.into_iter().map(|(entry, _)| entry).collect())
 }
 
+/// One story of a peer, for the full-screen viewer.
+#[derive(Clone)]
+pub struct StoryViewEntry {
+    pub peer: i64,
+    pub name: String,
+    pub story_id: i32,
+    pub date: i32,
+    pub expire_date: i32,
+    pub caption: Option<String>,
+    /// Photo document id; `0` when the story carries no photo.
+    pub photo_id: i64,
+}
+
+fn story_photo_id(media: &tl::enums::MessageMedia) -> i64 {
+    match media {
+        tl::enums::MessageMedia::Photo(wrapped) => match &wrapped.photo {
+            Some(tl::enums::Photo::Photo(photo)) => photo.id,
+            _ => 0,
+        },
+        _ => 0,
+    }
+}
+
+/// Parse a `stories.getStoriesById` answer into viewer rows. Names come from
+/// the answer's own users/chats, so this is testable without a session.
+fn parse_stories_items(
+    stories: tl::enums::stories::Stories,
+    peer: i64,
+) -> Vec<StoryViewEntry> {
+    let tl::enums::stories::Stories::Stories(stories) = stories;
+    // The answer carries no peer row; the story's own `from_id` names it.
+    let owner = stories
+        .stories
+        .iter()
+        .filter_map(|item| match item {
+            tl::enums::StoryItem::Item(item) => item.from_id.as_ref(),
+            tl::enums::StoryItem::Skipped(_) => None,
+            tl::enums::StoryItem::Deleted(_) => None,
+        })
+        .next();
+    let name = owner
+        .map(|owner| peer_name_of(owner, &stories.users, &stories.chats))
+        .unwrap_or_default();
+    stories
+        .stories
+        .iter()
+        .filter_map(|item| match item {
+            tl::enums::StoryItem::Item(item) => Some(StoryViewEntry {
+                peer,
+                name: name.clone(),
+                story_id: item.id,
+                date: item.date,
+                expire_date: item.expire_date,
+                caption: item.caption.clone(),
+                photo_id: story_photo_id(&item.media),
+            }),
+            _ => None,
+        })
+        .collect()
+}
+
+fn peer_name_of(
+    peer: &tl::enums::Peer,
+    users: &[tl::enums::User],
+    chats: &[tl::enums::Chat],
+) -> String {
+    for user in users {
+        if let tl::enums::User::User(user) = user
+            && matches!(peer, tl::enums::Peer::User(id) if id.user_id == user.id)
+        {
+            return [user.first_name.as_deref(), user.last_name.as_deref()]
+                .into_iter()
+                .flatten()
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+        }
+    }
+    for chat in chats {
+        let matches = match (peer, chat) {
+            (tl::enums::Peer::Chat(id), tl::enums::Chat::Chat(chat)) => id.chat_id == chat.id,
+            (tl::enums::Peer::Channel(id), tl::enums::Chat::Channel(channel)) => {
+                id.channel_id == channel.id
+            }
+            _ => false,
+        };
+        if matches {
+            return match chat {
+                tl::enums::Chat::Chat(chat) => chat.title.clone(),
+                tl::enums::Chat::Channel(channel) => channel.title.clone(),
+                _ => String::new(),
+            };
+        }
+    }
+    String::new()
+}
+
+/// The stories of one peer by id, for the full-screen viewer.
+pub async fn stories_items(
+    tg: &Telegram,
+    peer: i64,
+    ids: &[i32],
+) -> Result<Vec<StoryViewEntry>, UiError> {
+    let handles = tg.handles().await?;
+    let peer_ref = resolve_peer(&handles, peer).await?;
+    let request = tl::functions::stories::GetStoriesById {
+        peer: (&peer_ref).into(),
+        id: ids.to_vec(),
+    };
+    let answer = handles.client.invoke(&request).await?;
+    Ok(parse_stories_items(answer, peer))
+}
+
+/// Mark a peer's stories as read up to `max_id`.
+pub async fn stories_read(tg: &Telegram, peer: i64, max_id: i32) -> Result<(), UiError> {
+    let handles = tg.handles().await?;
+    let peer_ref = resolve_peer(&handles, peer).await?;
+    let request = tl::functions::stories::ReadStories {
+        peer: (&peer_ref).into(),
+        max_id,
+    };
+    handles.client.invoke(&request).await?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod quote_reply_id_tests {
     use super::{quote_reply_id, tl};
@@ -2761,5 +2886,158 @@ mod global_search_filter_tests {
             Some(F::InputMessagesFilterVoice)
         ));
         assert!(messages_filter("chat").is_none());
+    }
+}
+
+#[cfg(test)]
+mod stories_items_tests {
+    use super::parse_stories_items;
+    use grammers_client::tl;
+
+    fn user_fixture() -> tl::types::User {
+        tl::types::User {
+            is_self: false,
+            contact: false,
+            mutual_contact: false,
+            deleted: false,
+            bot: false,
+            bot_chat_history: false,
+            bot_nochats: false,
+            verified: false,
+            restricted: false,
+            min: false,
+            bot_inline_geo: false,
+            support: false,
+            scam: false,
+            apply_min_photo: false,
+            fake: false,
+            bot_attach_menu: false,
+            premium: false,
+            attach_menu_enabled: false,
+            bot_can_edit: false,
+            close_friend: false,
+            stories_hidden: false,
+            stories_unavailable: false,
+            contact_require_premium: false,
+            bot_business: false,
+            bot_has_main_app: false,
+            bot_forum_view: false,
+            bot_forum_can_manage_topics: false,
+            bot_can_manage_bots: false,
+            bot_guestchat: false,
+            bot_guard: false,
+            bot_forum_sidebar: false,
+            id: 0,
+            access_hash: None,
+            first_name: None,
+            last_name: None,
+            username: None,
+            phone: None,
+            photo: None,
+            status: None,
+            bot_info_version: None,
+            restriction_reason: None,
+            bot_inline_placeholder: None,
+            lang_code: None,
+            emoji_status: None,
+            usernames: None,
+            stories_max_id: None,
+            color: None,
+            profile_color: None,
+            bot_active_users: None,
+            bot_verification_icon: None,
+            send_paid_messages_stars: None,
+            linked_community_id: None,
+        }
+    }
+
+
+    fn story_item(id: i32, caption: Option<&str>) -> tl::enums::StoryItem {
+        tl::enums::StoryItem::Item(Box::new(tl::types::StoryItem {
+            pinned: false,
+            public: true,
+            close_friends: false,
+            min: false,
+            noforwards: false,
+            edited: false,
+            contacts: false,
+            selected_contacts: false,
+            out: false,
+            id,
+            date: 1_800_000_000 + id,
+            from_id: Some(tl::enums::Peer::User(tl::types::PeerUser { user_id: 7 })),
+            fwd_from: None,
+            expire_date: 1_800_086_400,
+            caption: caption.map(str::to_string),
+            entities: None,
+            media: tl::enums::MessageMedia::Photo(tl::types::MessageMediaPhoto {
+                spoiler: false,
+                live_photo: false,
+                photo: Some(tl::enums::Photo::Photo(tl::types::Photo {
+                    id: 4242 + i64::from(id),
+                    has_stickers: false,
+                    access_hash: 1,
+                    file_reference: vec![],
+                    date: 1_800_000_000,
+                    sizes: vec![],
+                    video_sizes: None,
+                    dc_id: 2,
+                })),
+                ttl_seconds: None,
+                video: None,
+            }),
+            media_areas: None,
+            privacy: None,
+            views: None,
+            sent_reaction: None,
+            albums: None,
+            music: None,
+        }))
+    }
+
+    fn answer(stories: Vec<tl::enums::StoryItem>) -> tl::enums::stories::Stories {
+        tl::enums::stories::Stories::Stories(tl::types::stories::Stories {
+            count: stories.len() as i32,
+            stories,
+            pinned_to_top: None,
+            chats: Vec::new(),
+            users: vec![tl::enums::User::User(tl::types::User {
+                id: 7,
+                first_name: Some("Ana".into()),
+                last_name: Some("Silva".into()),
+                ..user_fixture()
+            })],
+        })
+    }
+
+    #[test]
+    fn parses_photo_stories_with_peer_name() {
+        let entries = parse_stories_items(
+            answer(vec![story_item(3, Some("oi")), story_item(4, None)]),
+            1007,
+        );
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].peer, 1007);
+        assert_eq!(entries[0].name, "Ana Silva");
+        assert_eq!(entries[0].story_id, 3);
+        assert_eq!(entries[0].photo_id, 4245);
+        assert_eq!(entries[0].caption.as_deref(), Some("oi"));
+        assert_eq!(entries[1].photo_id, 4246);
+        assert!(entries[1].caption.is_none());
+    }
+
+    #[test]
+    fn skips_non_item_stories() {
+        let entries = parse_stories_items(
+            answer(vec![tl::enums::StoryItem::Skipped(tl::types::StoryItemSkipped {
+                close_friends: false,
+                live: false,
+                id: 9,
+                date: 1_800_000_000,
+                expire_date: 1_800_086_400,
+            })]),
+            1007,
+        );
+        assert!(entries.is_empty());
     }
 }

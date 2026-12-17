@@ -27,6 +27,7 @@ mod icons;
 mod layout;
 mod notifications;
 mod photo_menu;
+mod stories_viewer;
 mod rich_text;
 mod sticker_anim;
 mod webm_decode;

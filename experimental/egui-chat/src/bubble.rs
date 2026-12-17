@@ -498,7 +498,7 @@ fn v1_aspect_media_size(ratio: f32, max_width: f32, max_height: f32) -> egui::Ve
     let width = max_width.min(max_height * ratio).max(0.0);
     vec2(width, width / ratio)
 }
-const PREVIEW_MEDIA_MAX_H: f32 = 360.0;
+const PREVIEW_MEDIA_MAX_H: f32 = 480.0;
 const PREVIEW_FLOAT_PAD_X: f32 = 10.0;
 const PREVIEW_FLOAT_PAD_Y: f32 = 4.0;
 /// Gap between the photo top edge and the floating caption box.
@@ -1800,6 +1800,7 @@ impl Bubble {
         large_emoji: bool,
         unread_index: Option<usize>,
         search: Option<&SearchHighlight>,
+        deleted: &std::collections::HashSet<i32>,
     ) -> Self {
         let row = &rows[index];
         let is_v2 = theme::is_visual_v2(ui.ctx());
@@ -2012,7 +2013,12 @@ impl Bubble {
                 .binary_search_by_key(&reply_id, |r| r.id)
                 .ok()
                 .and_then(|i| rows.get(i));
-            let bar_color = if row.outgoing {
+            // A deleted original: tdesktop labels the chip outright in red,
+            // even when a stale local row is still around.
+            let deleted_target = deleted.contains(&reply_id);
+            let bar_color = if deleted_target {
+                theme.photo_menu.danger
+            } else if row.outgoing {
                 colors.msg_out_reply_bar_color
             } else if let Some(t) = target {
                 appearance::peer_name_color(&colors, t.sender_id.unwrap_or(t.peer_id))
@@ -2027,17 +2033,24 @@ impl Bubble {
                     (t.kind == "sticker" && !is_v2)
                         || (t.kind != "sticker" && t.image_w > 0 && t.image_h > 0)
                 });
-            let name = target
-                .map(|t| {
-                    if t.sender_name.is_empty() {
-                        if t.outgoing { "Você" } else { "Mensagem" }
-                    } else {
-                        t.sender_name.as_str()
-                    }
-                })
-                .unwrap_or("Resposta");
-            let excerpt = target
-                .map(|t| {
+            let name = if deleted_target {
+                "Mensagem apagada"
+            } else {
+                target
+                    .map(|t| {
+                        if t.sender_name.is_empty() {
+                            if t.outgoing { "Você" } else { "Mensagem" }
+                        } else {
+                            t.sender_name.as_str()
+                        }
+                    })
+                    .unwrap_or("Resposta")
+            };
+            let excerpt = if deleted_target {
+                String::new()
+            } else {
+                target
+                    .map(|t| {
                     if !t.text.is_empty() {
                         chats::mask_spoilers(&t.text, &t.entities)
                             .lines()
@@ -2052,7 +2065,8 @@ impl Bubble {
                         attachment_label(t).unwrap_or_else(|| "Mídia".into())
                     }
                 })
-                .unwrap_or_else(|| "Mensagem original".into());
+                .unwrap_or_else(|| "Mensagem original".into())
+            };
             let (r_w, show_thumb) = if bare_sticker {
                 let quote_width = if sticker_reply_stacked {
                     limit
@@ -2697,6 +2711,7 @@ impl Bubble {
         large_emoji: bool,
         unread_index: Option<usize>,
         search: Option<&SearchHighlight>,
+        deleted: &std::collections::HashSet<i32>,
     ) -> Self {
         let count = end - start;
         // tdesktop group geometry: albums span the full bubble content width
@@ -2765,6 +2780,7 @@ impl Bubble {
             large_emoji,
             unread_index,
             search,
+            deleted,
         );
         if caption_index != start {
             let caption = Self::measure(
@@ -2780,6 +2796,7 @@ impl Bubble {
                 large_emoji,
                 unread_index,
                 search,
+                deleted,
             );
             bubble.body = caption.body;
             bubble.links = caption.links;
@@ -2809,6 +2826,7 @@ impl Bubble {
             large_emoji,
             unread_index,
             search,
+            deleted,
         );
         bubble.tail = last.tail;
         bubble.avatar = last.avatar;
@@ -4829,6 +4847,7 @@ mod tests {
         let mut result = ctx.run_ui(egui::RawInput::default(), |ui| {
             let bubble = Bubble::measure(
                 ui, &rows, 1, 420.0, true, false, false, theme, 1.0, true, None, None,
+                &Default::default(),
             );
             assert!(!bubble.standalone_media);
             assert!(bubble.sender.is_some());
@@ -4882,6 +4901,7 @@ mod tests {
         let mut result = ctx.run_ui(egui::RawInput::default(), |ui| {
             let bubble = Bubble::measure(
                 ui, &rows, 1, 360.0, false, false, false, theme, 1.0, false, None, None,
+            &Default::default(),
             );
             assert!(bubble.reply_thumb);
             assert!(bubble.reply_thumb_sticker);
@@ -5047,6 +5067,7 @@ mod tests {
         let mut result = ctx.run_ui(egui::RawInput::default(), |ui| {
             let bubble = Bubble::measure(
                 ui, &rows, 0, 520.0, false, false, false, theme, 1.0, false, None, None,
+            &Default::default(),
             );
             assert!(!bubble.standalone_media);
             assert_eq!(bubble.media_width, bubble.width);
@@ -5092,6 +5113,7 @@ mod tests {
         let mut result = ctx.run_ui(egui::RawInput::default(), |ui| {
             let bubble = Bubble::measure(
                 ui, &rows, 0, 520.0, false, false, false, theme, 1.0, false, None, None,
+            &Default::default(),
             );
             assert!(bubble.standalone_media);
             assert!(bubble.height <= V1_MEDIA_MAX_H);
@@ -5368,7 +5390,7 @@ mod tests {
         let rows = [photo, reply];
         let mut result = ctx.run_ui(egui::RawInput::default(), |ui| {
             let bubble = Bubble::measure(ui, &rows, 1, 400.0, false, false, false,
-                theme, 1.0, false, None, None);
+                theme, 1.0, false, None, None, &Default::default());
             assert!(bubble.reply_thumb);
             bubble.paint(ui, Rect::from_min_size(pos2(0.0, 0.0), vec2(600.0, 400.0)),
                 0.0, &rows[1], None, None, 0, 0.0, theme, AudioDisplay::default(),
@@ -5430,6 +5452,7 @@ mod tests {
                         false,
                         None,
                         None,
+                    &Default::default(),
                     );
                     let out = b.paint(
                         ui,

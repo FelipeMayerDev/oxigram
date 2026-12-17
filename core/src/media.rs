@@ -146,15 +146,51 @@ pub fn describe(message: &Message) -> MediaInfo {
         // A link preview is still an ordinary text message.
         None => MediaInfo::plain("text"),
         Some(Media::WebPage(page)) => {
-            let image = match &page.raw.webpage {
-                tl::enums::WebPage::Page(page) => page.photo.as_ref().and_then(photo_thumbnail)
-                    .or_else(|| match page.document.as_ref()? {
-                        tl::enums::Document::Document(document) => document_thumbnail(document),
+            let (image, dimensions, duration) = match &page.raw.webpage {
+                tl::enums::WebPage::Page(page) => {
+                    let image = page.photo.as_ref().and_then(photo_thumbnail).or_else(
+                        || match page.document.as_ref()? {
+                            tl::enums::Document::Document(document) => {
+                                document_thumbnail(document)
+                            }
+                            _ => None,
+                        },
+                    );
+                    // Embedded videos (x.com and friends) carry their own
+                    // intrinsic size and duration even when the photo is a
+                    // small square thumbnail or missing.
+                    // The video behind an embed (x.com and friends) arrives as
+                    // `document` with its intrinsic size; the photo is often a
+                    // small square thumbnail.
+                    let doc_dims = match page.document.as_ref() {
+                        Some(tl::enums::Document::Document(document)) => document
+                            .attributes
+                            .iter()
+                            .find_map(|attr| match attr {
+                                tl::enums::DocumentAttribute::ImageSize(size) => {
+                                    Some((i32::from(size.w), i32::from(size.h)))
+                                }
+                                _ => None,
+                            }),
                         _ => None,
-                    }),
-                _ => None,
+                    };
+                    let dimensions = doc_dims
+                        .filter(|(w, h)| *w > 0 && *h > 0)
+                        .or_else(|| {
+                            page.embed_width
+                                .zip(page.embed_height)
+                                .map(|(w, h)| (i32::from(w), i32::from(h)))
+                        });
+                    (image, dimensions, page.duration.unwrap_or(0))
+                }
+                _ => (None, None, 0),
             };
-            MediaInfo { image, ..MediaInfo::plain("text") }
+            MediaInfo {
+                image,
+                dimensions,
+                duration,
+                ..MediaInfo::plain("text")
+            }
         }
         Some(Media::Photo(photo)) => MediaInfo {
             file_ext: photo.raw.ttl_seconds.is_none().then_some("jpg"),

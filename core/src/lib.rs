@@ -14,6 +14,7 @@ pub mod login;
 pub mod markup;
 pub mod media;
 pub mod mem;
+pub mod prefetch;
 pub mod proxy;
 mod proxy_http;
 mod proxy_ws;

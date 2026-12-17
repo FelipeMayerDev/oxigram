@@ -2287,6 +2287,7 @@ mod tests {
                 false,
                 None,
                 None,
+                &Default::default(),
             );
             audio_media = audio_bubble.media;
             let middle = audio_bubble.paint(
@@ -2352,6 +2353,7 @@ mod tests {
                 false,
                 None,
                 None,
+                &Default::default(),
             );
             let voice_out = voice_bubble.paint(
                 ui,

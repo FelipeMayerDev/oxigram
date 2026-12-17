@@ -59,6 +59,36 @@ pub(super) fn settings(
     }
 }
 
+/// Opt-in headless bootstrap: `RUSTGRAM_MCP_ENABLE=read|full` starts the
+/// loopback server at construction and records the connection secret next to
+/// the profile (`mcp-server.json`, mode 0600) instead of only offering it
+/// through the clipboard. Never enabled implicitly; signing out or locking
+/// still drops the server.
+pub(super) fn autostart(ctx: &egui::Context) -> Option<Server> {
+    let write = match std::env::var("RUSTGRAM_MCP_ENABLE").as_deref() {
+        Ok("full") => true,
+        Ok("read") => false,
+        _ => return None,
+    };
+    let server = Server::start(ctx.clone(), write).ok()?;
+    if let Some(dir) = dirs::config_dir().map(|dir| dir.join(super::APP_ID)) {
+        let path = dir.join("mcp-server.json");
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(mut file) = std::fs::File::create(&path) {
+            use std::io::Write as _;
+            let _ = file.write_all(server.config.as_bytes());
+            drop(file);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let perms = std::fs::Permissions::from_mode(0o600);
+                let _ = std::fs::set_permissions(&path, perms);
+            }
+        }
+    }
+    Some(server)
+}
+
 const MAX: u64 = 16 * 1024 * 1024;
 const WAIT: Duration = Duration::from_secs(90);
 impl Server {

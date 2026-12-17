@@ -34,9 +34,13 @@ use crate::photo_menu;
 mod proxy_settings_ui;
 
 const PAGE_SIZE: usize = 80;
-/// Decoded picture textures kept in memory (LRU). 48 forced re-decodes
-/// (and placeholder flashes) after short scrolls; 512 keeps a long
-/// session of chat switches fully warm, like tdesktop's media cache.
+/// Byte budget for decoded picture textures (RGBA pixels), following
+/// zapfast's `image_cache.rs`: big photos cost their real decoded size
+/// instead of counting like a tiny thumbnail, so memory stays bounded
+/// no matter the entry mix.
+const PICTURE_BUDGET_BYTES: usize = 48 * 1024 * 1024;
+/// Scales the retry-backoff map cap in [`Pictures`]; texture eviction
+/// itself is byte-budgeted by [`PICTURE_BUDGET_BYTES`], not counted.
 const THUMB_LIMIT: usize = 512;
 const THUMB_IN_FLIGHT: usize = 16;
 /// Newest thumbnails prefetched when a history page lands, so the first
@@ -9787,6 +9791,35 @@ impl Pictures {
         self.entries.get(&key).and_then(Option::as_ref)
     }
 
+    /// Decoded RGBA bytes a texture occupies.
+    fn tex_bytes(texture: Option<&TextureHandle>) -> usize {
+        texture.map_or(0, |texture| {
+            let [w, h] = texture.size();
+            w * h * 4
+        })
+    }
+
+    /// Total decoded-pixel bytes currently held.
+    fn bytes_used(&self) -> usize {
+        self.entries
+            .values()
+            .map(|texture| Self::tex_bytes(texture.as_ref()))
+            .sum()
+    }
+
+    /// Evicts oldest LRU entries until the cache fits the byte budget.
+    /// The newest entry is never reached: an egui texture is capped at
+    /// 2048x2048 (16 MiB decoded), well under the budget.
+    fn evict_over_budget(&mut self) {
+        while self.bytes_used() > PICTURE_BUDGET_BYTES {
+            if let Some(old) = self.order.pop_front() {
+                self.entries.remove(&old);
+            } else {
+                break;
+            }
+        }
+    }
+
     fn retry_allowed(&mut self, key: MediaKey, now: Instant) -> bool {
         match self.failed_until.get(&key).copied() {
             Some(until) if now < until => false,
@@ -9817,11 +9850,7 @@ impl Pictures {
                 self.failed_until.retain(|_, until| *until > Instant::now());
             }
         }
-        while self.order.len() > THUMB_LIMIT {
-            if let Some(old) = self.order.pop_front() {
-                self.entries.remove(&old);
-            }
-        }
+        self.evict_over_budget();
     }
 
     /// Adopts a playback's last frame as the row's poster, so a scroll that
@@ -9831,11 +9860,7 @@ impl Pictures {
         self.entries.insert(key, Some(texture));
         self.order.retain(|old| *old != key);
         self.order.push_back(key);
-        while self.order.len() > THUMB_LIMIT {
-            if let Some(old) = self.order.pop_front() {
-                self.entries.remove(&old);
-            }
-        }
+        self.evict_over_budget();
     }
 }
 
@@ -12786,7 +12811,7 @@ impl CacheChat {
             proxy_settings_ui::initial_proxy_settings(&preferences, proxy_settings_fixture);
         let mut app = Self {
             window_position_checked: false,
-            mcp: None,
+            mcp: mcp::autostart(ctx),
             theme: dev.then(crate::theme::Watcher::new),
             request,
             page_requests,
@@ -38514,6 +38539,10 @@ impl eframe::App for CacheChat {
         self.update_auto_lock(ctx);
         if self.locked || !self.connected || self.qr_login_visible || self.phone_login_stage.is_some() {
             self.mcp = None;
+        } else if self.mcp.is_none() {
+            // Session is live again (initial connect or unlock): the opt-in
+            // headless bootstrap re-arms the loopback server.
+            self.mcp = mcp::autostart(ctx);
         }
         mcp::dispatch(self, ctx);
         self.advance_fixture_arrivals(ctx);
@@ -40387,16 +40416,67 @@ mod tests {
         assert!(pictures.get(&request, &row).is_some());
         assert!(requests.try_recv().is_err(), "a stashed poster needs no re-fetch");
 
-        // The stash is regular LRU state: it trims like any thumbnail.
-        for id in 0..super::THUMB_LIMIT as i64 {
-            let filler = context.load_texture(
-                "filler",
-                egui::ColorImage::new([1, 1], vec![egui::Color32::GRAY]),
-                egui::TextureOptions::LINEAR,
-            );
-            pictures.keep((100 + id, 1), filler);
+        // The stash is regular LRU state: it trims when the byte budget
+        // overflows (each filler is 1 MiB of decoded pixels).
+        let filler = context.load_texture(
+            "filler",
+            egui::ColorImage::new([512, 512], vec![egui::Color32::GRAY; 512 * 512]),
+            egui::TextureOptions::LINEAR,
+        );
+        for id in 0..50 {
+            pictures.keep((100 + id, 1), filler.clone());
         }
         assert!(!pictures.entries.contains_key(&key), "oldest entries trim first");
+        assert_eq!(pictures.entries.len(), 48, "50 MiB of fillers trim to the 48 MiB budget");
+        assert!(pictures.bytes_used() <= super::PICTURE_BUDGET_BYTES);
+    }
+
+    #[test]
+    fn picture_cache_count_is_free_within_the_byte_budget() {
+        let context = egui::Context::default();
+        let mut pictures = super::Pictures::new();
+        let tiny = egui::ColorImage::new([1, 1], vec![egui::Color32::WHITE]);
+
+        // 600 tiny thumbs cost ~2.4 KiB: all stay, the old 512 count cap is gone.
+        for id in 0..600 {
+            pictures.finish(&context, (5, id), Some(tiny.clone()));
+        }
+        assert_eq!(pictures.entries.len(), 600);
+        assert!(pictures.bytes_used() <= super::PICTURE_BUDGET_BYTES);
+    }
+
+    #[test]
+    fn big_picture_entries_evict_oldest_under_the_byte_budget() {
+        let context = egui::Context::default();
+        let mut pictures = super::Pictures::new();
+
+        // Four 16 MiB entries = 64 MiB: over the 48 MiB budget, so the
+        // oldest dies and three exactly fill it.
+        let mega = egui::ColorImage::new([2048, 2048], vec![egui::Color32::WHITE; 2048 * 2048]);
+        for id in 1..=4 {
+            pictures.finish(&context, (id, 1), Some(mega.clone()));
+        }
+
+        assert!(!pictures.entries.contains_key(&(1, 1)), "oldest entries evict first");
+        assert_eq!(pictures.entries.len(), 3);
+        assert_eq!(pictures.bytes_used(), super::PICTURE_BUDGET_BYTES);
+    }
+
+    #[test]
+    fn picture_bytes_used_tracks_decoded_pixel_size() {
+        let context = egui::Context::default();
+        let mut pictures = super::Pictures::new();
+        pictures.finish(
+            &context,
+            (7, 1),
+            Some(egui::ColorImage::new([3, 2], vec![egui::Color32::WHITE; 6])),
+        );
+        pictures.finish(
+            &context,
+            (7, 2),
+            Some(egui::ColorImage::new([4, 4], vec![egui::Color32::WHITE; 16])),
+        );
+        assert_eq!(pictures.bytes_used(), 3 * 2 * 4 + 4 * 4 * 4);
     }
 
     #[test]

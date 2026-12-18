@@ -156,6 +156,40 @@ pub fn badge(p: &egui::Painter, right: f32, center_y: f32, count: i32, muted: bo
     p.text(rect.center(), Align2::CENTER_CENTER, label, font, fg);
 }
 
+/// tdesktop `dialogsUnreadReaction`: an 18 px heart icon for unseen
+/// reactions (no badge circle). Returns the width it took.
+pub fn reaction_badge(p: &egui::Painter, right: f32, center_y: f32, color: Color32) -> f32 {
+    const SIZE: f32 = 18.0;
+    paint_heart(p, Pos2::new(right - SIZE * 0.5, center_y + 0.5), 7.0, color);
+    SIZE
+}
+
+/// A filled heart (the classic parametric curve) of half-width `r`.
+pub fn paint_heart(p: &egui::Painter, center: Pos2, r: f32, color: Color32) {
+    let scale = r / 16.0;
+    let points: Vec<Pos2> = (0..48)
+        .map(|i| {
+            let t = i as f32 / 48.0 * std::f32::consts::TAU;
+            let x = 16.0 * t.sin().powi(3);
+            let y = 13.0 * t.cos() - 5.0 * (2.0 * t).cos() - 2.0 * (3.0 * t).cos() - (4.0 * t).cos();
+            center + vec2(x * scale, -y * scale - 1.5 * scale)
+        })
+        .collect();
+    // The notch makes it non-convex: fan the fill from the center, then
+    // stroke the outline for anti-aliasing.
+    let mut mesh = egui::Mesh::default();
+    mesh.colored_vertex(center, color);
+    for point in &points {
+        mesh.colored_vertex(*point, color);
+    }
+    let n = points.len() as u32;
+    for i in 0..n {
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+    }
+    p.add(mesh);
+    p.add(egui::Shape::closed_line(points, egui::Stroke::new(0.8, color)));
+}
+
 pub fn badge_width(p: &egui::Painter, count: i32) -> Option<f32> {
     let label = badge_label(count)?;
     let font = appearance::themed_font(p.ctx(), appearance::STYLE_BADGE);

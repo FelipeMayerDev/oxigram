@@ -10067,6 +10067,13 @@ const PREVIEW_THUMB: f32 = 20.0;
 /// Paints a chat-list preview thumbnail cropped to a centered square, like
 /// tdesktop's cover-fit thumbnails.
 fn paint_preview_thumb(ui: &Ui, texture: &TextureHandle, rect: Rect) {
+    paint_preview_thumb_rounded(ui, texture, rect, 4.0);
+}
+
+/// tdesktop `dialogsMiniPreview`: 16 px, 2 px apart, 3 px before the text.
+const CLASSIC_PREVIEW_THUMB: f32 = 16.0;
+
+fn paint_preview_thumb_rounded(ui: &Ui, texture: &TextureHandle, rect: Rect, radius: f32) {
     let size = texture.size_vec2();
     let side = size.x.min(size.y).max(1.0);
     let uv = Rect::from_center_size(
@@ -10075,7 +10082,7 @@ fn paint_preview_thumb(ui: &Ui, texture: &TextureHandle, rect: Rect) {
     );
     egui::Image::new((texture.id(), rect.size()))
         .uv(uv)
-        .corner_radius(4)
+        .corner_radius(radius)
         .paint_at(ui, rect);
 }
 
@@ -32446,6 +32453,16 @@ impl CacheChat {
                 appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_NAME),
                 colors.window_fg,
             );
+            let unread = crate::rich_text::archived_badge_count(
+                self.archived_unread_server,
+                crate::rich_text::archived_unread_count(&self.dialogs),
+            )
+            .min(i32::MAX as usize) as i32;
+            let unread_width =
+                crate::widgets::badge_width(ui.painter(), unread).map_or(0.0, |w| w + 5.0);
+            let heart = self.dialogs.iter().any(|row| row.archived && row.unread_reactions > 0);
+            let badges_width =
+                10.0 + unread_width + if heart { 18.0 + 5.0 } else { 0.0 };
             // tdesktop lists the archived chats by recency, unread ones highlighted.
             let mut archived: Vec<_> = self.dialogs.iter().filter(|row| row.archived).collect();
             archived.sort_by_key(|row| std::cmp::Reverse(row.last_date));
@@ -32462,23 +32479,18 @@ impl CacheChat {
                 list_line_parts(
                     ui,
                     rect.left_top() + vec2(metrics.dialog_name_left, metrics.dialog_preview_top),
-                    rect.width() - metrics.dialog_name_left - 44.0,
+                    rect.width() - metrics.dialog_name_left - badges_width,
                     &parts,
                 );
             }
-            let unread = crate::rich_text::archived_badge_count(
-                self.archived_unread_server,
-                crate::rich_text::archived_unread_count(&self.dialogs),
-            );
             if unread > 0 {
-                crate::widgets::badge(
-                    ui.painter(),
-                    rect.right() - 10.0,
-                    rect.center().y,
-                    unread.min(i32::MAX as usize) as i32,
-                    true,
-                    theme,
-                );
+                crate::widgets::badge(ui.painter(), rect.right() - 10.0, rect.center().y, unread, true, theme);
+            }
+            // tdesktop's folder row: a muted heart left of the counter when an
+            // archived chat has unseen reactions.
+            if heart {
+                let right = rect.right() - 10.0 - unread_width;
+                crate::widgets::reaction_badge(ui.painter(), right, rect.center().y, colors.dialogs_unread_bg_muted);
             }
             if response.clicked() {
                 self.archived = true;
@@ -32742,12 +32754,14 @@ impl CacheChat {
                     let media_only = dialog_preview_is_media_only(row);
                     let (sender, body) = dialog_preview_parts(row);
                     let mentions = row.details.unread_mentions > 0;
-                    let unread_badge_width = if mentions && row.unread > 0 {
+                    // tdesktop: "@" wins over the unseen-reactions heart.
+                    let reactions = !mentions && row.unread_reactions > 0;
+                    let unread_badge_width = if row.unread > 0 {
                         crate::widgets::badge_width(&p, row.unread).unwrap_or(19.0)
                     } else {
                         0.0
                     };
-                    let badges = if mentions {
+                    let badges = if mentions || reactions {
                         18.0 + if row.unread > 0 { 5.0 + unread_badge_width } else { 0.0 }
                     } else if row.unread > 0 {
                         unread_badge_width
@@ -32765,19 +32779,42 @@ impl CacheChat {
                     } else {
                         colors.dialogs_text_fg
                     };
-                    let thumb_key = (typing_preview.is_none()
-                        && draft.is_none()
-                        && row.details.last_has_image
-                        && matches!(row.details.last_kind.as_str(), "photo" | "video" | "gif"))
-                    .then_some((row.id, row.last_id));
-                    let preview_thumb = thumb_key.and_then(|key| {
-                            self.previews.preview(ui.ctx(), key, &row.details.last_stripped_thumb)
-                        });
-                    wanted_previews.extend(thumb_key);
+                    // tdesktop `kMaxPreviewImages`: up to three album thumbnails;
+                    // round video notes are drawn as ellipses.
+                    let thumbable = |kind: &str| matches!(kind, "photo" | "video" | "gif" | "round");
+                    let thumb_items: Vec<(MediaKey, &[u8], bool)> =
+                        if typing_preview.is_some() || draft.is_some() {
+                            Vec::new()
+                        } else if row.details.last_album.len() > 1 {
+                            row.details
+                                .last_album
+                                .iter()
+                                .filter(|item| item.has_image && thumbable(&item.kind))
+                                .take(3)
+                                .map(|item| {
+                                    ((row.id, item.id), item.stripped_thumb.as_slice(), item.kind == "round")
+                                })
+                                .collect()
+                        } else if row.details.last_has_image && thumbable(&row.details.last_kind) {
+                            vec![(
+                                (row.id, row.last_id),
+                                row.details.last_stripped_thumb.as_slice(),
+                                row.details.last_kind == "round",
+                            )]
+                        } else {
+                            Vec::new()
+                        };
+                    let preview_thumbs: Vec<(TextureHandle, bool)> = thumb_items
+                        .iter()
+                        .filter_map(|(key, stripped, round)| {
+                            Some((self.previews.preview(ui.ctx(), *key, stripped)?, *round))
+                        })
+                        .collect();
+                    wanted_previews.extend(thumb_items.iter().map(|(key, _, _)| *key));
                     let doc_icon = media_only
                         && typing_preview.is_none()
                         && draft.is_none()
-                        && preview_thumb.is_none()
+                        && preview_thumbs.is_empty()
                         && row.details.last_kind == "document";
                     let line: Vec<(String, FontId, Color32)> =
                         if let Some(typing) = &typing_preview {
@@ -32810,15 +32847,20 @@ impl CacheChat {
                                     },
                                 ));
                             }
-                            if preview_thumb.is_some() || doc_icon {
-                                // Room for the thumbnail drawn over this gap.
+                            if !preview_thumbs.is_empty() || doc_icon {
+                                // Room for the thumbnails drawn over this gap.
                                 let space = p
                                     .layout_no_wrap(" ".into(), preview_font.clone(), preview_color)
                                     .size()
                                     .x
                                     .max(1.0);
+                                let gap = if doc_icon {
+                                    PREVIEW_THUMB + 4.0
+                                } else {
+                                    preview_thumbs.len() as f32 * (CLASSIC_PREVIEW_THUMB + 2.0) + 3.0
+                                };
                                 line.push((
-                                    " ".repeat(((PREVIEW_THUMB + 4.0) / space).ceil() as usize),
+                                    " ".repeat((gap / space).ceil() as usize),
                                     preview_font.clone(),
                                     Color32::TRANSPARENT,
                                 ));
@@ -32843,19 +32885,25 @@ impl CacheChat {
                         rect.right() - left.x - badges - metrics.dialog_right_padding,
                         &line,
                     );
-                    if let Some(texture) = preview_thumb.as_ref() {
+                    if !preview_thumbs.is_empty() {
                         let (prefix, font, color) = if sender.is_some() {
                             (line[0].0, line[0].1.clone(), line[0].2)
                         } else {
                             ("", line[0].1.clone(), line[0].2)
                         };
                         let prefix_size = p.layout_no_wrap(prefix.to_owned(), font, color).size();
-                        let thumb = Rect::from_min_size(
-                            preview_origin
-                                + vec2(prefix_size.x, (prefix_size.y - PREVIEW_THUMB) * 0.5),
-                            egui::Vec2::splat(PREVIEW_THUMB),
-                        );
-                        paint_preview_thumb(ui, texture, thumb);
+                        for (i, (texture, round)) in preview_thumbs.iter().enumerate() {
+                            let thumb = Rect::from_min_size(
+                                preview_origin
+                                    + vec2(
+                                        prefix_size.x + i as f32 * (CLASSIC_PREVIEW_THUMB + 2.0),
+                                        (prefix_size.y - CLASSIC_PREVIEW_THUMB) * 0.5,
+                                    ),
+                                egui::Vec2::splat(CLASSIC_PREVIEW_THUMB),
+                            );
+                            let radius = if *round { CLASSIC_PREVIEW_THUMB * 0.5 } else { 2.0 };
+                            paint_preview_thumb_rounded(ui, texture, thumb, radius);
+                        }
                     }
                     if doc_icon {
                         let (prefix, font) = if sender.is_some() {
@@ -32900,6 +32948,23 @@ impl CacheChat {
                         );
                         p.rect_filled(mention, 9, colors.dialogs_unread_bg);
                         crate::icons::draw(&p, mention.center(), Icon::MentionAt, 20.0, Color32::WHITE);
+                    }
+                    if reactions {
+                        crate::widgets::reaction_badge(
+                            ui.painter(),
+                            rect.right()
+                                - metrics.dialog_right_padding
+                                - unread_badge_width
+                                - if row.unread > 0 { 5.0 } else { 0.0 },
+                            rect.top() + metrics.dialog_badge_top,
+                            if active {
+                                colors.window_fg
+                            } else if row.muted {
+                                colors.dialogs_unread_bg_muted
+                            } else {
+                                colors.attention_button_fg
+                            },
+                        );
                     }
                     if row.unread > 0 {
                         crate::widgets::badge(

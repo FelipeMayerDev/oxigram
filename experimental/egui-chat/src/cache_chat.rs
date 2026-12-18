@@ -2073,6 +2073,7 @@ enum ChatListFilter {
 enum SharedMediaTab {
     #[default]
     Photos,
+    Videos,
     Files,
     Links,
     Music,
@@ -2082,8 +2083,9 @@ enum SharedMediaTab {
 }
 
 impl SharedMediaTab {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Photos,
+        Self::Videos,
         Self::Files,
         Self::Links,
         Self::Music,
@@ -2095,6 +2097,7 @@ impl SharedMediaTab {
     fn label(self) -> &'static str {
         match self {
             Self::Photos => "Fotos",
+            Self::Videos => "Vídeos",
             Self::Files => "Arquivos",
             Self::Links => "Links",
             Self::Music => "Música",
@@ -2107,6 +2110,7 @@ impl SharedMediaTab {
     fn api_kind(self) -> &'static str {
         match self {
             Self::Photos => "photo",
+            Self::Videos => "video",
             Self::Files => "file",
             Self::Links => "link",
             Self::Music => "audio",
@@ -2119,6 +2123,7 @@ impl SharedMediaTab {
     fn icon(self) -> Icon {
         match self {
             Self::Photos => Icon::Photo,
+            Self::Videos => Icon::Video,
             Self::Files => Icon::File,
             Self::Links => Icon::Link,
             Self::Music => Icon::Audio,
@@ -2137,6 +2142,7 @@ impl SharedMediaTab {
                 // ponytail: Photos approximated as kind=="photo"; `includes`
                 // also counts videos-with-preview, SQL groups by kind only.
                 Self::Photos => kind == "photo",
+                Self::Videos => kind == "video",
                 Self::Gifs => kind == "gif",
                 Self::Files => kind == "document",
                 Self::Music => kind == "audio",
@@ -2149,7 +2155,8 @@ impl SharedMediaTab {
 
     fn includes(self, row: &MessageRow) -> bool {
         match self {
-            Self::Photos => image_message(row) && row.kind != "gif",
+            Self::Photos => image_message(row) && row.kind == "photo",
+            Self::Videos => row.kind == "video",
             // History rows carry no pinned flag, so the pinned tab has no
             // cached fallback; it only shows the remote listing.
             Self::Pinned => false,
@@ -10720,6 +10727,23 @@ fn composer_key_modifiers(send_on_enter: bool) -> (egui::Modifiers, egui::Modifi
 }
 
 /// A tdesktop profile action: round icon with a small caption underneath.
+/// tdesktop's shared-media rows: icon, singular/plural label and the
+/// section a click opens (polls and video messages have none here).
+fn info_media_row(kind: &str) -> Option<(Icon, &'static str, &'static str, Option<SharedMediaTab>)> {
+    Some(match kind {
+        "photo" => (Icon::Photo, "foto", "fotos", Some(SharedMediaTab::Photos)),
+        "video" => (Icon::Video, "vídeo", "vídeos", Some(SharedMediaTab::Videos)),
+        "file" => (Icon::File, "arquivo", "arquivos", Some(SharedMediaTab::Files)),
+        "audio" => (Icon::Audio, "arquivo de áudio", "arquivos de áudio", Some(SharedMediaTab::Music)),
+        "link" => (Icon::Link, "link compartilhado", "links compartilhados", Some(SharedMediaTab::Links)),
+        "poll" => (Icon::Poll, "enquete", "enquetes", None),
+        "voice" => (Icon::Voice, "mensagem de voz", "mensagens de voz", Some(SharedMediaTab::Voice)),
+        "round" => (Icon::Video, "mensagem de vídeo", "mensagens de vídeo", None),
+        "gif" => (Icon::Gif, "GIF", "GIFs", Some(SharedMediaTab::Gifs)),
+        _ => return None,
+    })
+}
+
 fn info_action_button(
     ui: &mut Ui,
     id: &'static str,
@@ -12115,6 +12139,9 @@ pub struct CacheChat {
     self_premium: bool,
     peer_info_errors: HashMap<i64, String>,
     info_media_tab: SharedMediaTab,
+    /// The shared-media section opened from a row of the info panel.
+    info_media_page: Option<SharedMediaTab>,
+    info_menu_anchor: Option<Rect>,
     shared_media_pending: HashMap<(i64, SharedMediaTab), u64>,
     shared_media: HashMap<(i64, SharedMediaTab), Result<Vec<MessageRow>, String>>,
     shared_media_sequence: u64,
@@ -13185,6 +13212,8 @@ impl CacheChat {
             self_premium: false,
             peer_info_errors: HashMap::new(),
             info_media_tab: SharedMediaTab::default(),
+            info_media_page: None,
+            info_menu_anchor: None,
             shared_media_pending: HashMap::new(),
             shared_media: HashMap::new(),
             shared_media_sequence: 0,
@@ -13943,6 +13972,9 @@ impl CacheChat {
                         rank: String::new(),
                         administrator: false,
                         creator: false,
+                        is_self: false,
+                        photo_id: None,
+                        presence: rustgram_core::store::chats::Presence { kind: "recently", at: 0 },
                     })
                     .collect(),
             );
@@ -14342,6 +14374,9 @@ impl CacheChat {
                         rank: String::new(),
                         administrator: false,
                         creator: false,
+                        is_self: false,
+                        photo_id: None,
+                        presence: rustgram_core::store::chats::Presence { kind: "recently", at: 0 },
                     },
                     online::GroupMember {
                         id: -73,
@@ -14350,6 +14385,9 @@ impl CacheChat {
                         rank: String::new(),
                         administrator: true,
                         creator: true,
+                        is_self: false,
+                        photo_id: None,
+                        presence: rustgram_core::store::chats::Presence { kind: "recently", at: 0 },
                     },
                 ],
             );
@@ -15468,6 +15506,7 @@ impl CacheChat {
         self.peer = Some(peer);
         let _ = self.request.send(Request::ActiveChat(Some(peer)));
         self.info_media_tab = SharedMediaTab::default();
+        self.info_media_page = None;
         self.reply_highlight = None;
         self.pending_jump = None;
         self.who_reacted_popup = None;
@@ -34633,19 +34672,22 @@ impl CacheChat {
         ui: &mut Ui,
         peer: i64,
         colors: crate::theme::Palette,
+        tabs: bool,
     ) {
-        ui.separator();
-        ui.label("Mídia compartilhada");
-        for tabs in SharedMediaTab::ALL.chunks(3) {
-            ui.horizontal(|ui| {
-                for tab in tabs {
-                    let label = match self.media_count_for(peer, *tab) {
-                        Some(0) | None => tab.label().to_owned(),
-                        Some(count) => format!("{} {}", tab.label(), count),
-                    };
-                    ui.selectable_value(&mut self.info_media_tab, *tab, label);
-                }
-            });
+        if tabs {
+            ui.separator();
+            ui.label("Mídia compartilhada");
+            for tabs in SharedMediaTab::ALL.chunks(3) {
+                ui.horizontal(|ui| {
+                    for tab in tabs {
+                        let label = match self.media_count_for(peer, *tab) {
+                            Some(0) | None => tab.label().to_owned(),
+                            Some(count) => format!("{} {}", tab.label(), count),
+                        };
+                        ui.selectable_value(&mut self.info_media_tab, *tab, label);
+                    }
+                });
+            }
         }
 
         let tab = self.info_media_tab;
@@ -34707,7 +34749,7 @@ impl CacheChat {
 
         // Photos and GIFs fill a 3-column tile grid, as in tdesktop; the
         // other tabs keep their list rows.
-        if matches!(tab, SharedMediaTab::Photos | SharedMediaTab::Gifs) {
+        if matches!(tab, SharedMediaTab::Photos | SharedMediaTab::Videos | SharedMediaTab::Gifs) {
             self.shared_media_grid(ui, peer, tab, &rows, colors);
             return;
         }
@@ -34876,438 +34918,450 @@ impl CacheChat {
             .peer
             .and_then(|peer| self.dialogs.iter().find(|row| row.id == peer))
             .cloned();
-        let (header, _) = ui.allocate_exact_size(
-            vec2(ui.available_width(), theme.metrics.top_bar_height),
-            egui::Sense::hover(),
-        );
-        ui.painter().rect_filled(header, 0, colors.window_bg);
-        ui.painter().hline(
-            header.x_range(),
-            header.bottom() - 0.5,
-            egui::Stroke::new(1.0, colors.border),
-        );
-        ui.painter().text(
-            header.left_center() + vec2(16.0, 0.0),
-            Align2::LEFT_CENTER,
-            "Informações",
-            appearance::themed_font(ui.ctx(), appearance::STYLE_TITLE),
-            colors.window_fg,
-        );
-        let close = icon_button(
-            ui,
-            Rect::from_center_size(header.right_center() - vec2(24.0, 0.0), vec2(36.0, 36.0)),
-            "close-chat-info",
-            Icon::Close,
-            colors.menu_icon_fg,
-            true,
-        );
-        if close.clicked() {
-            self.info_open = false;
-        }
-
         let Some(dialog) = dialog else {
-            ui.label("Selecione uma conversa.");
+            self.info_open = false;
             return;
         };
         if self.connected && self.peer_info_requested.insert(dialog.id) {
             let _ = self.request.send(Request::PeerInfo(dialog.id));
         }
-        if self.connected
-            && dialog_has_group_members(&dialog, self.peer_info.get(&dialog.id))
-            && self.group_members_requested.insert(dialog.id)
-        {
+        let has_members = dialog_has_group_members(&dialog, self.peer_info.get(&dialog.id));
+        if self.connected && has_members && self.group_members_requested.insert(dialog.id) {
             let _ = self.request.send(Request::GroupMembers(dialog.id));
         }
-        let avatar_photo = self.request_avatar(&dialog);
-        let peer_info_username = self
-            .peer_info
-            .get(&dialog.id)
-            .and_then(|info| info.username.clone());
-        let peer_info_phone = self
-            .peer_info
-            .get(&dialog.id)
-            .and_then(|info| info.phone.clone());
-        let peer_info_about = self
-            .peer_info
-            .get(&dialog.id)
-            .map(|info| info.about.clone())
-            .unwrap_or_default();
-        let peer_info_members = self.peer_info.get(&dialog.id).and_then(|info| info.members);
-        let peer_info_online = dialog_has_group_members(&dialog, self.peer_info.get(&dialog.id))
-            .then(|| self.online_count(dialog.id))
-            .flatten();
-        let peer_info_channel = self
-            .peer_info
-            .get(&dialog.id)
-            .is_some_and(|info| info.kind == "channel" && !info.is_group);
-        let peer_info_birthday = self
-            .peer_info
-            .get(&dialog.id)
-            .and_then(|info| info.birthday.clone());
-        let peer_info_common_chats = self
-            .peer_info
-            .get(&dialog.id)
-            .and_then(|info| info.common_chats);
-        let peer_info_invite_link = self
-            .peer_info
-            .get(&dialog.id)
-            .and_then(|info| info.invite_link.clone());
-        let peer_info_loaded = self.peer_info.contains_key(&dialog.id);
-        let peer_info_error = self.peer_info_errors.get(&dialog.id).cloned();
-        let group_members = self.group_members.get(&dialog.id).map(|members| {
-            members
-                .iter()
-                .map(|member| {
-                    (
-                        member.name.clone(),
-                        member.rank.clone(),
-                        member.creator,
-                        member.administrator,
-                    )
-                })
-                .collect::<Vec<_>>()
-        });
-        let group_members_error = self.group_members_errors.get(&dialog.id).cloned();
-        egui::Frame::new()
-            .inner_margin(12.0)
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    ui.add_space(18.0);
-                    ui.vertical_centered(|ui| {
-                        let avatar_size = ui.available_width().min(88.0);
-                        let (avatar, response) = ui.allocate_exact_size(
-                            vec2(avatar_size, avatar_size),
-                            if avatar_photo.is_some() {
-                                egui::Sense::click()
-                            } else {
-                                egui::Sense::hover()
-                            },
-                        );
-                        if let Some(photo) = avatar_photo.as_ref() {
-                            egui::Image::new((photo.id(), avatar.size()))
-                                .corner_radius((avatar_size * 0.5).round() as u8)
-                                .paint_at(ui, avatar);
-                            let clicked = response.clicked();
-                            let _ = response
-                                .on_hover_cursor(egui::CursorIcon::PointingHand)
-                                .on_hover_text("Ampliar foto do perfil");
-                            if clicked {
-                                self.profile_photo_viewer =
-                                    Some((dialog_title(&dialog).to_owned(), photo.clone()));
-                            }
-                        } else {
-                            appearance::draw_initials_avatar(
-                                ui.painter(),
-                                avatar.center(),
-                                avatar_size * 0.5,
-                                dialog.id,
-                                &dialog.title,
-                            );
-                        }
-                        ui.add_space(12.0);
-                        ui.label(
-                            egui::RichText::new(dialog_title(&dialog))
-                                .font(appearance::themed_font(ui.ctx(), appearance::STYLE_HEADING))
-                                .color(colors.window_fg),
-                        );
-                        if dialog.kind == "user"
-                            && let Some(presence) = dialog.presence.as_ref()
-                        {
-                            let (status, online) = crate::rich_text::format_presence(presence);
-                            if !status.is_empty() {
-                                ui.label(
-                                    egui::RichText::new(status)
-                                        .small()
-                                        .color(if online { ONLINE_GREEN } else { colors.dialogs_text_fg }),
-                                );
-                            }
-                        }
-                        ui.label(match dialog.kind.as_str() {
-                            "group" => "Grupo",
-                            "channel" => "Canal",
-                            "saved" => "Mensagens salvas",
-                            _ if dialog.bot => "Bot",
-                            _ if dialog.contact => "Contato",
-                            _ => "Conversa",
-                        });
-                        if let Some(username) = peer_info_username.as_deref() {
-                            ui.label(egui::RichText::new(format!("@{username}")).color(colors.dialogs_text_fg));
-                        }
-                    });
-                    ui.add_space(6.0);
-                    // tdesktop's profile action row: mute, search, more.
-                    let actions_enabled = self.connected && !self.cache_only;
-                    let mute_label = if dialog.muted { "Ativar som" } else { "Silenciar" };
-                    let mute_icon = if dialog.muted { Icon::Unmute } else { Icon::Mute };
-                    let (mute, search, more) = ui.vertical_centered(|ui| {
-                        ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing.x = 22.0;
-                            (
-                                info_action_button(ui, "info-mute", mute_icon, mute_label, actions_enabled),
-                                info_action_button(ui, "info-search", Icon::Search, "Buscar", self.connected),
-                                info_action_button(ui, "info-more", Icon::More, "Mais", true),
-                            )
-                        })
-                        .inner
-                    })
-                    .inner;
-                    if mute.clicked() && actions_enabled {
-                        let mute_until = if dialog.muted { 0 } else { i32::MAX };
-                        let _ = self.request.send(Request::Mute {
-                            peer: dialog.id,
-                            mute_until,
-                        });
-                    }
-                    if search.clicked() {
-                        // Jump to the in-chat search, as in tdesktop's profile.
-                        self.info_open = false;
-                        self.search_open = true;
-                        self.message_search_focus = true;
-                    }
-                    let mut info_menu_open = self.info_menu_open;
-                    if more.clicked() {
-                        info_menu_open = !info_menu_open;
-                    }
-                    let mut info_confirmation = None;
-                    egui::Popup::menu(&more)
-                        .open_bool(&mut info_menu_open)
-                        .show(|ui| {
-                            info_confirmation = self.chat_menu_contents(ui, &dialog);
-                        });
-                    self.info_menu_open = info_menu_open;
-                    if let Some(confirmation) = info_confirmation {
-                        self.confirm_chat_action = Some(confirmation);
-                        self.confirm_chat_action_pending = true;
-                    }
-                    ui.add_space(12.0);
+        ui.painter().rect_filled(ui.max_rect(), 0, colors.window_bg);
 
-                    let can_change_notifications = self.connected && !self.cache_only;
-                    let mut notifications_enabled = !dialog.muted;
-                    let mut notifications_changed = false;
-                    ui.add_enabled_ui(can_change_notifications, |ui| {
-                        notifications_changed = notification_option(
-                            ui,
-                            &mut notifications_enabled,
-                            "Notificações",
-                            "Permitir alertas para esta conversa.",
+        // tdesktop's shared-media section page: back arrow + title, then the list.
+        if let Some(tab) = self.info_media_page {
+            let (header, _) = ui.allocate_exact_size(
+                vec2(ui.available_width(), theme.metrics.top_bar_height),
+                egui::Sense::hover(),
+            );
+            let back = icon_button(
+                ui,
+                Rect::from_center_size(header.left_center() + vec2(27.0, 0.0), vec2(36.0, 36.0)),
+                "info-media-back",
+                Icon::Back,
+                colors.menu_icon_fg,
+                true,
+            );
+            ui.painter().text(
+                header.left_center() + vec2(56.0, 0.0),
+                Align2::LEFT_CENTER,
+                tab.label(),
+                appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_NAME_STRONG),
+                colors.window_fg,
+            );
+            if back.clicked() {
+                self.info_media_page = None;
+            }
+            self.info_media_tab = tab;
+            egui::ScrollArea::vertical()
+                .id_salt(("info-media-page", dialog.id))
+                .show(ui, |ui| {
+                    egui::Frame::new().inner_margin(8.0).show(ui, |ui| {
+                        self.shared_media_section(ui, dialog.id, colors, false);
+                    });
+                });
+            return;
+        }
+
+        let info = self.peer_info.get(&dialog.id).cloned();
+        let channel = info.as_ref().is_some_and(|info| info.kind == "channel" && !info.is_group);
+        let can_manage = info.as_ref().is_some_and(|info| info.can_manage);
+        let avatar_photo = self.request_avatar(&dialog);
+        let mut members = self.group_members.get(&dialog.id).cloned().unwrap_or_default();
+        // tdesktop sorts the list by last seen: the account (in use) and the
+        // online members first, then the most recently seen.
+        let presence_order = |member: &online::GroupMember| -> (u8, i64) {
+            if member.is_self {
+                return (0, 0);
+            }
+            match member.presence.kind {
+                "online" => (1, -member.presence.at),
+                "offline" => (2, -member.presence.at),
+                "recently" => (3, 0),
+                "week" => (4, 0),
+                "month" => (5, 0),
+                _ => (6, 0),
+            }
+        };
+        members.sort_by_key(presence_order);
+        let member_avatars: Vec<Option<TextureHandle>> = members
+            .iter()
+            .map(|member| {
+                member
+                    .photo_id
+                    .as_deref()
+                    .and_then(|id| id.parse::<i64>().ok())
+                    .and_then(|photo| self.request_avatar_photo(member.id, photo))
+            })
+            .collect();
+
+        let mut close_clicked = false;
+        let mut mute_clicked = false;
+        let mut middle_clicked = None;
+        let mut leave_clicked = false;
+        let mut avatar_clicked = false;
+        let mut open_tab = None;
+        let mut open_member = None;
+        let actions_enabled = self.connected && !self.cache_only;
+        egui::ScrollArea::vertical()
+            .id_salt(("info-panel", dialog.id))
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+                let width = ui.available_width();
+                let ctx = ui.ctx().clone();
+                let font = |style| appearance::themed_font(&ctx, style);
+
+                // Cover: avatar, name, subtitle and the three action boxes.
+                let (cover, _) = ui.allocate_exact_size(vec2(width, 229.0), egui::Sense::hover());
+                let p = ui.painter().clone();
+                let p = &p;
+                p.rect_filled(cover, 0, colors.window_bg_over);
+                let close = Rect::from_center_size(cover.right_top() + vec2(-24.0, 20.0), vec2(32.0, 32.0));
+                close_clicked = icon_button(ui, close, "close-chat-info", Icon::Close, colors.menu_icon_fg, true)
+                    .clicked();
+                let avatar = Rect::from_center_size(pos2(cover.center().x, cover.top() + 56.0), vec2(80.0, 80.0));
+                if let Some(photo) = avatar_photo.as_ref() {
+                    egui::Image::new((photo.id(), avatar.size())).corner_radius(40).paint_at(ui, avatar);
+                    avatar_clicked = ui
+                        .interact(avatar, ui.id().with("info-avatar"), egui::Sense::click())
+                        .on_hover_cursor(egui::CursorIcon::PointingHand)
+                        .clicked();
+                } else {
+                    appearance::draw_initials_avatar(p, avatar.center(), 40.0, dialog.id, &dialog.title);
+                }
+                let title = p.layout(
+                    dialog_title(&dialog).to_owned(),
+                    font(appearance::STYLE_DIALOG_NAME_STRONG),
+                    colors.window_fg,
+                    width - 32.0,
+                );
+                p.galley(pos2(cover.center().x - title.size().x * 0.5, cover.top() + 106.0), title, colors.window_fg);
+                let subtitle = if has_members || channel {
+                    member_subtitle(
+                        if channel { "channel" } else { "group" },
+                        info.as_ref().and_then(|info| info.members),
+                        has_members.then(|| self.online_count(dialog.id)).flatten(),
+                    )
+                } else if let Some(presence) = dialog.presence.as_ref() {
+                    crate::rich_text::format_presence(presence).0
+                } else if dialog.bot {
+                    "bot".to_owned()
+                } else {
+                    String::new()
+                };
+                p.text(
+                    pos2(cover.center().x, cover.top() + 136.0),
+                    Align2::CENTER_CENTER,
+                    subtitle,
+                    font(appearance::STYLE_DIALOG_PREVIEW),
+                    colors.dialogs_text_fg,
+                );
+                let group_like = has_members || channel || dialog.kind == "group";
+                let buttons = [
+                    (
+                        if dialog.muted { Icon::Unmute } else { Icon::Mute },
+                        if dialog.muted { "Ativar som" } else { "Silenciar" },
+                    ),
+                    if group_like && can_manage {
+                        (Icon::Settings, "Gerenciar")
+                    } else {
+                        (Icon::Search, "Buscar")
+                    },
+                    if group_like { (Icon::Leave, "Sair") } else { (Icon::More, "Mais") },
+                ];
+                let gap = 8.0;
+                let box_w = ((width - 24.0 - gap * 2.0) / 3.0).max(40.0);
+                for (index, (icon, label)) in buttons.into_iter().enumerate() {
+                    let rect = Rect::from_min_size(
+                        pos2(cover.left() + 12.0 + index as f32 * (box_w + gap), cover.top() + 161.0),
+                        vec2(box_w, 52.0),
+                    );
+                    let response = ui.interact(rect, ui.id().with(("info-action", index)), egui::Sense::click());
+                    let fill = if response.hovered() {
+                        colors.window_bg.lerp_to_gamma(colors.window_bg_over, 0.45)
+                    } else {
+                        colors.window_bg.lerp_to_gamma(colors.window_bg_over, 0.17)
+                    };
+                    let p = ui.painter();
+                    p.rect_filled(rect, 8, fill);
+                    crate::icons::draw(p, pos2(rect.center().x, rect.top() + 19.0), icon, 20.0, colors.window_fg);
+                    p.text(
+                        pos2(rect.center().x, rect.top() + 40.0),
+                        Align2::CENTER_CENTER,
+                        label,
+                        font(appearance::STYLE_SMALL),
+                        colors.window_fg,
+                    );
+                    if response.clicked() {
+                        match index {
+                            0 => mute_clicked = true,
+                            1 => middle_clicked = Some(response.clone()),
+                            _ if group_like => leave_clicked = true,
+                            _ => middle_clicked = Some(response.clone()),
+                        }
+                    }
+                }
+
+                // User details (phone, username, bio) as tdesktop's info rows.
+                let mut details: Vec<(String, &str)> = Vec::new();
+                if let Some(phone) = info.as_ref().and_then(|info| info.phone.clone()) {
+                    details.push((phone, "Celular"));
+                }
+                if let Some(username) = info.as_ref().and_then(|info| info.username.clone()) {
+                    details.push((format!("@{username}"), "Nome de usuário"));
+                }
+                if let Some(about) = info.as_ref().map(|info| info.about.trim().to_owned()).filter(|a| !a.is_empty()) {
+                    details.push((about, if group_like { "Descrição" } else { "Bio" }));
+                }
+                if let Some(link) = info.as_ref().and_then(|info| info.invite_link.clone()) {
+                    details.push((link, "Link de convite"));
+                }
+                if !details.is_empty() {
+                    ui.add_space(8.0);
+                    for (value, caption) in &details {
+                        let galley = ui.painter().layout(
+                            value.clone(),
+                            font(appearance::STYLE_DIALOG_PREVIEW),
+                            colors.window_fg,
+                            width - 78.0 - 16.0,
+                        );
+                        let (row, _) = ui.allocate_exact_size(
+                            vec2(width, galley.size().y + 30.0),
+                            egui::Sense::hover(),
+                        );
+                        let p = ui.painter();
+                        p.galley(pos2(row.left() + 78.0, row.top() + 6.0), galley.clone(), colors.window_fg);
+                        p.text(
+                            pos2(row.left() + 78.0, row.top() + 8.0 + galley.size().y),
+                            Align2::LEFT_TOP,
+                            *caption,
+                            font(appearance::STYLE_SMALL),
                             colors.dialogs_text_fg,
                         );
-                    });
-                    if !can_change_notifications {
-                        ui.label(
-                            egui::RichText::new("Conecte-se para alterar notificações")
-                                .small()
-                                .color(colors.dialogs_text_fg),
-                        );
                     }
-                    if notifications_changed && can_change_notifications {
-                        let mute_until = if notifications_enabled { 0 } else { i32::MAX };
-                        let _ = self.request.send(Request::Mute {
-                            peer: dialog.id,
-                            mute_until,
-                        });
-                    }
-                    ui.separator();
+                    ui.add_space(8.0);
+                }
 
-                    if let Some(phone) = &peer_info_phone {
-                        ui.label("Telefone");
-                        ui.label(phone);
-                        ui.add_space(8.0);
-                    }
-                    if !peer_info_about.trim().is_empty() {
-                        ui.label("Bio");
-                        ui.label(&peer_info_about);
-                        ui.add_space(8.0);
-                    }
-                    if peer_info_members.is_some() || peer_info_online.is_some() {
-                        let label = if peer_info_channel {
-                            "inscritos"
-                        } else {
-                            "participantes"
+                // Shared media rows: icon, "N kind", server counts.
+                let media = info.as_ref().map(|info| info.media.clone()).unwrap_or_default();
+                if !media.is_empty() {
+                    ui.add_space(if details.is_empty() { 8.0 } else { 0.0 });
+                    for count in &media {
+                        let Some((icon, one, many, tab)) = info_media_row(count.kind) else {
+                            continue;
                         };
-                        let subtitle = match (peer_info_members, peer_info_online) {
-                            (Some(members), Some(online)) => {
-                                format!("{members} {label} · {online} online")
-                            }
-                            (Some(members), None) => format!("{members} {label}"),
-                            (None, Some(online)) => format!("{online} online"),
-                            (None, None) => unreachable!(),
-                        };
-                        ui.label(subtitle);
-                        ui.add_space(8.0);
-                    }
-                    if let Some(birthday) = &peer_info_birthday {
-                        ui.label(format!("Aniversário · {birthday}"));
-                        ui.add_space(8.0);
-                    }
-                    if let Some(common_chats) = peer_info_common_chats {
-                        let label = if common_chats == 1 {
-                            "conversa em comum"
-                        } else {
-                            "conversas em comum"
-                        };
-                        ui.label(format!("{common_chats} {label}"));
-                        ui.add_space(8.0);
-                    }
-                    if let Some(invite_link) = &peer_info_invite_link {
-                        ui.label("Link de convite");
-                        ui.hyperlink_to(
-                            egui::RichText::new(invite_link).color(colors.history_link_in_fg),
-                            invite_link,
+                        let (row, response) = ui.allocate_exact_size(
+                            vec2(width, 37.5),
+                            if tab.is_some() { egui::Sense::click() } else { egui::Sense::hover() },
                         );
-                        ui.add_space(8.0);
-                    }
-                    if !peer_info_loaded {
-                        if let Some(error) = peer_info_error {
-                            ui.colored_label(
-                                colors.dialogs_text_fg,
-                                format!("Detalhes indisponíveis: {error}"),
-                            );
-                            if ui.button("Tentar novamente").clicked() {
-                                self.peer_info_requested.remove(&dialog.id);
-                                self.peer_info_errors.remove(&dialog.id);
+                        let p = ui.painter();
+                        if tab.is_some() && response.hovered() {
+                            p.rect_filled(row, 0, colors.window_bg_over);
+                        }
+                        let icon_center = pos2(row.left() + 35.0, row.center().y);
+                        if count.kind == "poll" {
+                            // tdesktop's poll glyph: three rounded bars of
+                            // different heights (no such icon is bundled).
+                            for (i, h) in [10.0_f32, 16.0, 7.0].into_iter().enumerate() {
+                                let x = icon_center.x - 5.0 + i as f32 * 5.0;
+                                p.line_segment(
+                                    [pos2(x, icon_center.y + 7.0 - h), pos2(x, icon_center.y + 7.0)],
+                                    egui::Stroke::new(1.8, colors.menu_icon_fg),
+                                );
                             }
-                        } else if self.connected {
-                            ui.horizontal(|ui| {
-                                ui.spinner();
-                                ui.label("Carregando detalhes…");
-                            });
+                        } else {
+                            crate::icons::draw(p, icon_center, icon, 20.0, colors.menu_icon_fg);
+                        }
+                        p.text(
+                            pos2(row.left() + 78.0, row.center().y),
+                            Align2::LEFT_CENTER,
+                            format!("{} {}", count.count, if count.count == 1 { one } else { many }),
+                            font(appearance::STYLE_DIALOG_PREVIEW),
+                            colors.window_fg,
+                        );
+                        if response.clicked() {
+                            open_tab = tab;
                         }
                     }
+                    ui.add_space(8.0);
+                }
 
-                    self.shared_media_section(ui, dialog.id, colors);
-
-                    if dialog_has_group_members(&dialog, self.peer_info.get(&dialog.id))
-                        && (self.connected
-                            || group_members.is_some()
-                            || group_members_error.is_some())
-                    {
-                        ui.separator();
-                        let heading = if group_members.is_some() {
-                            peer_info_members.map_or_else(
-                                || "MEMBROS".to_owned(),
-                                |count| format!("{count} MEMBROS"),
-                            )
+                // Members: tdesktop's "N MEMBERS" header and the list.
+                if has_members {
+                    let (band, _) = ui.allocate_exact_size(vec2(width, 8.0), egui::Sense::hover());
+                    ui.painter().rect_filled(band, 0, colors.window_bg_over);
+                    let (header, _) = ui.allocate_exact_size(vec2(width, 48.0), egui::Sense::hover());
+                    let p = ui.painter();
+                    crate::icons::draw(p, pos2(header.left() + 35.0, header.center().y), Icon::Group, 20.0, colors.menu_icon_fg);
+                    let count = info.as_ref().and_then(|info| info.members).unwrap_or(members.len() as i32);
+                    p.text(
+                        pos2(header.left() + 78.0, header.center().y),
+                        Align2::LEFT_CENTER,
+                        format!("{count} MEMBROS"),
+                        font(appearance::STYLE_DIALOG_NAME_STRONG),
+                        colors.window_fg,
+                    );
+                    for (member, avatar) in members.iter().zip(&member_avatars) {
+                        let (row, response) = ui.allocate_exact_size(vec2(width, 57.0), egui::Sense::click());
+                        let p = ui.painter();
+                        if response.hovered() {
+                            p.rect_filled(row, 0, colors.window_bg_over);
+                        }
+                        let center = pos2(row.left() + 39.0, row.center().y);
+                        if let Some(texture) = avatar {
+                            egui::Image::new((texture.id(), vec2(46.0, 46.0)))
+                                .corner_radius(23)
+                                .paint_at(ui, Rect::from_center_size(center, vec2(46.0, 46.0)));
                         } else {
-                            "MEMBROS".to_owned()
+                            appearance::draw_initials_avatar(p, center, 23.0, member.id, &member.name);
+                        }
+                        // Rank on the right: admin/owner titles in a pill,
+                        // member tags in plain gray.
+                        let rank = if !member.rank.is_empty() {
+                            member.rank.clone()
+                        } else if member.creator {
+                            "proprietário".to_owned()
+                        } else if member.administrator {
+                            "admin".to_owned()
+                        } else {
+                            String::new()
                         };
-                        ui.label(
-                            egui::RichText::new(heading)
-                                .size(12.0)
-                                .color(colors.dialogs_name_fg),
-                        );
-                        if let Some(members) = group_members.as_ref() {
-                            ui.add(
-                                egui::TextEdit::singleline(&mut self.member_search)
-                                    .hint_text("Buscar membros")
-                                    .desired_width(f32::INFINITY),
-                            );
-                            let query = self.member_search.trim().to_lowercase();
-                            let visible = members
-                                .iter()
-                                .filter(|member| {
-                                    query.is_empty() || member.0.to_lowercase().contains(&query)
-                                })
-                                .collect::<Vec<_>>();
-                            let administrators = visible
-                                .iter()
-                                .copied()
-                                .filter(|member| member.2 || member.3)
-                                .collect::<Vec<_>>();
-                            let regular_members = visible
-                                .iter()
-                                .copied()
-                                .filter(|member| !member.2 && !member.3)
-                                .collect::<Vec<_>>();
-                            if administrators.is_empty() && regular_members.is_empty() {
-                                ui.label("Nenhum membro encontrado.");
+                        let mut text_right = row.right() - 16.0;
+                        if !rank.is_empty() {
+                            let staff = member.creator || member.administrator;
+                            // tdesktop MemberListRow::paintTag: rankOwnerFg /
+                            // rankAdminFg pills, member tags as plain text.
+                            let rank_color = if member.creator {
+                                Color32::from_rgb(0x95, 0x6A, 0xC8)
+                            } else if member.administrator {
+                                Color32::from_rgb(0x49, 0xA3, 0x55)
                             } else {
-                                for (heading, section) in [
-                                    ("Administradores", &administrators),
-                                    ("Membros", &regular_members),
-                                ] {
-                                    if section.is_empty() {
-                                        continue;
-                                    }
-                                    ui.label(heading);
-                                    for (name, rank, creator, administrator) in section {
-                                        ui.horizontal(|ui| {
-                                            ui.label(name);
-                                            let detail = if !rank.is_empty() {
-                                                rank.as_str()
-                                            } else if *creator {
-                                                "Proprietário"
-                                            } else if *administrator {
-                                                "Administrador"
-                                            } else {
-                                                ""
-                                            };
-                                            if !detail.is_empty() {
-                                                ui.with_layout(
-                                                    egui::Layout::right_to_left(egui::Align::Center),
-                                                    |ui| {
-                                                        ui.label(
-                                                            egui::RichText::new(detail)
-                                                                .color(colors.dialogs_text_fg),
-                                                        );
-                                                    },
-                                                );
-                                            }
-                                        });
-                                    }
-                                }
+                                colors.dialogs_text_fg
+                            };
+                            let galley = p.layout_no_wrap(rank, font(appearance::STYLE_CAPTION), rank_color);
+                            let pos = pos2(row.right() - 20.0 - galley.size().x, row.center().y - galley.size().y * 0.5);
+                            if staff {
+                                p.rect_filled(
+                                    Rect::from_min_size(pos - vec2(6.0, 2.0), galley.size() + vec2(12.0, 5.0)),
+                                    4.0,
+                                    rank_color.gamma_multiply(0.14),
+                                );
                             }
-                        } else if let Some(error) = group_members_error {
-                            ui.colored_label(
-                                colors.dialogs_text_fg,
-                                format!("Membros indisponíveis: {error}"),
-                            );
+                            text_right = pos.x - 12.0;
+                            p.galley(pos, galley, rank_color);
+                        }
+                        let text_width = (text_right - row.left() - 78.0).max(20.0);
+                        let name = p.layout(
+                            member.name.clone(),
+                            font(appearance::STYLE_DIALOG_NAME),
+                            colors.window_fg,
+                            text_width,
+                        );
+                        p.galley(pos2(row.left() + 78.0, row.top() + 9.0), name, colors.window_fg);
+                        let (status, online) = if member.is_self {
+                            ("online".to_owned(), true)
+                        } else {
+                            crate::rich_text::format_presence(&member.presence)
+                        };
+                        p.text(
+                            pos2(row.left() + 78.0, row.top() + 31.0),
+                            Align2::LEFT_TOP,
+                            status,
+                            font(appearance::STYLE_DIALOG_PREVIEW),
+                            if online { colors.window_active_text_fg } else { colors.dialogs_text_fg },
+                        );
+                        if response.clicked() && !member.is_self {
+                            open_member = Some(member.id);
+                        }
+                    }
+                    if members.is_empty() {
+                        if let Some(error) = self.group_members_errors.get(&dialog.id).cloned() {
+                            ui.label(format!("Membros indisponíveis: {error}"));
                             if ui.button("Tentar novamente").clicked() {
                                 self.group_members_requested.remove(&dialog.id);
                                 self.group_members_errors.remove(&dialog.id);
                             }
-                        } else {
+                        } else if self.connected {
                             ui.horizontal(|ui| {
+                                ui.add_space(78.0);
                                 ui.spinner();
-                                ui.label("Carregando membros…");
                             });
                         }
                     }
-
-                    ui.separator();
-                    ui.label("Estado");
-                    ui.label(if self.connected {
-                        "Conectado".to_owned()
-                    } else if self.live {
-                        "Histórico em cache".to_owned()
-                    } else {
-                        "Histórico local".to_owned()
-                    });
                     ui.add_space(8.0);
-                    ui.label("Última mensagem");
-                    ui.label(if dialog.last_text.is_empty() {
-                        "Sem mensagens".to_owned()
-                    } else {
-                        dialog.last_text.clone()
-                    });
-                    if dialog.pinned {
-                        ui.add_space(8.0);
-                        ui.label("📌 Conversa fixada");
-                    }
-                    if dialog.muted {
-                        ui.label("🔕 Notificações silenciadas");
-                    }
-                    if dialog.unread > 0 {
-                        ui.add_space(8.0);
-                        let unread_label = if dialog.unread == 1 {
-                            "mensagem não lida"
-                        } else {
-                            "mensagens não lidas"
-                        };
-                        ui.label(format!("{} {unread_label}", dialog.unread));
-                    }
-                });
+                }
             });
+
+        if close_clicked {
+            self.info_open = false;
+        }
+        if avatar_clicked && let Some(photo) = avatar_photo {
+            self.profile_photo_viewer = Some((dialog_title(&dialog).to_owned(), photo));
+        }
+        if mute_clicked && actions_enabled {
+            let _ = self.request.send(Request::Mute {
+                peer: dialog.id,
+                mute_until: if dialog.muted { 0 } else { i32::MAX },
+            });
+        }
+        let group_like = has_members || channel || dialog.kind == "group";
+        let mut info_menu_open = self.info_menu_open;
+        if let Some(response) = middle_clicked.as_ref() {
+            if group_like && !can_manage {
+                self.info_open = false;
+                self.search_open = true;
+                self.message_search_focus = true;
+            } else if !group_like && response.rect.left() < ui.max_rect().center().x {
+                self.info_open = false;
+                self.search_open = true;
+                self.message_search_focus = true;
+            } else {
+                info_menu_open = !info_menu_open;
+                self.info_menu_anchor = Some(response.rect);
+            }
+        }
+        if info_menu_open && let Some(anchor) = self.info_menu_anchor {
+            let mut confirmation = None;
+            let area = egui::Area::new(ui.id().with("info-more-menu"))
+                .order(egui::Order::Foreground)
+                .fixed_pos(anchor.left_bottom() + vec2(0.0, 4.0))
+                .show(ui.ctx(), |ui| {
+                    egui::Frame::menu(ui.style()).show(ui, |ui| {
+                        confirmation = self.chat_menu_contents(ui, &dialog);
+                    });
+                });
+            if confirmation.is_some()
+                || (area.response.clicked_elsewhere() && middle_clicked.is_none())
+            {
+                info_menu_open = false;
+            }
+            if let Some(confirmation) = confirmation {
+                self.confirm_chat_action = Some(confirmation);
+                self.confirm_chat_action_pending = true;
+            }
+        }
+        self.info_menu_open = info_menu_open;
+        if leave_clicked && actions_enabled {
+            self.confirm_chat_action = Some(ChatActionConfirmation {
+                peer: dialog.id,
+                title: dialog_title(&dialog).to_owned(),
+                kind: dialog.kind.clone(),
+                action: ChatListAction::DeleteChat,
+            });
+            self.confirm_chat_action_pending = true;
+        }
+        if let Some(tab) = open_tab {
+            self.info_media_page = Some(tab);
+        }
+        if let Some(member) = open_member
+            && self.dialogs.iter().any(|row| row.id == member)
+        {
+            self.open(member);
+        }
     }
 
     /// Visual v2 (Telegram Web K `#column-right`) floating right info panel:
@@ -35684,7 +35738,7 @@ impl CacheChat {
                                     }
                                 }
                             } else {
-                                self.shared_media_section(ui, dialog.id, colors);
+                                self.shared_media_section(ui, dialog.id, colors, true);
                             }
                         });
                     });
@@ -41610,6 +41664,7 @@ mod tests {
                 rank: String::new(),
                 administrator: false,
                 creator: false,
+                is_self: false, photo_id: None, presence: rustgram_core::store::chats::Presence { kind: "recently", at: 0 },
             }],
         );
         let suggestions = super::autocomplete_sources(
@@ -41765,7 +41820,7 @@ mod tests {
     fn mentions_distinguish_members_by_id() {
         let member = |id, username: &str| online::GroupMember {
             id, name: "Ana".into(), username: username.into(), rank: String::new(),
-            administrator: false, creator: false,
+            administrator: false, creator: false, is_self: false, photo_id: None, presence: rustgram_core::store::chats::Presence { kind: "recently", at: 0 },
         };
         let members = HashMap::from([(42, vec![member(1, "ana1"), member(2, "ana2"), member(1, "ana1")])]);
         let entries = autocomplete_sources(AutocompleteKind::Mention, 42, &[], &[], &members, &HashMap::new(), false);

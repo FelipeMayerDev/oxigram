@@ -616,6 +616,10 @@ fn format_presence_at(presence: &Presence, now: i64) -> (String, bool) {
             } else if delta < 3600 {
                 let minutes = delta / 60;
                 format!("visto há {minutes} {}", if minutes == 1 { "minuto" } else { "minutos" })
+            } else if delta < 12 * 3600 {
+                // tdesktop OnlineText: whole hours below 12 h, then the clock.
+                let hours = delta / 3600;
+                format!("visto há {hours} {}", if hours == 1 { "hora" } else { "horas" })
             } else if days == 0 {
                 format!("visto por último hoje às {}", format_clock(date))
             } else if days == 1 {
@@ -1040,5 +1044,14 @@ mod tests {
         let (job, _, _, _, marks) = build(quote, &entities, false, true, 400.0, d, a, b, c);
         assert_eq!(job.text, "Hi\n > answer\nbye");
         assert_eq!(marks[0].2, "quote");
+    }
+
+    #[test]
+    fn presence_uses_hours_below_twelve() {
+        let now = 1_800_000_000;
+        let seen = |ago| super::format_presence_at(&Presence { kind: "offline", at: now - ago }, now).0;
+        assert_eq!(seen(6 * 3600 + 120), "visto há 6 horas");
+        assert_eq!(seen(3600), "visto há 1 hora");
+        assert_eq!(seen(25 * 60), "visto há 25 minutos");
     }
 }

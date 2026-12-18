@@ -723,7 +723,7 @@ fn scheduled_media_details(media: &tl::enums::MessageMedia) -> (&'static str, St
 }
 
 /// A visible member of a group and their title, when they have one.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct GroupMember {
     pub id: i64,
     pub name: String,
@@ -732,29 +732,69 @@ pub struct GroupMember {
     pub rank: String,
     pub administrator: bool,
     pub creator: bool,
+    pub is_self: bool,
+    pub photo_id: Option<String>,
+    pub presence: Presence,
 }
 
 pub async fn group_members(tg: &Telegram, peer_id: i64) -> Result<Vec<GroupMember>, UiError> {
     use grammers_client::peer::Role;
     let handles = tg.handles().await?;
     let peer = resolve_peer(&handles, peer_id).await?;
+    // grammers' Participant drops the member tags ("rank" on regular and
+    // restricted participants); read them from the raw list.
+    let mut tags = std::collections::HashMap::new();
+    if peer.id.kind() == PeerKind::Channel {
+        let request = tl::functions::channels::GetParticipants {
+            channel: (&peer).into(),
+            filter: tl::enums::ChannelParticipantsFilter::ChannelParticipantsRecent,
+            offset: 0,
+            limit: 200,
+            hash: 0,
+        };
+        if let Ok(tl::enums::channels::ChannelParticipants::Participants(list)) =
+            handles.client.invoke(&request).await
+        {
+            for participant in list.participants {
+                use tl::enums::ChannelParticipant as P;
+                let (user, rank) = match participant {
+                    P::Participant(p) => (Some(p.user_id), p.rank),
+                    P::ParticipantSelf(p) => (Some(p.user_id), p.rank),
+                    P::Banned(p) => match p.peer {
+                        tl::enums::Peer::User(user) => (Some(user.user_id), p.rank),
+                        _ => (None, None),
+                    },
+                    _ => (None, None),
+                };
+                if let (Some(user), Some(rank)) = (user, rank) {
+                    tags.insert(user, rank);
+                }
+            }
+        }
+    }
     let mut participants = handles.client.iter_participants(peer);
     let mut members = Vec::new();
     for _ in 0..100 {
         let Some(participant) = participants.next().await? else { break };
+        let user_id = participant.user.id().bare_id().unwrap_or_default();
         let (rank, administrator, creator) = match &participant.role {
-            Role::Creator(role) => (role.rank(), true, true),
-            Role::Admin(role) => (role.rank(), true, false),
-            Role::User(_) => (None, false, false),
+            Role::Creator(role) => (role.rank().map(str::to_owned), true, true),
+            Role::Admin(role) => (role.rank().map(str::to_owned), true, false),
+            // Restricted members still belong to the group (tdesktop lists
+            // them); `Left` ones do not.
+            Role::User(_) | Role::Banned(_) => (tags.get(&user_id).cloned(), false, false),
             _ => continue,
         };
         members.push(GroupMember {
             id: dialog_id(participant.user.id()),
             name: participant.user.full_name(),
             username: participant.user.username().unwrap_or_default().to_owned(),
-            rank: rank.unwrap_or_default().to_owned(),
+            rank: rank.unwrap_or_default(),
             administrator,
             creator,
+            is_self: participant.user.is_self(),
+            photo_id: participant.user.photo().map(|photo| photo.photo_id.to_string()),
+            presence: presence(participant.user.status()),
         });
     }
     members.sort_by_key(|member| (!member.creator, !member.administrator));
@@ -2089,7 +2129,7 @@ fn no_file() -> UiError {
 }
 
 /// What the profile panel shows about a chat.
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PeerInfo {
     pub id: i64,
@@ -2122,20 +2162,22 @@ pub struct PeerInfo {
     pub media: Vec<MediaCount>,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct MediaCount {
     pub kind: &'static str,
     pub count: i32,
 }
 
 /// The shared-media sections of a profile, in Telegram's order.
-const MEDIA_FILTERS: [(&str, tl::enums::MessagesFilter); 7] = [
+const MEDIA_FILTERS: [(&str, tl::enums::MessagesFilter); 8] = [
     ("photo", tl::enums::MessagesFilter::InputMessagesFilterPhotos),
     ("video", tl::enums::MessagesFilter::InputMessagesFilterVideo),
     ("file", tl::enums::MessagesFilter::InputMessagesFilterDocument),
     ("audio", tl::enums::MessagesFilter::InputMessagesFilterMusic),
     ("link", tl::enums::MessagesFilter::InputMessagesFilterUrl),
-    ("voice", tl::enums::MessagesFilter::InputMessagesFilterVoice),
+    ("poll", tl::enums::MessagesFilter::InputMessagesFilterPoll),
+    // tdesktop's "voice messages" counts voice and round video notes together.
+    ("voice", tl::enums::MessagesFilter::InputMessagesFilterRoundVoice),
     ("gif", tl::enums::MessagesFilter::InputMessagesFilterGif),
 ];
 

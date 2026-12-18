@@ -1795,6 +1795,14 @@ fn paint_voice_message(
     }
 }
 
+/// Reply arrow + gap before the replies count in the message meta.
+const REPLIES_ICON_W: f32 = 17.0;
+
+fn paint_replies(p: &egui::Painter, left: f32, center_y: f32, count: &Arc<Galley>, color: Color32) {
+    crate::icons::draw(p, pos2(left + 6.5, center_y), Icon::Reply, 14.0, color);
+    p.galley(pos2(left + REPLIES_ICON_W, center_y - count.size().y * 0.5), count.clone(), color);
+}
+
 fn playback_time(seconds: f64) -> String {
     let seconds = seconds.max(0.0).floor() as u64;
     format!("{}:{:02}", seconds / 60, seconds % 60)
@@ -2361,7 +2369,7 @@ impl Bubble {
         // galley is laid out with the placeholder color.
         let comments = (row.comments > 0).then(|| {
             ui.painter().layout_no_wrap(
-                format!("↩ {}", rich_text::format_compact_count(row.comments)),
+                rich_text::format_compact_count(row.comments),
                 appearance::themed_font(ui.ctx(), appearance::STYLE_METADATA),
                 Color32::PLACEHOLDER,
             )
@@ -2409,7 +2417,7 @@ impl Bubble {
         // Eye glyph (11 px) + gaps around the count.
         let views_w = views.as_ref().map_or(0.0, |views| views.size().x + 21.0);
         let ticks_w = if row.outgoing { if is_v2 { V2_TICKS_W } else { 16.0 } } else { 0.0 };
-        let comments_w = comments.as_ref().map_or(0.0, |comments| comments.size().x + 14.0);
+        let comments_w = comments.as_ref().map_or(0.0, |comments| comments.size().x + REPLIES_ICON_W + 6.0);
         let meta_total_w = meta.size().x + ticks_w + comments_w + views_w;
 
         let standalone_emoji = (is_v2 || large_emoji)
@@ -3077,7 +3085,7 @@ impl Bubble {
                 .views
                 .as_ref()
                 .map_or(0.0, |views| views.size().x + 21.0);
-            let comments_w = self.comments.as_ref().map_or(0.0, |comments| comments.size().x + 14.0);
+            let comments_w = self.comments.as_ref().map_or(0.0, |comments| comments.size().x + REPLIES_ICON_W + 6.0);
             let pill = media_time_pill_rect(area, self.meta.size(), ticks_w, views_w, comments_w);
             let pill_h = pill.height();
             // Content (comments chip, views, time, ticks) starts after the 7 px pad.
@@ -3112,15 +3120,10 @@ impl Bubble {
                 overlay_fg,
             );
             if let Some(comments) = &self.comments {
-                let w = comments.size().x + 14.0;
+                let w = comments.size().x + REPLIES_ICON_W;
                 let chip = Rect::from_min_size(pos2(pill.left() + 4.0, pill.top() + 2.5), vec2(w, pill_h - 5.0));
-                let hovered = ui.rect_contains_pointer(chip);
-                p.rect_filled(chip, 8, colors.msg_date_img_bg);
-                p.galley(
-                    pos2(chip.left() + 7.0, chip.top() + 2.5),
-                    comments.clone(),
-                    if hovered { colors.history_link_in_fg } else { colors.window_active_text_fg },
-                );
+                let fg = if ui.rect_contains_pointer(chip) { colors.history_link_in_fg } else { overlay_fg };
+                paint_replies(p, chip.left(), pill.center().y, comments, fg);
                 comments_chip = Some(chip);
             }
             if row.outgoing {
@@ -4180,26 +4183,19 @@ impl Bubble {
                 p.galley(pos2(views_x + 15.0, time_y), views.clone(), views_color);
             }
             if let Some(comments) = &self.comments {
-                let w = comments.size().x + 14.0;
+                // tdesktop: a plain reply arrow + count in the date color,
+                // inline before the time (no chip).
+                let w = comments.size().x + REPLIES_ICON_W;
                 let chip = Rect::from_min_max(
-                    pos2(time_x - w - views_w, time_y - 2.0),
-                    pos2(time_x - 3.0 - views_w, time_y + self.meta.size().y + 2.0),
+                    pos2(time_x - w - 6.0 - views_w, time_y - 2.0),
+                    pos2(time_x - 6.0 - views_w, time_y + self.meta.size().y + 2.0),
                 );
-                let hovered = ui.rect_contains_pointer(chip);
-                let fill = if hovered {
-                    if row.outgoing { colors.msg_out_bg_selected } else { colors.msg_in_bg_selected }
-                } else if row.outgoing {
-                    colors.reply_out_bg
-                } else {
-                    colors.reply_in_bg
-                };
-                let fg = if hovered {
+                let fg = if ui.rect_contains_pointer(chip) {
                     if row.outgoing { colors.history_link_out_fg } else { colors.history_link_in_fg }
                 } else {
-                    colors.window_active_text_fg
+                    views_color
                 };
-                p.rect_filled(chip, 9, fill);
-                p.galley(pos2(chip.left() + 7.0, time_y), comments.clone(), fg);
+                paint_replies(p, chip.left(), time_y + self.meta.size().y * 0.5, comments, fg);
                 comments_chip = Some(chip);
             }
             p.galley(

@@ -942,6 +942,26 @@ pub struct ComposerMedia {
     raw: tl::types::Document,
 }
 
+impl ComposerMedia {
+    /// Width / height from the document's video or image size; 1.0 when
+    /// unknown. tdesktop's GIF panel lays rows out by this ratio.
+    pub fn aspect(&self) -> f32 {
+        self.raw
+            .attributes
+            .iter()
+            .find_map(|attribute| match attribute {
+                tl::enums::DocumentAttribute::Video(video) if video.w > 0 && video.h > 0 => {
+                    Some(video.w as f32 / video.h as f32)
+                }
+                tl::enums::DocumentAttribute::ImageSize(size) if size.w > 0 && size.h > 0 => {
+                    Some(size.w as f32 / size.h as f32)
+                }
+                _ => None,
+            })
+            .unwrap_or(1.0)
+    }
+}
+
 /// A synthetic picker sticker for the window's offline previews, which have
 /// no fetched document to build one from. The picture comes from the
 /// window's own fixtures; only the id and label are read there.
@@ -1063,10 +1083,14 @@ pub async fn composer_media(tg: &Telegram, stickers: bool) -> Result<Vec<Compose
             _ => None,
         }).filter(|label| !label.trim().is_empty()).unwrap_or_default();
         Some(ComposerMedia { id: raw.id, label, raw })
-    }).take(72).collect())
+    }).take(200).collect())
 }
 
-const PICKER_STICKER_LIMIT: usize = 72;
+/// tdesktop lists every installed pack; this only bounds a pathological
+/// collection.
+const PICKER_STICKER_LIMIT: usize = 3000;
+/// tdesktop's "Recently used" row count.
+const PICKER_RECENT_STICKERS: usize = 20;
 
 fn picker_sticker_room(total: usize) -> usize {
     PICKER_STICKER_LIMIT.saturating_sub(total.min(PICKER_STICKER_LIMIT))
@@ -1124,11 +1148,12 @@ mod picker_sticker_tests {
 
     #[test]
     fn favorite_stickers_leave_space_for_recents_when_server_returns_too_many() {
+        let limit = super::PICKER_STICKER_LIMIT;
         assert_eq!(picker_favorite_limit(40, 20), 40);
-        assert_eq!(picker_favorite_limit(72, 20), 71);
-        assert_eq!(picker_favorite_limit(90, 20), 71);
-        assert_eq!(picker_favorite_limit(90, 0), 72);
-        assert_eq!(picker_sticker_room(71), 1);
+        assert_eq!(picker_favorite_limit(limit, 20), limit - 1);
+        assert_eq!(picker_favorite_limit(limit + 18, 20), limit - 1);
+        assert_eq!(picker_favorite_limit(limit + 18, 0), limit);
+        assert_eq!(picker_sticker_room(limit - 1), 1);
     }
 
     #[test]
@@ -1215,7 +1240,7 @@ pub async fn composer_sticker_sets(tg: &Telegram) -> Result<Vec<ComposerStickerS
     let items = composer_media_documents(
         recent_documents,
         &mut seen,
-        picker_sticker_room(total),
+        picker_sticker_room(total).min(PICKER_RECENT_STICKERS),
     );
     if !items.is_empty() {
         total += items.len();
@@ -1230,13 +1255,28 @@ pub async fn composer_sticker_sets(tg: &Telegram) -> Result<Vec<ComposerStickerS
         tl::enums::messages::AllStickers::Stickers(installed) => installed,
         _ => return Ok(sets),
     };
-    for tl::enums::StickerSet::Set(pack) in installed.sets {
-        if total >= 72 { break; }
+    // Every installed pack, fetched concurrently (tdesktop shows them all).
+    let packs: Vec<_> = installed
+        .sets
+        .into_iter()
+        .map(|set| {
+            let tl::enums::StickerSet::Set(pack) = set;
+            pack
+        })
+        .collect();
+    let fetched = futures_util::future::join_all(packs.iter().map(|pack| {
         let request = tl::functions::messages::GetStickerSet {
             stickerset: tl::types::InputStickerSetId { id: pack.id, access_hash: pack.access_hash }.into(),
             hash: 0,
         };
-        if let Ok(tl::enums::messages::StickerSet::Set(result)) = client.invoke(&request).await {
+        async move { client.invoke(&request).await }
+    }))
+    .await;
+    for (pack, result) in packs.into_iter().zip(fetched) {
+        if total >= PICKER_STICKER_LIMIT {
+            break;
+        }
+        if let Ok(tl::enums::messages::StickerSet::Set(result)) = result {
             let items = composer_media_documents(
                 result.documents,
                 &mut seen,

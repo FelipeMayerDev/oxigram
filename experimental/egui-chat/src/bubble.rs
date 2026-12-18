@@ -4549,7 +4549,7 @@ const ROUND_VIDEO_SIDE: f32 = 240.0;
 
 /// UV rect that center-crops a texture of `tex` pixels to fill a `area` box
 /// without stretching (object-fit: cover).
-fn cover_uv(area: egui::Vec2, tex: egui::Vec2) -> Rect {
+pub(crate) fn cover_uv(area: egui::Vec2, tex: egui::Vec2) -> Rect {
     let scale = (area.x / tex.x.max(1.0)).max(area.y / tex.y.max(1.0));
     Rect::from_center_size(pos2(0.5, 0.5), area / (tex.max(vec2(1.0, 1.0)) * scale))
 }

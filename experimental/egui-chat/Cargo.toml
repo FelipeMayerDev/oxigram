@@ -9,6 +9,8 @@ publish = false
 
 [dependencies]
 unicode-segmentation = "1"
+# Full Unicode emoji table, grouped in tdesktop's order, for the picker.
+emojis = "0.9"
 rustgram-core = { path = "../../core" }
 rusqlite = "0.42"
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }

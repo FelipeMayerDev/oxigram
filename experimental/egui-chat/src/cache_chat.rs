@@ -15451,6 +15451,10 @@ impl CacheChat {
             {
                 self.more = rows.len() == PAGE_SIZE;
                 resolve_forward_names(&mut rows, &self.dialogs);
+                // The store reads newest-first; `history` is ascending by id
+                // and every merge binary-searches it. Assigning the raw page
+                // made later pages insert each message a second time.
+                rows.sort_by_key(|row| row.id);
                 self.history = rows;
                 self.history_established = true;
                 self.history_latest_id = self.history.last().map(|row| row.id);

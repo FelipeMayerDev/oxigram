@@ -2644,8 +2644,13 @@ fn dialog_row(dialog: &Dialog) -> DialogRow {
         unread_mentions,
         last_sender: last.and_then(Message::sender).map(display_name).unwrap_or_default(),
         last_kind: last_media.as_ref().map(|media| media.kind.to_owned()).unwrap_or_default(),
-        last_has_image: last_media.is_some_and(|media| media.image.is_some()),
+        last_has_image: last_media.as_ref().is_some_and(|media| media.image.is_some()),
         last_sticker_emoji: last.map(media::sticker_emoji).unwrap_or_default(),
+        last_file_name: last_media
+            .as_ref()
+            .filter(|media| media.kind == "document")
+            .map(|media| media.file_name.clone())
+            .unwrap_or_default(),
         last_stripped_thumb: last.map(media::stripped_thumb).unwrap_or_default(),
         last_album: Vec::new(),
     };

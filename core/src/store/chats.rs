@@ -83,6 +83,8 @@ pub struct DialogDetails {
     pub last_has_image: bool,
     /// The emoji of a sticker last message; empty otherwise. Not cached.
     pub last_sticker_emoji: String,
+    /// File name of a document last message; empty otherwise. Not cached.
+    pub last_file_name: String,
     /// Inline JPEG thumbnail of a photo/video/GIF last message; empty when
     /// none. Not cached nor serialized.
     #[serde(skip)]

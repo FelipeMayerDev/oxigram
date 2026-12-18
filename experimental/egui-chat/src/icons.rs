@@ -438,7 +438,14 @@ pub fn button(
         color
     };
     // Web A: 24px glyph in a 40px hit area.
-    let size = if crate::theme::is_visual_v2(ui.ctx()) { (rect.width().min(rect.height()) * 0.6).min(24.0) } else { 19.0 };
+    let size = if crate::theme::is_visual_v2(ui.ctx()) {
+        (rect.width().min(rect.height()) * 0.6).min(24.0)
+    } else if icon == Icon::Search {
+        // tdesktop's `top_bar_search` is a padded 32px icon drawn at native size.
+        32.0
+    } else {
+        19.0
+    };
     draw(ui.painter(), rect.center(), icon, size, glyph_color);
     response
 }

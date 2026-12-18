@@ -10484,6 +10484,15 @@ fn dialog_title(row: &DialogRow) -> &str {
 }
 
 /// The preview line as `(sender prefix, body)`; the sender is the first word of a group's last sender.
+/// The last message has no text, so the preview is only its media label —
+/// tdesktop paints those (Photo, GIF, file names…) in the service accent.
+fn dialog_preview_is_media_only(row: &DialogRow) -> bool {
+    let line = row.last_text.lines().next().unwrap_or_default();
+    let marker = line.starts_with('[') && line.ends_with(']');
+    (line.trim().is_empty() || marker)
+        && !matches!(row.details.last_kind.as_str(), "" | "text" | "service")
+}
+
 fn dialog_preview_parts(row: &DialogRow) -> (Option<String>, String) {
     let is_group = matches!(row.kind.as_str(), "group" | "supergroup" | "channel");
     let line = row.last_text.lines().next().unwrap_or_default();
@@ -10526,6 +10535,10 @@ fn dialog_preview_parts(row: &DialogRow) -> (Option<String>, String) {
         _ if album_kinds.len() > 1 => Some(crate::rich_text::album_label(&album_kinds)),
         "round" => Some("Vídeo curto".to_owned()),
         "dice" => Some("Dado".to_owned()),
+        // tdesktop previews a document by its file name.
+        "document" if !row.details.last_file_name.is_empty() => {
+            Some(row.details.last_file_name.clone())
+        }
         "sticker" if !row.details.last_sticker_emoji.is_empty() => {
             Some(format!("{} Sticker", row.details.last_sticker_emoji))
         }
@@ -11931,6 +11944,9 @@ impl PickerState {
 pub struct CacheChat {
     mcp: Option<mcp::Server>,
     window_position_checked: bool,
+    /// Dialogs column width as a share of the window (tdesktop's ratio).
+    sidebar_ratio: Option<f32>,
+    sidebar_window_width: f32,
     theme: Option<crate::theme::Watcher>,
     request: mpsc::Sender<Request>,
     page_requests: Option<PageRequestSender>,
@@ -12989,6 +13005,8 @@ impl CacheChat {
         }
         let mut app = Self {
             window_position_checked: false,
+            sidebar_ratio: None,
+            sidebar_window_width: 0.0,
             mcp: mcp::autostart(ctx),
             theme: dev.then(crate::theme::Watcher::new),
             request,
@@ -19030,6 +19048,11 @@ impl CacheChat {
                         if message.kind == "text" { String::new() } else { message.kind.clone() };
                     dialog.details.last_has_image = false;
                     dialog.details.last_sticker_emoji.clear();
+                    dialog.details.last_file_name = if message.kind == "document" {
+                        message.file_name.clone()
+                    } else {
+                        String::new()
+                    };
                     if self.peer != Some(peer_id) && !message.outgoing {
                         dialog.unread = dialog.unread.saturating_add(1);
                     }
@@ -32515,6 +32538,7 @@ impl CacheChat {
                         .flatten()
                         .map(|draft| draft.text.lines().next().unwrap_or_default().to_owned())
                         .filter(|text| !text.trim().is_empty());
+                    let media_only = dialog_preview_is_media_only(row);
                     let (sender, body) = dialog_preview_parts(row);
                     let mentions = row.details.unread_mentions > 0;
                     let unread_badge_width = if mentions && row.unread > 0 {
@@ -32549,6 +32573,11 @@ impl CacheChat {
                             self.previews.preview(ui.ctx(), key, &row.details.last_stripped_thumb)
                         });
                     wanted_previews.extend(thumb_key);
+                    let doc_icon = media_only
+                        && typing_preview.is_none()
+                        && draft.is_none()
+                        && preview_thumb.is_none()
+                        && row.details.last_kind == "document";
                     let line: Vec<(String, FontId, Color32)> =
                         if let Some(typing) = &typing_preview {
                             [(typing.clone(), preview_font, preview_color)].into()
@@ -32580,7 +32609,7 @@ impl CacheChat {
                                     },
                                 ));
                             }
-                            if preview_thumb.is_some() {
+                            if preview_thumb.is_some() || doc_icon {
                                 // Room for the thumbnail drawn over this gap.
                                 let space = p
                                     .layout_no_wrap(" ".into(), preview_font.clone(), preview_color)
@@ -32593,7 +32622,12 @@ impl CacheChat {
                                     Color32::TRANSPARENT,
                                 ));
                             }
-                            line.push((body, preview_font, preview_color));
+                            let body_color = if media_only && !active {
+                                colors.window_active_text_fg
+                            } else {
+                                preview_color
+                            };
+                            line.push((body, preview_font, body_color));
                             line
                         };
                     let line: Vec<(&str, FontId, Color32)> = line
@@ -32621,6 +32655,23 @@ impl CacheChat {
                             egui::Vec2::splat(PREVIEW_THUMB),
                         );
                         paint_preview_thumb(ui, texture, thumb);
+                    }
+                    if doc_icon {
+                        let (prefix, font) = if sender.is_some() {
+                            (line[0].0, line[0].1.clone())
+                        } else {
+                            ("", line[0].1.clone())
+                        };
+                        let prefix_size =
+                            p.layout_no_wrap(prefix.to_owned(), font, Color32::WHITE).size();
+                        crate::icons::draw(
+                            &p,
+                            preview_origin
+                                + vec2(prefix_size.x + PREVIEW_THUMB * 0.5, prefix_size.y * 0.5),
+                            Icon::File,
+                            16.0,
+                            if active { colors.window_fg } else { colors.window_active_text_fg },
+                        );
                     }
                     if pin_slot {
                         crate::icons::draw(
@@ -35578,14 +35629,15 @@ impl CacheChat {
                 colors.dialogs_text_fg,
             );
         }
-        let menu = icon_button(
-            ui,
-            Rect::from_center_size(header.right_center() - vec2(24.0, 0.0), vec2(36.0, 36.0)),
-            "chat-menu",
-            Icon::More,
-            colors.menu_icon_fg,
-            true,
-        );
+        let menu_rect =
+            Rect::from_center_size(header.right_center() - vec2(24.0, 0.0), vec2(36.0, 36.0));
+        // tdesktop's top bar uses vertical dots (`title_menu_dots`, not
+        // bundled): keep the hit/hover button, paint the dots ourselves.
+        let menu = icon_button(ui, menu_rect, "chat-menu", Icon::More, Color32::TRANSPARENT, true);
+        let dots = if menu.hovered() { colors.menu_icon_fg_over } else { colors.menu_icon_fg };
+        for dy in [-6.0, 0.0, 6.0] {
+            ui.painter().circle_filled(menu_rect.center() + vec2(0.0, dy), 2.0, dots);
+        }
         if menu.clicked() {
             self.chat_menu_open = !self.chat_menu_open;
         }
@@ -39575,6 +39627,41 @@ impl eframe::App for CacheChat {
                                 self.global_search_open,
                             ));
                         } else {
+                            // tdesktop keeps the dialogs column at a ratio of the
+                            // window (clamped to the column minimums); egui keeps
+                            // an absolute width, so rescale it on window resizes
+                            // and learn the ratio from user drags.
+                            let panel_id = ui.scope_id().with("chat-list");
+                            if let Some(state) = egui::PanelState::load(ui.ctx(), panel_id) {
+                                let current = state.outer_rect.width();
+                                let target = |ratio: f32| {
+                                    (ratio * width).clamp(
+                                        crate::layout::MIN_DIALOG_WIDTH,
+                                        sidebar_cap.max(crate::layout::MIN_DIALOG_WIDTH),
+                                    )
+                                };
+                                let resized = (self.sidebar_window_width - width).abs() > 0.5;
+                                match self.sidebar_ratio {
+                                    Some(ratio) if resized => {
+                                        let wanted = target(ratio);
+                                        if (wanted - current).abs() > 0.5 {
+                                            let outer_rect = Rect::from_min_size(
+                                                state.outer_rect.min,
+                                                vec2(wanted, state.outer_rect.height()),
+                                            );
+                                            ui.ctx().data_mut(|data| {
+                                                data.insert_persisted(
+                                                    panel_id,
+                                                    egui::PanelState { outer_rect },
+                                                )
+                                            });
+                                        }
+                                    }
+                                    Some(ratio) if (target(ratio) - current).abs() <= 1.0 => {}
+                                    _ => self.sidebar_ratio = Some(current / width.max(1.0)),
+                                }
+                            }
+                            self.sidebar_window_width = width;
                             let list = egui::Panel::left("chat-list")
                                 .default_size(theme.metrics.sidebar_default_width.min(sidebar_cap))
                                 .size_range(crate::layout::MIN_DIALOG_WIDTH..=sidebar_cap)

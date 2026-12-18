@@ -35503,10 +35503,17 @@ impl CacheChat {
                 }
             }
         }
-        let title_width =
-            (header.width() - title_left - if self.peer.is_some() { 206.0 } else { 122.0 })
-                .max(0.0);
-        let title_font = appearance::themed_font(ui.ctx(), appearance::STYLE_TITLE);
+        // tdesktop packs the top-bar buttons: search sits beside info when
+        // there is no call button (groups, channels, bots).
+        let has_call = selected_dialog
+            .as_ref()
+            .is_some_and(|row| row.kind == "user" && !row.bot);
+        let search_offset = if has_call { 150.0 } else { 108.0 };
+        let title_width = (header.width()
+            - title_left
+            - if self.peer.is_some() { search_offset + 30.0 } else { 122.0 })
+        .max(0.0);
+        let title_font = appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_NAME_STRONG); // tdesktop topBar name: semibold 13px
         list_line(
             ui,
             header.left_top() + vec2(title_left, 8.0),
@@ -35614,10 +35621,7 @@ impl CacheChat {
             }
             // Call button on private user chats, like tdesktop.
             // ponytail: no voip stack yet — click notifies; wire a call UI when calls land.
-            if selected_dialog
-                .as_ref()
-                .is_some_and(|row| row.kind == "user" && !row.bot)
-            {
+            if has_call {
                 let call = appearance::on_hover_text(
                     icon_button(
                         ui,
@@ -35644,7 +35648,7 @@ impl CacheChat {
                 appearance::icon_button_active(
                     ui,
                     Rect::from_center_size(
-                        header.right_center() - vec2(150.0, 0.0),
+                        header.right_center() - vec2(search_offset, 0.0),
                         vec2(36.0, 36.0),
                     ),
                     "chat-search",
@@ -38842,6 +38846,18 @@ impl eframe::App for CacheChat {
         }
         if self.interface_scale_preference.is_none() {
             self.interface_scale = crate::theme::current(ctx).metrics.interface_scale;
+        }
+        // egui persists its own zoom_factor and restores it outside our theme
+        // state, which could leave the window at theme.json's 150% while the
+        // user picked another scale. Re-assert the saved preference.
+        if let Some(scale) = self.interface_scale_preference
+            && (ctx.zoom_factor() - scale as f32 / 100.0).abs() > 0.001
+        {
+            eprintln!(
+                "[scale] zoom {} drifted from preference {scale}%; reapplying",
+                ctx.zoom_factor()
+            );
+            crate::theme::set_user_interface_scale(ctx, scale);
         }
     }
 

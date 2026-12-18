@@ -2080,16 +2080,9 @@ impl Bubble {
             let name_font = appearance::themed_font(ui.ctx(), appearance::STYLE_REPLY_NAME);
             let excerpt_font = appearance::themed_font(ui.ctx(), appearance::STYLE_REPLY_TEXT);
             let name_color = if bare_sticker { Color32::WHITE } else { bar_color };
-            let name_galley = if bare_sticker {
-                card_line(ui, name, name_font, name_color, r_w)
-            } else {
-                layout_plain(name, name_font, name_color, r_w)
-            };
-            let excerpt_galley = if bare_sticker {
-                card_line(ui, &excerpt, excerpt_font, foreground, r_w)
-            } else {
-                layout_plain(&excerpt, excerpt_font, foreground, r_w)
-            };
+            // tdesktop: reply name and excerpt are single ellipsized lines.
+            let name_galley = card_line(ui, name, name_font, name_color, r_w);
+            let excerpt_galley = card_line(ui, &excerpt, excerpt_font, foreground, r_w);
             (
                 Some(name_galley),
                 Some(excerpt_galley),

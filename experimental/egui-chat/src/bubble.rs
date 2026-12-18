@@ -677,6 +677,8 @@ struct VoiceMessage {
     classic_voice: bool,
     /// Bytes, shown next to the duration while unplayed, as tdesktop does.
     file_size: i64,
+    /// Not listened to yet: tdesktop's dot after the duration.
+    media_unread: bool,
 }
 
 #[derive(Clone)]
@@ -1677,26 +1679,35 @@ fn paint_voice_message(
                 pos2(left + bar_width * 0.5, center_y),
                 vec2(bar_width, bar_height),
             );
-            // tdesktop fades the LISTENED part to muted; the not-yet-played
-            // rest keeps the accent color until playback covers it.
+            // tdesktop: the played part takes the accent, the rest stays
+            // muted — so an idle voice shows an all-muted waveform.
             let progress_color = if (index as f32 + 0.5) / bars.len().max(1) as f32 <= fraction {
-                inactive
-            } else {
                 active
+            } else {
+                inactive
             };
             painter.rect_filled(rect, 1, progress_color);
         }
     }
     let unplayed = voice.classic_voice && !audio.playing && position == 0.0;
+    // tdesktop's voice labels pad the minutes ("00:05").
+    let clock = |seconds: f64| {
+        if voice.classic_voice {
+            let seconds = seconds.max(0.0).floor() as u64;
+            format!("{:02}:{:02}", seconds / 60, seconds % 60)
+        } else {
+            playback_time(seconds)
+        }
+    };
     let duration_text = if unplayed {
         let size = if voice.file_size > 0 {
             format!(", {}", crate::rich_text::format_file_size(voice.file_size))
         } else {
             String::new()
         };
-        format!("{}{size}", playback_time(duration))
+        format!("{}{size}", clock(duration))
     } else {
-        format!("{} / {}", playback_time(position), playback_time(duration))
+        format!("{} / {}", clock(position), clock(duration))
     };
     let duration_galley = painter.layout_no_wrap(
         duration_text,
@@ -1705,7 +1716,7 @@ fn paint_voice_message(
     );
     painter.galley(pos2(waveform_x, origin.y + 36.0), duration_galley.clone(), active);
     // tdesktop marks an unheard voice with a small dot after the label.
-    if unplayed {
+    if unplayed && voice.media_unread {
         let dot_center = pos2(
             waveform_x + duration_galley.size().x + 10.0,
             origin.y + 36.0,
@@ -2256,6 +2267,7 @@ impl Bubble {
                 },
                 classic_voice: row.kind == "voice" && !is_v2,
                 file_size: row.file_size,
+                media_unread: row.media_unread,
             }
         });
 
@@ -4071,8 +4083,10 @@ impl Bubble {
                 }
             }
 
-            // Timestamp + checkmarks at bottom-right (overlay media paints its own pill).
-            if !self.overlay_time {
+            // Timestamp + checkmarks at bottom-right (overlay media paints its own
+            // pill). Voice keeps no meta strip but tdesktop still puts the time
+            // in the corner, on the duration row.
+            if !self.overlay_time || self.voice_message.is_some() {
             let ticks_w = if row.outgoing { if is_v2 { V2_TICKS_W } else { 15.0 } } else { 0.0 };
             let views_w = self
                 .views
@@ -5023,6 +5037,7 @@ mod tests {
             sender_name: sender_name.to_owned(),
             sender_photo: None,
             unread_mention: false,
+            media_unread: false,
             sender_rank: String::new(),
             date: 1_796_400_000 + i64::from(id) * 60,
             text: text.to_owned(),

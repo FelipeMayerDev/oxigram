@@ -2698,6 +2698,7 @@ pub(crate) enum Request {
     GroupMembers(i64),
     BotCommands(i64),
     UnreadMentions(i64),
+    MarkListened((i64, i32)),
     ForumTopics(i64),
     SignOut,
     Page {
@@ -5898,6 +5899,7 @@ fn fixture_message(peer: i64, id: i32, text: &str, date: i64) -> MessageRow {
         sender_name: if outgoing { "Você" } else { "Marina" }.into(),
         sender_photo: None,
         unread_mention: false,
+        media_unread: false,
         sender_rank: String::new(),
         date,
         text: text.into(),
@@ -6678,6 +6680,7 @@ fn worker(
                 | Request::SendAs(_)
                 | Request::BotCommands(_)
                 | Request::UnreadMentions(_)
+                | Request::MarkListened(_)
                 | Request::ForumTopics(_)
                 | Request::Lock
                 | Request::Unlock(_)
@@ -7665,6 +7668,12 @@ fn online_worker(
                         .await
                         .map_err(live_error);
                     sink.publish(Update::SendAsPeers(peer, identities));
+                });
+            }
+            Request::MarkListened((peer, id)) => {
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let _ = online::mark_listened(&telegram, peer, id).await;
                 });
             }
             Request::UnreadMentions(peer) => {
@@ -18786,6 +18795,7 @@ impl CacheChat {
             sender_name: "Você".into(),
             sender_photo: None,
             unread_mention: false,
+            media_unread: false,
             sender_rank: String::new(),
             date: Local::now().timestamp(),
             // The markup markers only become entities on the acknowledged
@@ -18859,6 +18869,7 @@ impl CacheChat {
                 sender_name: "Você".into(),
                 sender_photo: None,
                 unread_mention: false,
+                media_unread: false,
                 sender_rank: String::new(),
                 date,
                 // The caption rides the first album row, as Telegram shows it.
@@ -19797,6 +19808,16 @@ impl CacheChat {
                 });
                 self.audio_playing = Some((key, player));
                 self.failed_audio = None;
+                // tdesktop reads the contents on play: the unheard dot goes.
+                if let Some(row) = self
+                    .history
+                    .iter_mut()
+                    .find(|row| (row.peer_id, row.id) == key && row.media_unread)
+                {
+                    row.media_unread = false;
+                    self.layout.clear();
+                    let _ = self.request.send(Request::MarkListened(key));
+                }
                 ctx.request_repaint();
             }
             Err(error) => {

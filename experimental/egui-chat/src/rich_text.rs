@@ -758,15 +758,15 @@ fn compact_decimal(value: f64) -> String {
     }
 }
 
+/// tdesktop `formatSizeText`: one truncated decimal for KB and MB.
 pub fn format_file_size(bytes: i64) -> String {
-    let b = bytes.max(0) as f64;
-    const KB: f64 = 1024.0;
-    if b >= KB * KB * KB {
-        format!("{:.1} GB", b / (KB * KB * KB))
-    } else if b >= KB * KB {
-        format!("{:.1} MB", b / (KB * KB))
-    } else if b >= KB {
-        format!("{} KB", (b / KB).round() as u64)
+    let bytes = bytes.max(0);
+    if bytes >= 1024 * 1024 {
+        let tenths = bytes * 10 / (1024 * 1024);
+        format!("{}.{} MB", tenths / 10, tenths % 10)
+    } else if bytes >= 1024 {
+        let tenths = bytes * 10 / 1024;
+        format!("{}.{} KB", tenths / 10, tenths % 10)
     } else {
         format!("{bytes} B")
     }

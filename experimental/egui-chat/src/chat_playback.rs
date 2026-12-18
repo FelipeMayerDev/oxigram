@@ -1748,6 +1748,7 @@ mod tests {
             sender_name: "Marina".into(),
             sender_photo: None,
             unread_mention: false,
+            media_unread: false,
             sender_rank: String::new(),
             date: 1_797_000_000 + i64::from(id),
             text: String::new(),

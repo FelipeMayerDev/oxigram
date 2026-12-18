@@ -644,6 +644,7 @@ fn scheduled_row(raw: &tl::types::Message, peer_id: i64) -> MessageRow {
         sender_name: String::new(),
         sender_photo: None,
         unread_mention: false,
+        media_unread: false,
         sender_rank: String::new(),
         date: i64::from(raw.date),
         text,
@@ -1211,6 +1212,7 @@ fn scheduled_message_row(
         sender_name: String::new(),
         sender_photo: None,
         unread_mention: false,
+        media_unread: false,
         sender_rank: String::new(),
         date,
         text: text.to_owned(),
@@ -1536,16 +1538,27 @@ pub async fn next_mention(tg: &Telegram, peer_id: i64) -> Result<Option<i32>, Ui
     }) else {
         return Ok(None);
     };
-    let ids = vec![id];
+    read_contents(&handles, &peer, vec![id]).await?;
+    Ok(Some(id))
+}
+
+async fn read_contents(handles: &Handles, peer: &PeerRef, ids: Vec<i32>) -> Result<(), UiError> {
     if peer.id.kind() == PeerKind::Channel {
         handles.client.invoke(&tl::functions::channels::ReadMessageContents {
-            channel: (&peer).into(),
+            channel: peer.into(),
             id: ids,
         }).await?;
     } else {
         handles.client.invoke(&tl::functions::messages::ReadMessageContents { id: ids }).await?;
     }
-    Ok(Some(id))
+    Ok(())
+}
+
+/// Marks a voice/video note as listened, as tdesktop does when it starts playing.
+pub async fn mark_listened(tg: &Telegram, peer_id: i64, id: i32) -> Result<(), UiError> {
+    let handles = tg.handles().await?;
+    let peer = resolve_peer(&handles, peer_id).await?;
+    read_contents(&handles, &peer, vec![id]).await
 }
 
 /// Stashes a fetched message so thumbnail downloads skip the per-image
@@ -3506,6 +3519,7 @@ pub fn message_row(message: &Message, peer_id: i64) -> MessageRow {
             _ => None,
         },
         unread_mention: message.mentioned() && message.media_unread(),
+        media_unread: message.media_unread(),
         sender_rank: match &message.raw {
             tl::enums::Message::Message(raw) => raw.from_rank.clone().unwrap_or_default(),
             _ => String::new(),

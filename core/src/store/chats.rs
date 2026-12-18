@@ -155,6 +155,9 @@ pub struct MessageRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sender_photo: Option<String>,
     pub unread_mention: bool,
+    /// Voice/video note not listened to yet (tdesktop's unread dot). Not
+    /// cached: rows from disk read as heard until fresh history arrives.
+    pub media_unread: bool,
     pub sender_rank: String,
     pub date: i64,
     pub text: String,
@@ -835,6 +838,7 @@ pub fn load_messages(
                 waveform: Vec::new(),
                 sender_photo: None,
                 unread_mention: false,
+                media_unread: false,
                 sender_rank: String::new(),
                 track: String::new(),
                 buttons: Vec::new(),
@@ -974,6 +978,7 @@ mod tests {
             waveform: Vec::new(),
             sender_photo: None,
             unread_mention: false,
+            media_unread: false,
             sender_rank: String::new(),
             track: String::new(),
             buttons: Vec::new(),

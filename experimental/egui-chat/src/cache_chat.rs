@@ -2697,6 +2697,7 @@ pub(crate) enum Request {
     MyAccount,
     GroupMembers(i64),
     BotCommands(i64),
+    UnreadMentions(i64),
     ForumTopics(i64),
     SignOut,
     Page {
@@ -3294,6 +3295,7 @@ pub(crate) enum Update {
     GroupMembers(i64, Result<Vec<online::GroupMember>, String>),
     SendAsPeers(i64, Result<Vec<online::SendAsIdentity>, String>),
     BotCommands(i64, Result<Vec<(String, String)>, String>),
+    UnreadMentions(i64, i32),
     ForumTopics(i64, Result<forums::ForumTopicsPage, String>),
     Page {
         peer: i64,
@@ -6675,6 +6677,7 @@ fn worker(
                 | Request::GroupMembers(_)
                 | Request::SendAs(_)
                 | Request::BotCommands(_)
+                | Request::UnreadMentions(_)
                 | Request::ForumTopics(_)
                 | Request::Lock
                 | Request::Unlock(_)
@@ -7662,6 +7665,15 @@ fn online_worker(
                         .await
                         .map_err(live_error);
                     sink.publish(Update::SendAsPeers(peer, identities));
+                });
+            }
+            Request::UnreadMentions(peer) => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    if let Ok(count) = online::unread_mentions(&telegram, peer).await {
+                        sink.publish(Update::UnreadMentions(peer, count));
+                    }
                 });
             }
             Request::BotCommands(peer) => {
@@ -9980,11 +9992,16 @@ fn keep_fresh_details(old: &[DialogRow], new: &mut [DialogRow]) {
         .map(|row| (row.id, row))
         .collect();
     for row in new.iter_mut().filter(|row| row.details == Default::default()) {
-        if let Some(old) = fresh.get(&row.id).filter(|old| old.last_id == row.last_id) {
-            // Mentions are never carried over: a stale count would resurrect a read "@".
-            let unread_mentions = row.details.unread_mentions;
+        let Some(old) = fresh.get(&row.id) else {
+            continue;
+        };
+        if old.last_id == row.last_id {
             row.details = old.details.clone();
-            row.details.unread_mentions = unread_mentions;
+        } else {
+            // A newer last message makes the preview details stale, but the
+            // unread "@" count still stands: local reads already decrement it
+            // and the next network load (fresh details) replaces it.
+            row.details.unread_mentions = old.details.unread_mentions;
         }
     }
 }
@@ -17428,6 +17445,10 @@ impl CacheChat {
                     self.archived_unread_server = count.or(self.archived_unread_server);
                 }
                 Update::CachedDialogs(mut dialogs) => {
+                    // The cache has no fresh details (mentions, sender, file
+                    // names); without this a refresh blanked them until the
+                    // network reload landed — or for good on FLOOD_WAIT.
+                    keep_fresh_details(&self.dialogs, &mut dialogs);
                     DialogRow::keep_read_outbox(&self.dialogs, &mut dialogs);
                     self.dialogs = dialogs;
                     self.filter();
@@ -17449,6 +17470,11 @@ impl CacheChat {
                     Err(err) => self.error = Some(err),
                 },
                 Update::StoryMedia(key, image) => self.stories_viewer.set_media(key, image),
+                Update::UnreadMentions(peer, count) => {
+                    if let Some(row) = self.dialogs.iter_mut().find(|row| row.id == peer) {
+                        row.details.unread_mentions = count;
+                    }
+                }
                 Update::NextMention { peer, result } => {
                     self.mention_loading = false;
                     let target = match result {
@@ -19101,11 +19127,17 @@ impl CacheChat {
                     }
                 }
             }
-            UiEvent::ReadContents { peer_id, count } => {
-                if let Some(dialog) = self.dialogs.iter_mut().find(|row| row.id == peer_id) {
-                    // ponytail: ids are not tagged as mentions; voice/video reads over-clear.
-                    let mentions = &mut dialog.details.unread_mentions;
-                    *mentions = (*mentions - count).max(0);
+            UiEvent::ReadContents { peer_id, .. } => {
+                // Voice/video/GIF plays fire this too and the ids are not
+                // tagged as mentions: ask the server for the real "@" count
+                // instead of subtracting (which zeroed the badge in GIF-heavy
+                // groups while tdesktop still showed it).
+                if self
+                    .dialogs
+                    .iter()
+                    .any(|row| row.id == peer_id && row.details.unread_mentions > 0)
+                {
+                    let _ = self.request.send(Request::UnreadMentions(peer_id));
                 }
             }
             UiEvent::ReadInbox { peer_id, unread, max_id } => {
@@ -19226,31 +19258,43 @@ impl CacheChat {
             self.mention_button_v2(ctx, history_rect);
             return;
         }
+        // tdesktop `historyUnreadMentions`: bottom-right, stacked above the
+        // go-down button when that one shows, with the count badge on top.
+        let colors = theme.colors;
+        let down_visible = !(self.at_bottom || self.history.is_empty());
         let position = pos2(
-            history_rect.left() + 16.0,
-            (history_rect.bottom() - 54.0).max(history_rect.top() + 8.0),
+            (history_rect.right() - 42.0 - 16.0).max(history_rect.left() + 8.0),
+            (history_rect.bottom() - 42.0 - 12.0 - if down_visible { 42.0 + 10.0 } else { 0.0 })
+                .max(history_rect.top() + 8.0),
         );
+        let count = self.open_chat_unread_mentions();
         let clicked = egui::Area::new(egui::Id::unique(("history-mentions", self.peer)))
             .order(egui::Order::Foreground)
             .fixed_pos(position)
             .show(ctx, |ui| {
                 let (rect, response) = ui.allocate_exact_size(vec2(42.0, 42.0), egui::Sense::click());
-                ui.painter().circle_filled(
+                let painter = ui.painter().with_clip_rect(ctx.content_rect());
+                painter.circle_filled(
                     rect.center(),
                     21.0,
                     if response.hovered() {
-                        theme.colors.active_button_bg_over
+                        colors.dialogs_bg_over
                     } else {
-                        theme.colors.window_bg_active
+                        colors.filter_input_inactive_bg
                     },
                 );
-                crate::icons::draw(
-                    ui.painter(),
-                    rect.center(),
-                    Icon::MentionAt,
-                    22.0,
-                    theme.colors.dialogs_unread_fg,
-                );
+                painter.circle_stroke(rect.center(), 20.5, egui::Stroke::new(1.0, colors.border));
+                crate::icons::draw(&painter, rect.center(), Icon::MentionAt, 22.0, colors.menu_icon_fg);
+                if let Some(width) = crate::widgets::badge_width(&painter, count) {
+                    crate::widgets::badge(
+                        &painter,
+                        rect.center().x + width * 0.5,
+                        rect.top() - 2.0,
+                        count,
+                        false,
+                        theme,
+                    );
+                }
                 response
                     .on_hover_text("Ir para a próxima menção")
                     .clicked()
@@ -35718,7 +35762,7 @@ impl CacheChat {
                         vec2(36.0, 36.0),
                     ),
                     "chat-search",
-                    Icon::Search,
+                    Icon::TopBarSearch,
                     search_open,
                 ),
                 "Buscar na conversa",
@@ -41493,7 +41537,7 @@ mod tests {
     }
 
     #[test]
-    fn new_message_bumps_chat_below_pinned_and_mentions_are_not_kept() {
+    fn new_message_bumps_chat_below_pinned_and_mentions_are_kept() {
         let row = |id, pinned| {
             let mut row = folder_fixture_dialog(id, "group", "G", 0, false, false, false, 0);
             row.pinned = pinned;
@@ -41506,9 +41550,15 @@ mod tests {
         fresh.details.last_sender = "Eric".into();
         fresh.details.unread_mentions = 1;
         let mut reloaded = [row(2, false)];
-        keep_fresh_details(&[fresh], &mut reloaded);
+        keep_fresh_details(&[fresh.clone()], &mut reloaded);
         assert_eq!(reloaded[0].details.last_sender, "Eric");
-        assert_eq!(reloaded[0].details.unread_mentions, 0);
+        assert_eq!(reloaded[0].details.unread_mentions, 1);
+        // A newer last message drops the preview details but keeps the "@".
+        let mut newer = [row(2, false)];
+        newer[0].last_id = fresh.last_id + 1;
+        keep_fresh_details(&[fresh], &mut newer);
+        assert_eq!(newer[0].details.last_sender, "");
+        assert_eq!(newer[0].details.unread_mentions, 1);
     }
 
     #[test]

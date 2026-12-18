@@ -98,6 +98,25 @@ pub async fn archived_unread_peers(tg: &Telegram) -> Option<i32> {
     })
 }
 
+/// The server's unread "@" count for one chat. Content-read updates do not
+/// say which ids were mentions, so the client asks instead of guessing.
+pub async fn unread_mentions(tg: &Telegram, peer_id: i64) -> Result<i32, UiError> {
+    let handles = tg.handles().await?;
+    let peer = resolve_peer(&handles, peer_id).await?;
+    let request = tl::functions::messages::GetPeerDialogs {
+        peers: vec![tl::types::InputDialogPeer { peer: (&peer).into() }.into()],
+    };
+    let tl::enums::messages::PeerDialogs::Dialogs(reply) = handles.client.invoke(&request).await?;
+    Ok(reply
+        .dialogs
+        .into_iter()
+        .find_map(|dialog| match dialog {
+            tl::enums::Dialog::Dialog(d) => Some(d.unread_mentions_count),
+            _ => None,
+        })
+        .unwrap_or_default())
+}
+
 /// Fetches the next page of dialogs; `reset` starts over from the top.
 pub async fn load_dialogs(tg: &Telegram, reset: bool) -> Result<DialogPage, UiError> {
     let started = std::time::Instant::now();

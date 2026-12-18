@@ -10,6 +10,8 @@ pub enum Icon {
     // Navigation / Shell
     Menu,
     Search,
+    /// tdesktop `top_bar_search`: the padded 32px header icon.
+    TopBarSearch,
     Close,
     Back,
     InfoSidebar,
@@ -119,7 +121,7 @@ use Source::{Png, Svg};
 fn source(icon: Icon) -> Option<Source> {
     Some(match icon {
         Icon::Menu => Svg(svg!("wallet/menu_bars.svg")),
-        Icon::Search => Png(png!("top_bar_search")),
+        Icon::Search | Icon::TopBarSearch => Png(png!("top_bar_search")),
         Icon::Back => Png(png!("title_back")),
         Icon::More => Png(png!("profile/profile_more")),
         Icon::Group => Png(png!("folders/folders_group")),
@@ -440,7 +442,7 @@ pub fn button(
     // Web A: 24px glyph in a 40px hit area.
     let size = if crate::theme::is_visual_v2(ui.ctx()) {
         (rect.width().min(rect.height()) * 0.6).min(24.0)
-    } else if icon == Icon::Search {
+    } else if icon == Icon::TopBarSearch {
         // tdesktop's `top_bar_search` is a padded 32px icon drawn at native size.
         32.0
     } else {

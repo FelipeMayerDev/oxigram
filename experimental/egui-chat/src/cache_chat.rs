@@ -1460,15 +1460,10 @@ fn picker_tile(
         if !ui.is_rect_visible(rect) && caption.is_none() {
             return response;
         }
-        ui.painter().rect_filled(
-            rect,
-            8.0,
-            if response.hovered() {
-                theme.colors.dialogs_bg_over
-            } else {
-                theme.colors.filter_input_inactive_bg
-            },
-        );
+        // tdesktop's sticker grids (picker and set box) only tint the hovered cell.
+        if response.hovered() {
+            ui.painter().rect_filled(rect, 8.0, theme.colors.dialogs_bg_over);
+        }
         if let Some(texture) = load(ui.ctx()) {
             ui.painter().image(
                 texture.id(),
@@ -29764,14 +29759,24 @@ impl CacheChat {
                 } else {
                     (Color32::WHITE, colors.active_button_bg)
                 };
-                let button = egui::Button::new(egui::RichText::new(label).size(15.0).color(text))
-                    .fill(fill)
-                    .corner_radius(8)
-                    .min_size(vec2(WIDTH, 40.0));
                 let enabled = self.connected
                     && !sticker_box.pending
                     && !sticker_box.set.short_name.is_empty();
-                if ui.add_enabled(enabled, button).clicked() {
+                // tdesktop: a full-width rounded pill with the label centered.
+                let (rect, response) = ui.allocate_exact_size(
+                    vec2(WIDTH, 40.0),
+                    if enabled { egui::Sense::click() } else { egui::Sense::hover() },
+                );
+                let fill = if response.hovered() { fill.gamma_multiply(0.9) } else { fill };
+                ui.painter().rect_filled(rect, 20, if enabled { fill } else { fill.gamma_multiply(0.5) });
+                ui.painter().text(
+                    rect.center(),
+                    Align2::CENTER_CENTER,
+                    label,
+                    appearance::themed_font(ui.ctx(), appearance::STYLE_BODY_STRONG),
+                    text,
+                );
+                if response.clicked() {
                     let short_name = sticker_box.set.short_name.clone();
                     let request = if installed {
                         Request::StickerSetUninstall { short_name }

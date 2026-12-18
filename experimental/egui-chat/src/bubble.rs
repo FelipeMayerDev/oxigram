@@ -3292,9 +3292,12 @@ impl Bubble {
                     .corner_radius(corners)
                     .paint_at(ui, rect);
             }
-            // tdesktop keeps the media time pill visible, not hover-only.
-            (comments_chip, retry_rect) =
-                self.paint_media_time_pill(ui, rect, row, read_outbox, theme);
+            // tdesktop keeps the media time pill visible, except on stickers,
+            // which only show it while hovered.
+            if row.kind != "sticker" || ui.rect_contains_pointer(rect) {
+                (comments_chip, retry_rect) =
+                    self.paint_media_time_pill(ui, rect, row, read_outbox, theme);
+            }
         } else {
             let bare_sticker = !is_v2 && row.kind == "sticker" && self.body.is_none();
             if is_v2 && !bare_sticker {
@@ -3504,7 +3507,7 @@ impl Bubble {
                         theme,
                     );
                     media_rect = Some(area);
-        if self.overlay_time {
+        if self.overlay_time && (row.kind != "sticker" || ui.rect_contains_pointer(area)) {
             (comments_chip, retry_rect) =
                 self.paint_media_time_pill(ui, area, row, read_outbox, theme);
         }

@@ -10759,6 +10759,48 @@ fn composer_key_modifiers(send_on_enter: bool) -> (egui::Modifiers, egui::Modifi
 }
 
 /// A tdesktop profile action: round icon with a small caption underneath.
+/// tdesktop's member list order: the account, then who is online now, then
+/// by last seen (an expired "online" counts from its expiry), then the
+/// fuzzy "recently" / "last week" / "last month" / hidden statuses.
+fn member_visibility_order(member: &online::GroupMember, now: i64) -> (u8, i64) {
+    if member.is_self {
+        return (0, 0);
+    }
+    match member.presence.kind {
+        "online" if member.presence.at == 0 || member.presence.at > now => (1, 0),
+        "online" | "offline" => (2, -member.presence.at),
+        "recently" => (3, 0),
+        "week" => (4, 0),
+        "month" => (5, 0),
+        _ => (6, 0),
+    }
+}
+
+#[test]
+fn members_sort_online_first_then_most_recently_seen() {
+    let member = |id: i64, kind: &'static str, at: i64| online::GroupMember {
+        id,
+        name: String::new(),
+        username: String::new(),
+        rank: String::new(),
+        administrator: false,
+        creator: false,
+        is_self: false,
+        photo_id: None,
+        presence: rustgram_core::store::chats::Presence { kind, at },
+    };
+    let now = 1_000_000;
+    let mut members = vec![
+        member(1, "recently", 0),
+        member(2, "online", now - 600), // expired 10 min ago
+        member(3, "offline", now - 60),
+        member(4, "online", now + 300),
+    ];
+    members.sort_by_key(|member| member_visibility_order(member, now));
+    let ids: Vec<i64> = members.iter().map(|member| member.id).collect();
+    assert_eq!(ids, [4, 3, 2, 1]);
+}
+
 /// tdesktop's shared-media rows: icon, singular/plural label and the
 /// section a click opens (polls and video messages have none here).
 fn info_media_row(kind: &str) -> Option<(Icon, &'static str, &'static str, Option<SharedMediaTab>)> {
@@ -35171,20 +35213,8 @@ impl CacheChat {
         let mut members = self.group_members.get(&dialog.id).cloned().unwrap_or_default();
         // tdesktop sorts the list by last seen: the account (in use) and the
         // online members first, then the most recently seen.
-        let presence_order = |member: &online::GroupMember| -> (u8, i64) {
-            if member.is_self {
-                return (0, 0);
-            }
-            match member.presence.kind {
-                "online" => (1, -member.presence.at),
-                "offline" => (2, -member.presence.at),
-                "recently" => (3, 0),
-                "week" => (4, 0),
-                "month" => (5, 0),
-                _ => (6, 0),
-            }
-        };
-        members.sort_by_key(presence_order);
+        let now = chrono::Utc::now().timestamp();
+        members.sort_by_key(|member| member_visibility_order(member, now));
         let member_avatars: Vec<Option<TextureHandle>> = members
             .iter()
             .map(|member| {

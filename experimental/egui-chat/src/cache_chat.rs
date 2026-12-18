@@ -12329,12 +12329,8 @@ pub struct CacheChat {
     /// downloads); dropped when the viewer closes or moves on.
     viewer_full: Option<(MediaKey, Option<TextureHandle>)>,
     media_viewer_transform: MediaViewerTransform,
-    /// The immersive chrome-less lightbox (F key / toolbar), tdesktop's
-    /// fullscreen: the viewer is already full-window, so fullscreen only
-    /// hides the chrome. Never persisted.
-    viewer_immersive: bool,
-    /// Last pointer position and when it moved, driving the immersive
-    /// chrome auto-hide.
+    /// Last pointer position and when it moved, driving the lightbox
+    /// controls auto-hide (tdesktop's media viewer).
     viewer_last_motion: Option<(egui::Pos2, f64)>,
     /// The lightbox "Informações da mídia" dialog.
     viewer_info_open: bool,
@@ -12513,6 +12509,22 @@ impl MediaViewerTransform {
         self.rotation = 0;
         self.flipped = false;
     }
+}
+
+/// tdesktop's lightbox scale: media keeps its natural size and is only
+/// shrunk to fit `area`, never enlarged.
+fn viewer_fit_scale(natural: egui::Vec2, area: egui::Vec2) -> f32 {
+    (area.x / natural.x).min(area.y / natural.y).min(1.0)
+}
+
+/// The lightbox's bottom-left counter, tdesktop's "Photo X of Y".
+fn viewer_position_label(kind: &str, index: usize, total: usize) -> String {
+    let noun = match kind {
+        "video" | "round" => "Vídeo",
+        "gif" => "GIF",
+        _ => "Foto",
+    };
+    format!("{noun} {index} de {total}")
 }
 
 fn viewer_transition_progress(elapsed_secs: f32, duration_secs: f32) -> f32 {
@@ -13391,7 +13403,6 @@ impl CacheChat {
             viewer_closing_at: None,
             viewer_full: None,
             media_viewer_transform: MediaViewerTransform::default(),
-            viewer_immersive: false,
             viewer_last_motion: None,
             viewer_info_open: false,
             viewer_orientations: HashMap::new(),
@@ -24861,7 +24872,6 @@ impl CacheChat {
         if self.media_viewer.is_some() {
             self.viewer_closing_at.get_or_insert_with(Instant::now);
         }
-        self.viewer_immersive = false;
         self.viewer_info_open = false;
         self.viewer_last_motion = None;
     }
@@ -24897,13 +24907,14 @@ impl CacheChat {
         }
     }
 
-    /// tdesktop-style lightbox: a full-window dark overlay (not a content-sized
-    /// modal) with zoom/pan, local rotate/flip, a ⋮ menu reusing the bubble
-    /// action paths, the whole loaded history in a virtualised bottom filmstrip
-    /// and the caption rendered through the message entities pipeline.
+    /// tdesktop-style lightbox: a full-window dark overlay with the media at
+    /// its natural size (only shrunk to fit), wheel zoom/pan, local
+    /// rotate/flip, auto-hiding side arrows and bottom controls ("Foto X de
+    /// Y", sender · date, the caption pill, forward/save/rotate/⋮) and a ⋮
+    /// menu reusing the bubble action paths.
     fn media_viewer(&mut self, ctx: &egui::Context) {
-        // Seconds of pointer stillness before the immersive lightbox hides
-        // its chrome (tdesktop's fullscreen auto-hide).
+        // Seconds of pointer stillness before the lightbox hides its
+        // controls (tdesktop's media viewer auto-hide).
         const VIEWER_CHROME_IDLE_SECS: f64 = 3.0;
         const VIEWER_TRANSITION_MAX_SECS: f32 = 0.16;
         let transition_secs = ctx
@@ -25037,13 +25048,11 @@ impl CacheChat {
         let connected = self.connected || viewer_menu_fixture;
         let exporting = self.exporting_photo;
         // Screenshot fixtures (`--fixture-viewer-immersive`,
-        // `--fixture-viewer-info`): open straight into the chrome-less
-        // lightbox / with the media info dialog up. Same pattern as the
-        // menu fixture above; combine with --fixture-viewer-filmstrip or
-        // --fixture-media.
-        if std::env::args().any(|arg| arg == "--fixture-viewer-immersive") {
-            self.viewer_immersive = true;
-        }
+        // `--fixture-viewer-info`): open with the controls hidden / with the
+        // media info dialog up. Same pattern as the menu fixture above;
+        // combine with --fixture-viewer-filmstrip or --fixture-media.
+        let hide_controls =
+            std::env::args().any(|arg| arg == "--fixture-viewer-immersive") && !closing;
         if std::env::args().any(|arg| arg == "--fixture-viewer-info") {
             self.viewer_info_open = true;
         }
@@ -25095,41 +25104,33 @@ impl CacheChat {
         if self.consume_shortcut(ctx, crate::shortcuts::ShortcutAction::MediaViewerFlip) {
             flipped = !flipped;
         }
-        // F toggles the immersive chrome-less lightbox, tdesktop's
-        // fullscreen; nothing is persisted.
-        if self.consume_shortcut(ctx, crate::shortcuts::ShortcutAction::MediaViewerFullscreen) {
-            self.viewer_immersive = !self.viewer_immersive;
-            self.viewer_last_motion = None;
+        // F hides the controls at once; moving the mouse brings them back.
+        let pointer = ctx.input(|input| input.pointer.latest_pos());
+        if self.consume_shortcut(ctx, crate::shortcuts::ShortcutAction::MediaViewerFullscreen)
+            || hide_controls && self.viewer_last_motion.is_none()
+        {
+            self.viewer_last_motion = Some((pointer.unwrap_or_default(), f64::NEG_INFINITY));
         }
         // I opens the media info dialog.
         if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::I)) {
             self.viewer_info_open = !self.viewer_info_open;
         }
 
-        // Immersive chrome and video playback: pointer motion restarts a
-        // short idle timer that hides the top bar, the bottom band and the
-        // chevrons; moving the mouse brings them back. The image area grows
-        // to the whole window.
-        let video_playing = self
-            .playing
-            .as_ref()
-            .is_some_and(|(playing, _)| Some(*playing) == self.media_viewer);
-        if self.viewer_immersive || video_playing {
-            let pointer = ctx.input(|input| input.pointer.latest_pos());
-            if let Some(pos) = pointer
-                && self
-                    .viewer_last_motion
-                    .is_none_or(|(last, _)| last.distance(pos) > 2.0)
-            {
-                let now = ctx.input(|input| input.time);
-                self.viewer_last_motion = Some((pos, now));
-            }
+        // Pointer motion restarts a short idle timer that hides the side
+        // arrows and the bottom controls, like tdesktop; opening the viewer
+        // counts as motion.
+        let input_time = ctx.input(|input| input.time);
+        let moved = match (pointer, self.viewer_last_motion) {
+            (Some(pos), Some((last, _))) => last.distance(pos) > 2.0,
+            (_, None) => true,
+            (None, Some(_)) => false,
+        };
+        if moved {
+            self.viewer_last_motion = Some((pointer.unwrap_or_default(), input_time));
         }
-        let chrome_visible = !closing
-            && (!self.viewer_immersive && !video_playing
-                || self.viewer_last_motion.is_some_and(|(_, moved_at)| {
-                    ctx.input(|input| input.time) - moved_at < VIEWER_CHROME_IDLE_SECS
-                }));
+        let idle = self
+            .viewer_last_motion
+            .map_or(f64::INFINITY, |(_, moved_at)| input_time - moved_at);
 
         // ⋮ menu picks accumulate here: applying the photo actions needs
         // `&mut self`, which the modal content borrows, so they run once the
@@ -25147,13 +25148,11 @@ impl CacheChat {
         let mut close = false;
         let mut destination = None;
         let mut menu_action = None;
+        // ponytail: drawn over the app window, not a separate fullscreen
+        // viewport: eframe's glow backend picks the GL config from the root
+        // window, which is opaque, so a transparent child cannot dim the
+        // desktop like tdesktop's own window does.
         let screen = ctx.content_rect();
-        let filmstrip_offset_id = egui::Id::unique(("history-media-filmstrip", key.0));
-        let mut filmstrip_offset = ctx
-            .data_mut(|data| {
-                data.get_temp::<f32>(filmstrip_offset_id.with("offset"))
-                    .unwrap_or(f32::NAN)
-            });
 
         let menu_open_id = egui::Id::unique("history-media-viewer-menu-open");
         let mut menu_open = ctx
@@ -25162,8 +25161,8 @@ impl CacheChat {
         // The confirmation modal owns Escape while it is open. Do not let the
         // viewer consume the same key before the modal gets its frame.
         if self.masked_link_confirmation.is_none() {
-            // Escape closes the menu first, the media info dialog, then leaves
-            // the immersive lightbox and the lightbox last.
+            // Escape closes the menu first, the media info dialog, then the
+            // lightbox.
             if menu_open
                 && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
             {
@@ -25172,11 +25171,6 @@ impl CacheChat {
                 && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
             {
                 self.viewer_info_open = false;
-            } else if self.viewer_immersive
-                && ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
-            {
-                self.viewer_immersive = false;
-                self.viewer_last_motion = None;
             } else if ctx
                 .input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape))
             {
@@ -25184,6 +25178,12 @@ impl CacheChat {
                 ctx.data_mut(|data| data.remove::<bool>(menu_open_id));
                 return;
             }
+        }
+        let chrome_visible = !closing && (idle < VIEWER_CHROME_IDLE_SECS || menu_open);
+        if chrome_visible && !menu_open {
+            ctx.request_repaint_after(std::time::Duration::from_secs_f64(
+                (VIEWER_CHROME_IDLE_SECS - idle).max(0.0),
+            ));
         }
 
         let exportable = !row.protected
@@ -25268,38 +25268,21 @@ impl CacheChat {
             ));
         }
 
-        // Top bar geometry, shared by the overlay and the ⋮ menu anchoring.
-        let top_h = 52.0;
-        let top_bar = Rect::from_min_max(screen.min, pos2(screen.right(), screen.top() + top_h));
-        let bar_cy = top_bar.center().y;
-        let mut bar_x = top_bar.right() - 12.0;
-        let (
-            close_rect,
-            more_rect,
-            separator_rect,
-            fullscreen_rect,
-            info_rect,
-            fit_rect,
-            percent_rect,
-            zoom_out_rect,
-            zoom_in_rect,
-        ) = {
-            let mut slot = |width: f32| {
-                bar_x -= width + 8.0;
-                Rect::from_center_size(pos2(bar_x + width * 0.5, bar_cy), vec2(width, 28.0))
-            };
-            (
-                slot(28.0),
-                slot(28.0),
-                slot(1.0),
-                slot(28.0),
-                slot(28.0),
-                slot(96.0),
-                slot(44.0),
-                slot(28.0),
-                slot(28.0),
-            )
+        // Bottom-right buttons, right to left like tdesktop's: ⋮, rotate,
+        // save, forward. Shared by the overlay and the ⋮ menu anchoring.
+        let viewer_fg = Color32::WHITE;
+        let viewer_sub_fg = Color32::from_white_alpha(150);
+        let bottom_cy = screen.bottom() - 32.0;
+        let mut button_x = screen.right() - 30.0;
+        let mut next_button = || {
+            let rect = Rect::from_center_size(pos2(button_x, bottom_cy), vec2(40.0, 40.0));
+            button_x -= 48.0;
+            rect
         };
+        let more_rect = next_button();
+        let rotate_rect = image.is_some().then(&mut next_button);
+        let save_rect = (connected && exportable && !exporting).then(&mut next_button);
+        let forward_rect = (connected && !row.protected).then(&mut next_button);
 
         // Tooltip order: above every app layer, including the Foreground
         // date-pill painter that punches over Foreground modals.
@@ -25320,20 +25303,23 @@ impl CacheChat {
 
                 // The caption shares the message pipeline, entities and link
                 // spans included; spoiler runs stay masked until the same
-                // click that reveals them in bubbles.
-                let caption_width = (screen.width() - 88.0).clamp(220.0, 640.0);
+                // click that reveals them in bubbles. It sits in a dark pill,
+                // so it is laid out with light text whatever the theme.
+                let caption_width = (screen.width() - 560.0).clamp(200.0, 640.0);
                 let revealed_spoiler = self.revealed_spoilers.contains(&key);
                 let (caption, caption_links, caption_has_spoiler) = if !row.text.trim().is_empty()
                 {
+                    let mut caption_colors = colors;
+                    caption_colors.window_fg = viewer_fg;
                     let (job, links, _, has_spoiler) =
                         crate::rich_text::build_message_job_with_theme(
                             ctx,
                             &row.text,
                             &row.entities,
-                            row.outgoing,
+                            false,
                             revealed_spoiler,
                             caption_width,
-                            colors,
+                            caption_colors,
                             1.0,
                         );
                     (
@@ -25345,29 +25331,13 @@ impl CacheChat {
                     (None, Vec::new(), false)
                 };
                 let spoiler_masked = caption_has_spoiler && !revealed_spoiler;
-
-                // In the immersive lightbox the chrome melts away and the
-                // image takes the whole window.
-                let chrome_h = if chrome_visible { top_h } else { 0.0 };
-                let info_h = 26.0;
-                let filmstrip_h = if media.len() > 1 { 74.0 } else { 0.0 };
-                let caption_h = caption
+                let caption_size = caption
                     .as_ref()
-                    .map_or(0.0, |galley| galley.size().y.min(132.0) + 8.0);
-                let bottom_h = if chrome_visible {
-                    filmstrip_h + info_h + caption_h
-                } else {
-                    0.0
-                };
-                let image_area = Rect::from_min_max(
-                    pos2(screen.left(), screen.top() + chrome_h),
-                    pos2(screen.right(), screen.bottom() - bottom_h),
-                );
+                    .map(|galley| vec2(galley.size().x, galley.size().y.min(132.0)));
 
                 // The overlay surface spans the whole window, so clicks on
-                // empty lightbox space close the viewer like the backdrop of
-                // the old content-sized modal did; with the ⋮ menu open the
-                // first click only dismisses the menu.
+                // the dark space around the media close the viewer; with the
+                // ⋮ menu open the first click only dismisses the menu.
                 let mut surface = ui.new_child(
                     egui::UiBuilder::new().max_rect(screen).sense(egui::Sense::click()),
                 );
@@ -25385,205 +25355,61 @@ impl CacheChat {
                     }
                 }
 
-                // The chrome melts away in the immersive lightbox; pointer
-                // motion brings it back.
-                if chrome_visible {
-                    let mut bar = ui.new_child(
-                        egui::UiBuilder::new().max_rect(top_bar).sense(egui::Sense::click()),
-                    );
-                    bar.painter()
-                        .rect_filled(top_bar, 0.0, colors.media_viewer_bar_bg);
-                    bar.painter().text(
-                        pos2(top_bar.left() + 18.0, bar_cy),
-                        Align2::LEFT_CENTER,
-                        format!("{} de {}", position + 1, media.len()),
-                        appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION_STRONG),
-                        colors.window_fg,
-                    );
-
-                    if bar
-                        .put(
-                            close_rect,
-                            egui::Button::new(egui::RichText::new("×").size(18.0)),
-                        )
-                        .on_hover_text("Fechar")
-                        .clicked()
-                    {
-                        close = true;
-                    }
-
-                    // The ⋮ menu button, tdesktop's lightbox actions entry point.
-                    let more_id = egui::Id::unique("history-media-viewer-more");
-                    let more_response = bar.interact(more_rect, more_id, egui::Sense::click());
-                    if more_response.hovered() {
-                        bar.painter()
-                            .rect_filled(more_rect, 8.0, Color32::from_white_alpha(26));
-                    }
-                    crate::icons::draw(
-                        bar.painter(),
-                        more_rect.center(),
-                        Icon::More,
-                        17.0,
-                        colors.window_fg,
-                    );
-
-                    bar.painter().line_segment(
-                        [
-                            pos2(separator_rect.center().x, bar_cy - 11.0),
-                            pos2(separator_rect.center().x, bar_cy + 11.0),
-                        ],
-                        egui::Stroke::new(1.0, Color32::from_white_alpha(46)),
-                    );
-
-                    // Immersive toggle, tdesktop's fullscreen: the viewer is
-                    // already full-window, so this hides the chrome; F does
-                    // the same and Esc leaves. Nothing is persisted.
-                    let fullscreen_label = if self.viewer_immersive {
-                        "Sair da tela cheia (F)"
+                // The media keeps its natural size (the message's own
+                // dimensions when known, so the bubble thumbnail does not
+                // shrink it before the full photo arrives), only shrunk to
+                // fit the window; zoom multiplies that.
+                let area = screen;
+                let quarter_turns = rotation % 4;
+                let natural = image.as_ref().map(|image| {
+                    let texture = image.size_vec2().max(vec2(1.0, 1.0));
+                    let natural = if row.image_w > 0 {
+                        texture * (row.image_w as f32 / texture.x)
                     } else {
-                        "Tela cheia (F)"
+                        texture
                     };
-                    let fullscreen_response = bar
-                        .interact(
-                            fullscreen_rect,
-                            egui::Id::unique("history-media-viewer-fullscreen"),
-                            egui::Sense::click(),
-                        )
-                        .on_hover_text(fullscreen_label);
-                    if fullscreen_response.hovered() {
-                        bar.painter()
-                            .rect_filled(fullscreen_rect, 8.0, Color32::from_white_alpha(26));
-                    }
-                    let fullscreen_icon = if self.viewer_immersive {
-                        Icon::FullscreenExit
-                    } else {
-                        Icon::Fullscreen
-                    };
-                    crate::icons::draw(
-                        bar.painter(),
-                        fullscreen_rect.center(),
-                        fullscreen_icon,
-                        17.0,
-                        colors.window_fg,
-                    );
-                    if fullscreen_response.clicked() {
-                        self.viewer_immersive = !self.viewer_immersive;
-                        self.viewer_last_motion = None;
-                    }
-
-                    // Media info: what the message itself carries, in the
-                    // app's window family (the dialog renders after the
-                    // overlay below).
-                    let info_response = bar
-                        .interact(
-                            info_rect,
-                            egui::Id::unique("history-media-viewer-info"),
-                            egui::Sense::click(),
-                        )
-                        .on_hover_text("Informações da mídia (I)");
-                    if info_response.hovered() {
-                        bar.painter()
-                            .rect_filled(info_rect, 8.0, Color32::from_white_alpha(26));
-                    }
-                    crate::icons::draw(
-                        bar.painter(),
-                        info_rect.center(),
-                        Icon::Info,
-                        17.0,
-                        colors.window_fg,
-                    );
-                    if info_response.clicked() {
-                        self.viewer_info_open = true;
-                    }
-
-                    if bar
-                        .put(fit_rect, egui::Button::new("Ajustar"))
-                        .on_hover_text("Ajustar à tela")
-                        .clicked()
-                    {
-                        zoom = 1.0;
-                        offset = egui::Vec2::ZERO;
-                    }
-                    bar.painter().text(
-                        percent_rect.center(),
-                        Align2::CENTER_CENTER,
-                        format!("{:.0}%", zoom * 100.0),
-                        appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION),
-                        colors.dialogs_date_fg,
-                    );
-                    if bar
-                        .put(zoom_out_rect, egui::Button::new("−"))
-                        .on_hover_text("Reduzir zoom")
-                        .clicked()
-                    {
-                        let new_zoom = (zoom / 1.25).max(1.0);
-                        offset *= new_zoom / zoom;
-                        zoom = new_zoom;
-                    }
-                    if bar
-                        .put(zoom_in_rect, egui::Button::new("+"))
-                        .on_hover_text("Ampliar imagem")
-                        .clicked()
-                    {
-                        let new_zoom = (zoom * 1.25).min(6.0);
-                        offset *= new_zoom / zoom;
-                        zoom = new_zoom;
-                    }
-
-                    if more_response.clicked() {
-                        menu_open = !menu_open;
-                    }
-                    // Screenshot fixture: open the menu straight away once.
-                    if viewer_menu_fixture {
-                        let seeded_id = menu_open_id.with("fixture-seeded");
-                        if bar.data(|data| data.get_temp::<bool>(seeded_id).is_none()) {
-                            bar.data_mut(|data| {
-                                data.insert_temp(seeded_id, true);
-                                data.insert_temp(menu_open_id, true);
-                            });
-                            menu_open = true;
-                        }
-                    }
-                }
-
-                let mut image_ui = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(image_area)
-                        .sense(egui::Sense::click_and_drag()),
-                );
-                let (area, response) = image_ui
-                    .allocate_exact_size(image_area.size(), egui::Sense::click_and_drag());
-
-                if response.dragged() {
-                    offset += response.drag_delta();
-                }
-                if response.hovered() {
-                    let scroll = ctx.input(|input| input.smooth_scroll_delta.y);
-                    if scroll.abs() > f32::EPSILON {
-                        let new_zoom = (zoom * (scroll * 0.004).exp()).clamp(1.0, 6.0);
-                        if let Some(pointer) = response.interact_pointer_pos() {
-                            let anchor = pointer - area.center();
-                            let ratio = new_zoom / zoom;
-                            offset = anchor - (anchor - offset) * ratio;
-                        }
-                        zoom = new_zoom;
-                    }
-                }
-
-                let painter = image_ui.painter().with_clip_rect(area);
-                if let Some(image) = &image {
-                    let natural = image.size_vec2().max(vec2(1.0, 1.0));
-                    let quarter_turns = rotation % 4;
-                    let effective_natural = if quarter_turns % 2 == 1 {
+                    if quarter_turns % 2 == 1 {
                         vec2(natural.y, natural.x)
                     } else {
                         natural
-                    };
-                    let fit_scale = (area.width() / effective_natural.x)
-                        .min(area.height() / effective_natural.y);
+                    }
+                });
+                let fit_scale = natural.map_or(1.0, |natural| viewer_fit_scale(natural, area.size()));
+                // Only the media itself pans; clicks around it reach the
+                // surface and close.
+                let hit = natural.map_or(Rect::NOTHING, |natural| {
+                    Rect::from_center_size(area.center() + offset, natural * fit_scale * zoom)
+                        .intersect(area)
+                });
+                let response = ui.interact(
+                    hit,
+                    egui::Id::unique("history-media-viewer-image"),
+                    egui::Sense::click_and_drag(),
+                );
+                if response.dragged() {
+                    offset += response.drag_delta();
+                }
+                // Wheel and ctrl+wheel (egui's pinch/zoom delta) zoom around
+                // the pointer.
+                if !menu_open && !self.viewer_info_open && ui.rect_contains_pointer(screen) {
+                    let factor = ctx.input(|input| {
+                        (input.smooth_scroll_delta.y * 0.004).exp() * input.zoom_delta()
+                    });
+                    if (factor - 1.0).abs() > f32::EPSILON {
+                        let new_zoom = (zoom * factor).clamp(1.0, 6.0);
+                        if let Some(pointer) = ctx.input(|input| input.pointer.hover_pos()) {
+                            let anchor = pointer - area.center();
+                            offset = anchor - (anchor - offset) * (new_zoom / zoom);
+                        }
+                        zoom = new_zoom;
+                    }
+                }
+
+                let painter = ui.painter().with_clip_rect(area);
+                if let (Some(image), Some(natural)) = (&image, natural) {
                     // The bounding box after the rotation, which the pan
                     // offsets are clamped against.
-                    let effective_size = effective_natural * fit_scale * zoom;
+                    let effective_size = natural * fit_scale * zoom;
                     let overflow = ((effective_size - area.size()) * 0.5).max(egui::Vec2::ZERO);
                     offset.x = offset.x.clamp(-overflow.x, overflow.x);
                     offset.y = offset.y.clamp(-overflow.y, overflow.y);
@@ -25618,7 +25444,7 @@ impl CacheChat {
                     painter.add(mesh);
                     if response.dragged() {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                    } else if response.hovered() {
+                    } else if response.hovered() && overflow != egui::Vec2::ZERO {
                         ui.ctx().set_cursor_icon(egui::CursorIcon::Grab);
                     }
                 } else if row.kind == "sticker" {
@@ -25637,7 +25463,7 @@ impl CacheChat {
                             "Prévia do sticker indisponível"
                         },
                         appearance::themed_font(ui.ctx(), appearance::STYLE_BODY),
-                        colors.window_fg,
+                        viewer_fg,
                     );
                 } else {
                     painter.text(
@@ -25645,48 +25471,65 @@ impl CacheChat {
                         Align2::CENTER_CENTER,
                         "Carregando mídia do histórico local…",
                         appearance::themed_font(ui.ctx(), appearance::STYLE_BODY),
-                        colors.window_fg,
+                        viewer_fg,
                     );
                 }
 
-                // Side chevrons, like tdesktop's neighbour navigation. Added
-                // after the image interact so the buttons win the hit test;
-                // hidden while the immersive chrome is.
-                if chrome_visible
-                    && let Some(previous) = previous
-                {
-                    let rect = Rect::from_center_size(
-                        pos2(screen.left() + 26.0, image_area.center().y),
-                        vec2(36.0, 60.0),
+                // Side zones, tdesktop's neighbour navigation: tall hit
+                // areas on the window edges with a thin chevron. Added after
+                // the image interact so they win the hit test.
+                let side_w = (screen.width() * 0.1).clamp(56.0, 110.0);
+                let bottom_reserved = 64.0 + caption_size.map_or(0.0, |size| size.y + 12.0);
+                for (neighbour, left) in [(previous, true), (next, false)] {
+                    let Some(neighbour) = neighbour else {
+                        continue;
+                    };
+                    let zone = if left {
+                        Rect::from_min_max(
+                            screen.min,
+                            pos2(screen.left() + side_w, screen.bottom() - bottom_reserved),
+                        )
+                    } else {
+                        Rect::from_min_max(
+                            pos2(screen.right() - side_w, screen.top()),
+                            pos2(screen.right(), screen.bottom() - bottom_reserved),
+                        )
+                    };
+                    let response = ui.interact(
+                        zone,
+                        egui::Id::unique("history-media-viewer-side").with(left),
+                        egui::Sense::click(),
                     );
-                    if ui
-                        .put(rect, egui::Button::new(egui::RichText::new("‹").size(22.0)))
-                        .clicked()
-                    {
-                        destination = Some(previous);
+                    if response.clicked() {
+                        destination = Some(neighbour);
                     }
-                }
-                if chrome_visible
-                    && let Some(next) = next
-                {
-                    let rect = Rect::from_center_size(
-                        pos2(screen.right() - 26.0, image_area.center().y),
-                        vec2(36.0, 60.0),
-                    );
-                    if ui
-                        .put(rect, egui::Button::new(egui::RichText::new("›").size(22.0)))
-                        .clicked()
-                    {
-                        destination = Some(next);
+                    if chrome_visible || response.hovered() {
+                        let center = pos2(
+                            if left { zone.left() + 50.0 } else { zone.right() - 50.0 },
+                            screen.center().y,
+                        );
+                        if response.hovered() {
+                            ui.painter()
+                                .circle_filled(center, 24.0, Color32::from_white_alpha(20));
+                        }
+                        let tip = if left { -5.0 } else { 5.0 };
+                        ui.painter().add(egui::Shape::line(
+                            vec![
+                                center + vec2(-tip, -10.0),
+                                center + vec2(tip, 0.0),
+                                center + vec2(-tip, 10.0),
+                            ],
+                            egui::Stroke::new(2.0, viewer_fg),
+                        ));
                     }
                 }
 
                 #[cfg(any(target_os = "linux", target_os = "windows"))]
                 if video_viewer && chrome_visible {
-                    let width = image_area.width().min(720.0);
+                    let width = area.width().min(720.0);
                     let media = Rect::from_min_max(
-                        pos2(image_area.center().x - width * 0.5, image_area.top()),
-                        pos2(image_area.center().x + width * 0.5, image_area.bottom() - 12.0),
+                        pos2(area.center().x - width * 0.5, area.top()),
+                        pos2(area.center().x + width * 0.5, area.bottom() - bottom_reserved),
                     );
                     let playback = self
                         .playing
@@ -25705,36 +25548,119 @@ impl CacheChat {
                         true,
                     ) {
                         Some(VideoAction::Fullscreen) => {
-                            self.viewer_immersive = !self.viewer_immersive;
-                            self.viewer_last_motion = None;
+                            self.viewer_last_motion =
+                                Some((pointer.unwrap_or_default(), f64::NEG_INFINITY));
                         }
                         Some(VideoAction::Start) => self.manual_clip = Some(key),
                         None => {}
                     }
                 }
 
-                // Bottom band: caption over the info row over the filmstrip;
-                // hidden while the immersive chrome is.
-                let bottom_top = screen.bottom() - bottom_h;
-                let bottom_bar =
-                    Rect::from_min_max(pos2(screen.left(), bottom_top), screen.max);
                 if !chrome_visible {
                     return;
                 }
-                let band = ui.new_child(
-                    egui::UiBuilder::new().max_rect(bottom_bar).sense(egui::Sense::click()),
-                );
-                band.painter()
-                    .rect_filled(bottom_bar, 0.0, colors.media_viewer_bar_bg);
+                let band = ui.new_child(egui::UiBuilder::new().max_rect(screen));
 
-                if let Some(galley) = &caption {
-                    let caption_rect = Rect::from_min_size(
-                        pos2(screen.left() + 24.0, bottom_top + 6.0),
-                        vec2(galley.size().x, galley.size().y.min(132.0)),
+                // Bottom-left: "Foto X de Y" over "sender · when".
+                let info_font = appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION);
+                band.painter().text(
+                    pos2(screen.left() + 16.0, screen.bottom() - 45.0),
+                    Align2::LEFT_CENTER,
+                    viewer_position_label(&row.kind, position + 1, media.len()),
+                    info_font.clone(),
+                    viewer_fg,
+                );
+                let when = chrono::DateTime::from_timestamp(row.date, 0)
+                    .map(|date| {
+                        photo_menu::seen_when(
+                            date.with_timezone(&Local).naive_local(),
+                            Local::now().naive_local(),
+                        )
+                    })
+                    .unwrap_or_default();
+                let byline = if row.sender_name.is_empty() {
+                    when
+                } else {
+                    format!("{} · {when}", row.sender_name)
+                };
+                band.painter().text(
+                    pos2(screen.left() + 16.0, screen.bottom() - 19.0),
+                    Align2::LEFT_CENTER,
+                    byline,
+                    info_font,
+                    viewer_sub_fg,
+                );
+
+                // Bottom-right icon buttons.
+                let button = |ui: &egui::Ui, rect: Rect, id: &str, hint: &str| {
+                    let response = ui
+                        .interact(
+                            rect,
+                            egui::Id::unique("history-media-viewer-button").with(id),
+                            egui::Sense::click(),
+                        )
+                        .on_hover_text(hint);
+                    if response.hovered() {
+                        ui.painter()
+                            .circle_filled(rect.center(), 18.0, Color32::from_white_alpha(26));
+                    }
+                    response
+                };
+                if let Some(rect) = forward_rect {
+                    let response = button(&band, rect, "forward", "Encaminhar");
+                    crate::icons::draw(band.painter(), rect.center(), Icon::Forward, 20.0, viewer_fg);
+                    if response.clicked() {
+                        menu_action = Some(photo_menu::Action::Forward);
+                    }
+                }
+                if let Some(rect) = save_rect {
+                    let response = button(&band, rect, "save", "Salvar como…");
+                    crate::icons::draw(band.painter(), rect.center(), Icon::Save, 20.0, viewer_fg);
+                    if response.clicked() {
+                        menu_action = Some(photo_menu::Action::Save);
+                    }
+                }
+                if let Some(rect) = rotate_rect {
+                    let response = button(&band, rect, "rotate", "Girar");
+                    draw_menu_glyph(band.painter(), rect.center(), MenuGlyph::Rotate, viewer_fg);
+                    if response.clicked() {
+                        rotation = (rotation + 1) % 4;
+                    }
+                }
+                let more_response = button(&band, more_rect, "more", "Mais");
+                crate::icons::draw(band.painter(), more_rect.center(), Icon::More, 18.0, viewer_fg);
+                if more_response.clicked() {
+                    menu_open = !menu_open;
+                }
+                // Screenshot fixture: open the menu straight away once.
+                if viewer_menu_fixture {
+                    let seeded_id = menu_open_id.with("fixture-seeded");
+                    if band.data(|data| data.get_temp::<bool>(seeded_id).is_none()) {
+                        band.data_mut(|data| {
+                            data.insert_temp(seeded_id, true);
+                            data.insert_temp(menu_open_id, true);
+                        });
+                        menu_open = true;
+                    }
+                }
+
+                // Bottom-center: the caption in a dark rounded pill.
+                if let (Some(galley), Some(size)) = (&caption, caption_size) {
+                    let pill = Rect::from_center_size(
+                        pos2(screen.center().x, screen.bottom() - 13.0 - (size.y + 12.0) * 0.5),
+                        size + vec2(24.0, 12.0),
+                    );
+                    let caption_rect = Rect::from_center_size(pill.center(), size);
+                    band.painter().rect_filled(pill, 8.0, colors.media_viewer_bar_bg);
+                    // The pill swallows clicks so they do not close the viewer.
+                    band.interact(
+                        pill,
+                        egui::Id::unique("history-viewer-caption-pill"),
+                        egui::Sense::click(),
                     );
                     band.painter()
                         .with_clip_rect(caption_rect)
-                        .galley(caption_rect.min, galley.clone(), colors.window_fg);
+                        .galley(caption_rect.min, galley.clone(), viewer_fg);
                     // While a spoiler caption is masked, the same tap that
                     // reveals it in bubbles covers the caption and the links
                     // stay dormant.
@@ -25816,163 +25742,7 @@ impl CacheChat {
                         }
                     }
                 }
-
-                let info_rect = Rect::from_min_max(
-                    pos2(screen.left() + 24.0, bottom_top + caption_h),
-                    pos2(screen.right() - 24.0, bottom_top + caption_h + info_h),
-                );
-                let mut info_parts = Vec::new();
-                if !row.sender_name.is_empty() {
-                    info_parts.push(row.sender_name.clone());
-                }
-                info_parts.push(local_time(row.date));
-                let dimensions = image
-                    .as_ref()
-                    .map(|image| image.size_vec2())
-                    .or_else(|| {
-                        (row.image_w > 0 && row.image_h > 0)
-                            .then(|| vec2(row.image_w as f32, row.image_h as f32))
-                    });
-                if let Some(size) = dimensions {
-                    info_parts.push(format!("{} × {}", size.x as i32, size.y as i32));
-                }
-                if row.file_size > 0 {
-                    info_parts.push(download_size(row.file_size as u64));
-                }
-                let info_font = appearance::themed_font(ui.ctx(), appearance::STYLE_CAPTION);
-                band.painter().text(
-                    pos2(info_rect.left(), info_rect.center().y),
-                    Align2::LEFT_CENTER,
-                    info_parts.join(" · "),
-                    info_font.clone(),
-                    colors.dialogs_date_fg,
-                );
-                if info_rect.width() > 560.0 {
-                    band.painter().text(
-                        pos2(info_rect.right(), info_rect.center().y),
-                        Align2::RIGHT_CENTER,
-                        "Role para ampliar · arraste para mover · Esc fecha · ← → navegam",
-                        info_font.clone(),
-                        colors.dialogs_date_fg,
-                    );
-                }
-
-                if filmstrip_h > 0.0 {
-                    let strip_top = bottom_top + caption_h + info_h;
-                    let strip_rect = Rect::from_min_max(
-                        pos2(screen.left(), strip_top),
-                        pos2(screen.right(), screen.bottom()),
-                    );
-                    let strip_pad = 12.0;
-                    let step = 66.0; // 58 tile + 8 gap
-                    let total_w = strip_pad * 2.0 + media.len() as f32 * step - 8.0;
-                    let view_w = strip_rect.width();
-                    let clamp_offset =
-                        |value: f32| value.clamp(0.0, (total_w - view_w).max(0.0));
-                    let centered = clamp_offset(
-                        strip_pad + position as f32 * step + 29.0 - view_w * 0.5,
-                    );
-                    if !filmstrip_offset.is_finite() {
-                        filmstrip_offset = centered;
-                    }
-                    // Recenter when the selection moved by any other path
-                    // (keys, chevrons, thumbnails).
-                    let centered_for = band
-                        .data(|data| {
-                            data.get_temp::<Option<MediaKey>>(filmstrip_offset_id.with("centered"))
-                        })
-                        .flatten();
-                    if centered_for != Some(key) {
-                        filmstrip_offset = centered;
-                        band.data_mut(|data| {
-                            data.insert_temp(filmstrip_offset_id.with("centered"), Some(key))
-                        });
-                    }
-                    let response = band.interact(
-                        strip_rect,
-                        filmstrip_offset_id.with("band"),
-                        egui::Sense::click_and_drag(),
-                    );
-                    if response.dragged() {
-                        filmstrip_offset = clamp_offset(
-                            filmstrip_offset - response.drag_delta().x,
-                        );
-                    }
-                    if response.hovered() {
-                        let scroll = ctx.input(|input| input.smooth_scroll_delta.y);
-                        if scroll.abs() > f32::EPSILON {
-                            filmstrip_offset = clamp_offset(filmstrip_offset + scroll);
-                        }
-                    }
-                    let painter = band.painter().with_clip_rect(strip_rect);
-                    let visible = ((view_w / step).ceil() as usize).saturating_add(2);
-                    let first = ((filmstrip_offset / step).floor().max(0.0) as usize)
-                        .saturating_sub(2);
-                    let last = (first + visible + 4).min(media.len());
-                    for index in first..last {
-                        let tile = Rect::from_min_size(
-                            pos2(
-                                strip_rect.left()
-                                    + strip_pad
-                                    + index as f32 * step
-                                    - filmstrip_offset,
-                                strip_rect.top() + 8.0,
-                            ),
-                            vec2(58.0, 58.0),
-                        );
-                        if !tile.intersects(strip_rect) {
-                            continue;
-                        }
-                        // The viewport window prefetches thumbnails; tiles
-                        // further out are placeholders until scrolled to.
-                        let media_key = media[index];
-                        if let Some(candidate) = self
-                            .history
-                            .iter()
-                            .find(|row| (row.peer_id, row.id) == media_key)
-                            && let Some(texture) =
-                                self.pictures.get(&self.request, candidate)
-                        {
-                            painter.rect_filled(tile, 7.0, colors.dialogs_bg_active);
-                            let inner = tile.shrink(4.0);
-                            let size = texture.size_vec2().max(vec2(1.0, 1.0));
-                            let scale =
-                                (inner.width() / size.x).min(inner.height() / size.y);
-                            painter.image(
-                                texture.id(),
-                                Rect::from_center_size(inner.center(), size * scale),
-                                Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)),
-                                Color32::WHITE,
-                            );
-                        }
-                        painter.rect_stroke(
-                            tile,
-                            7.0,
-                            egui::Stroke::new(
-                                if index == position { 2.5 } else { 1.0 },
-                                if index == position {
-                                    colors.window_active_text_fg
-                                } else {
-                                    colors.border
-                                },
-                            ),
-                            egui::StrokeKind::Inside,
-                        );
-                        let tile_response = band.interact(
-                            tile,
-                            filmstrip_offset_id.with(("tile", index)),
-                            egui::Sense::click(),
-                        )
-                        .on_hover_text(format!("{} de {}", index + 1, media.len()));
-                        if tile_response.clicked() {
-                            destination = Some(media_key);
-                        }
-                    }
-                }
             });
-        ctx.data_mut(|data| {
-            data.insert_temp(filmstrip_offset_id.with("offset"), filmstrip_offset)
-        });
 
         // The ⋮ menu, a sibling Tooltip area so it stacks with the overlay
         // above every app layer (egui menu popups are Foreground areas and
@@ -25985,8 +25755,7 @@ impl CacheChat {
                 + (menu_items.len() as f32 - 1.0).max(0.0) * 2.0;
             let menu_pos = pos2(
                 (more_rect.right() - menu_width).max(screen.left() + 8.0),
-                (more_rect.bottom() + 4.0)
-                    .min(screen.bottom() - menu_height - 8.0),
+                (more_rect.top() - 4.0 - menu_height).max(screen.top() + 8.0),
             );
             let picked = egui::Area::new(egui::Id::unique("history-media-viewer-menu"))
                 .order(egui::Order::Tooltip)
@@ -42948,6 +42717,16 @@ mod tests {
             });
             assert!(sent, "clicking primary circle in Send mode must send draft (night={night_mode})");
         }
+    }
+
+    #[test]
+    fn media_viewer_keeps_natural_size_and_only_shrinks_to_fit() {
+        let screen = vec2(1920.0, 1200.0);
+        assert_eq!(viewer_fit_scale(vec2(640.0, 299.0), screen), 1.0);
+        assert_eq!(viewer_fit_scale(vec2(3840.0, 1200.0), screen), 0.5);
+        assert_eq!(viewer_fit_scale(vec2(960.0, 2400.0), screen), 0.5);
+        assert_eq!(viewer_position_label("photo", 45004, 45004), "Foto 45004 de 45004");
+        assert_eq!(viewer_position_label("video", 2, 9), "Vídeo 2 de 9");
     }
 
     #[test]

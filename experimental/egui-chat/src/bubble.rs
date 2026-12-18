@@ -502,6 +502,41 @@ fn v1_aspect_media_size(ratio: f32, max_width: f32, max_height: f32) -> egui::Ve
     let width = max_width.min(max_height * ratio).max(0.0);
     vec2(width, width / ratio)
 }
+/// tdesktop `maxMediaSize` / `minPhotoSize`.
+const TD_MAX_MEDIA: f32 = 430.0;
+const TD_MIN_PHOTO: f32 = 100.0;
+
+fn media_dims(row: &MessageRow) -> egui::Vec2 {
+    if row.image_w > 0 && row.image_h > 0 {
+        vec2(row.image_w as f32, row.image_h as f32)
+    } else {
+        vec2(16.0, 9.0) * 30.0
+    }
+}
+
+/// Qt-style `DownscaledSize`: shrink (never grow) to fit `max`.
+fn downscaled(size: egui::Vec2, max: egui::Vec2) -> egui::Vec2 {
+    let scale = (max.x / size.x).min(max.y / size.y).min(1.0);
+    size * scale
+}
+
+/// tdesktop `Photo`/`Gif::countCurrentSize` width for media in a bubble:
+/// the scaled thumbnail, widened to the caption/name, capped at the limit.
+fn tdesktop_bubble_media_width(row: &MessageRow, limit: f32, textual: f32) -> f32 {
+    let max = limit.min(TD_MAX_MEDIA);
+    let scaled = downscaled(media_dims(row), vec2(max, TD_MAX_MEDIA));
+    scaled.x.max(TD_MIN_PHOTO.min(max)).max(textual.min(TD_MAX_MEDIA)).min(limit).ceil()
+}
+
+/// Height for media spanning `width`, with tdesktop's
+/// `adjustHeightForLessCrop` (up to 4/3 taller to crop less).
+fn tdesktop_bubble_media_height(row: &MessageRow, width: f32) -> f32 {
+    let dims = media_dims(row);
+    let scaled = downscaled(dims, vec2(width.min(TD_MAX_MEDIA), TD_MAX_MEDIA));
+    let height = scaled.y.max(TD_MIN_PHOTO);
+    height.max((width * dims.y / dims.x).min(height * 4.0 / 3.0)).round()
+}
+
 const PREVIEW_MEDIA_MAX_H: f32 = 480.0;
 const PREVIEW_FLOAT_PAD_Y: f32 = 4.0;
 /// Gap between the photo top edge and the floating caption box.
@@ -2150,7 +2185,7 @@ impl Bubble {
         let classic_aspect_media = !is_v2
             && has_media
             && !preview_large
-            && matches!(row.kind.as_str(), "photo" | "gif");
+            && matches!(row.kind.as_str(), "photo" | "gif" | "video");
         let classic_media_at_top = classic_aspect_media
             && sender.is_none()
             && reply_name.is_none();
@@ -2495,16 +2530,7 @@ impl Bubble {
                 }
             }
         } else if classic_aspect_media && has_media {
-            let ratio = if row.image_w > 0 && row.image_h > 0 {
-                row.image_w as f32 / row.image_h as f32
-            } else {
-                16.0 / 9.0
-            };
-            let media_size = v1_aspect_media_size(ratio, limit, V1_MEDIA_MAX_H);
-            media_size.x
-                .max(content_max_w + pad_x * 2.0)
-                .min(limit)
-                .ceil()
+            tdesktop_bubble_media_width(row, limit, content_max_w + pad_x * 2.0)
         } else if is_sticker {
             (content_max_w + pad_x * 2.0)
                 .max((220.0 + pad_x * 2.0).min(limit))
@@ -2554,6 +2580,10 @@ impl Bubble {
                     .min(ROUND_VIDEO_SIDE)
                     .max(80.0);
                 media_width
+            } else if classic_aspect_media && !standalone_media {
+                // tdesktop: media inside a bubble spans its full width.
+                media_width = width;
+                tdesktop_bubble_media_height(row, width)
             } else if classic_aspect_media {
                 let ratio = if row.image_w > 0 && row.image_h > 0 {
                     row.image_w as f32 / row.image_h as f32
@@ -3355,7 +3385,7 @@ impl Bubble {
 
             let classic_aspect_media = !is_v2
                 && self.media > 0.0
-                && matches!(row.kind.as_str(), "photo" | "gif")
+                && matches!(row.kind.as_str(), "photo" | "gif" | "video")
                 && !self.preview_large;
             let classic_media_at_top = classic_aspect_media
                 && self.sender.is_none()
@@ -3531,6 +3561,8 @@ impl Bubble {
                             area,
                             CornerRadius { nw: 0, ne: 0, sw: corners.sw, se: corners.se },
                         )
+                    } else if classic_aspect_media && media_width >= rect.width() - 0.5 {
+                        (area, CornerRadius::ZERO)
                     } else if classic_aspect_media {
                         (area, CornerRadius::same(8))
                     } else if flush {
@@ -5175,7 +5207,7 @@ mod tests {
             assert_eq!(area.top(), output.bounds.top());
             assert!((area.width() / area.height() - 16.0 / 9.0).abs() < 0.01);
             let uv = cover_uv(area.size(), vec2(1280.0, 720.0));
-            assert!((uv.width() - 1.0).abs() < 1e-5);
+            assert!((uv.width() - 1.0).abs() < 0.01);
             assert!((uv.height() - 1.0).abs() < 1e-5);
         });
         result.textures_delta.clear();

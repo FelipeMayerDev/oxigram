@@ -9333,8 +9333,13 @@ fn draw_inline_video_v2(
     let position = playback.map_or(0.0, crate::chat_playback::Playback::position);
     let painter = ui.painter();
     if duration > 0.0 {
+    let mut label = remaining_label(duration, position);
+    if !crate::theme::is_visual_v2(ui.ctx()) && label.len() == 4 {
+        // tdesktop pads the minutes: "00:06".
+        label.insert(0, '0');
+    }
     let galley = painter.layout_no_wrap(
-        remaining_label(duration, position),
+        label,
         FontId::proportional(12.5),
         Color32::WHITE,
     );

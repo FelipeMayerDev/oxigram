@@ -3384,7 +3384,7 @@ pub(crate) enum Update {
         result: Result<Vec<chats::ReactionPeer>, String>,
     },
     StickerSetManaged(Result<(), String>),
-    MessageStickerSet(MediaKey, Result<Option<(PickerStickerSet, bool)>, String>),
+    MessageStickerSet(MediaKey, Result<Option<(PickerStickerSet, bool, bool)>, String>),
     PhotoExport(MediaKey, Result<PhotoExport, String>),
     MessageLink(Result<String, String>),
     ButtonAnswer(Result<actions::ButtonAnswer, String>),
@@ -8110,7 +8110,7 @@ fn online_worker(
                     let result = actions::message_sticker_set(&telegram, key.0, key.1)
                         .await
                         .map(|found| {
-                            found.map(|(set, installed)| {
+                            found.map(|(set, installed, creator)| {
                                 (
                                     PickerStickerSet {
                                         title: set.title,
@@ -8119,6 +8119,7 @@ fn online_worker(
                                         items: set.items.into_iter().map(Arc::new).collect(),
                                     },
                                     installed,
+                                    creator,
                                 )
                             })
                         })
@@ -11244,6 +11245,8 @@ struct StickerSetBox {
     peer: i64,
     set: PickerStickerSet,
     installed: bool,
+    /// The account owns the pack: tdesktop's footer reads "Edit Stickers".
+    creator: bool,
     /// An install/uninstall is in flight; its result flips `installed`.
     pending: bool,
 }
@@ -18612,11 +18615,12 @@ impl CacheChat {
                     }
                 }
                 Update::MessageStickerSet(key, result) => match result {
-                    Ok(Some((set, installed))) => {
+                    Ok(Some((set, installed, creator))) => {
                         self.sticker_set_box = Some(StickerSetBox {
                             peer: key.0,
                             set,
                             installed,
+                            creator,
                             pending: false,
                         });
                     }
@@ -18632,6 +18636,8 @@ impl CacheChat {
                     self.download_progress.remove(&key);
                     match result {
                         Ok(Some(path)) => {
+                            // The bubble re-measures and swaps to the open-file glyph.
+                            self.layout.clear();
                             self.notify(format!("Arquivo salvo em {}", path.display()))
                         }
                         Ok(None) => self.notify("Download cancelado"),
@@ -29753,8 +29759,13 @@ impl CacheChat {
                     });
                 ui.add_space(12.0);
                 let installed = sticker_box.installed;
-                let label = sticker_set_box_label(installed, sticker_box.set.items.len());
-                let (text, fill) = if installed {
+                let creator = sticker_box.creator;
+                let label = if creator {
+                    "Editar stickers".to_owned()
+                } else {
+                    sticker_set_box_label(installed, sticker_box.set.items.len())
+                };
+                let (text, fill) = if installed && !creator {
                     (colors.window_fg, colors.attention_button_fg)
                 } else {
                     (Color32::WHITE, colors.active_button_bg)
@@ -29776,7 +29787,14 @@ impl CacheChat {
                     appearance::themed_font(ui.ctx(), appearance::STYLE_BODY_STRONG),
                     text,
                 );
-                if response.clicked() {
+                if response.clicked() && creator {
+                    // ponytail: tdesktop edits owned packs in place (reorder,
+                    // delete, add); no editor here yet, so say so honestly.
+                    self.notice = Some((
+                        "Edição de pacotes de stickers ainda não é suportada.".to_owned(),
+                        Instant::now() + TOAST_FOR,
+                    ));
+                } else if response.clicked() {
                     let short_name = sticker_box.set.short_name.clone();
                     let request = if installed {
                         Request::StickerSetUninstall { short_name }
@@ -37393,6 +37411,15 @@ impl CacheChat {
                         })
                     })
                 {
+                    // tdesktop: a downloaded file opens instead of downloading again.
+                    if let Some(path) =
+                        crate::bubble::saved_document_path(&row.file_name, row.file_size)
+                    {
+                        if let Err(error) = open_local_attachment(&path) {
+                            // `row` still borrows `history`: set the toast field directly.
+                            self.notice = Some((error, Instant::now() + TOAST_FOR));
+                        }
+                    } else {
                     let (cancel, _cancel_rx) = tokio::sync::watch::channel(false);
                     if self
                         .request
@@ -37401,6 +37428,7 @@ impl CacheChat {
                     {
                         self.download_progress.insert(key, DownloadProgress { received: 0 });
                         self.document_download.insert(key, cancel);
+                    }
                     }
                 }
                 if self.selection.is_empty()

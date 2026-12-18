@@ -1329,7 +1329,7 @@ pub async fn message_sticker_set(
     tg: &Telegram,
     peer_id: i64,
     message_id: i32,
-) -> Result<Option<(ComposerStickerSet, bool)>, UiError> {
+) -> Result<Option<(ComposerStickerSet, bool, bool)>, UiError> {
     let handles = tg.handles().await?;
     let peer = resolve_peer(&handles, peer_id).await?;
     let message = handles
@@ -1379,6 +1379,7 @@ pub async fn message_sticker_set(
             items,
         },
         installed,
+        pack.creator,
     )))
 }
 

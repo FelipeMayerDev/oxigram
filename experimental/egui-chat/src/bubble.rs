@@ -471,9 +471,13 @@ fn paint_v2_bubble_shadow(
     let _ = tail_right;
 }
 
-/// tdesktop large link-preview geometry: the photo fills the bubble width,
-/// clamped to a landscape-friendly band, and the message text floats over its
-/// top edge in a bubble-coloured box (`PREVIEW_FLOAT_*` paddings).
+/// tdesktop large link preview (classic): the photo sits inside the preview
+/// block under the site/title/description lines — bar + gap on its left, a
+/// small margin on its right — clamped to a landscape-friendly height band.
+/// Web A (v2) keeps the photo above the lines (`PREVIEW_FLOAT_*` sizes its
+/// caption allowance).
+const PREVIEW_BLOCK_INSET: f32 = 15.0;
+const PREVIEW_PHOTO_GAP: f32 = 6.0;
 const PREVIEW_MEDIA_MIN_H: f32 = 120.0;
 /// Web K caps photo/video media at roughly 420x480 (v2 only).
 const V2_MEDIA_MAX_W: f32 = 420.0;
@@ -499,7 +503,6 @@ fn v1_aspect_media_size(ratio: f32, max_width: f32, max_height: f32) -> egui::Ve
     vec2(width, width / ratio)
 }
 const PREVIEW_MEDIA_MAX_H: f32 = 480.0;
-const PREVIEW_FLOAT_PAD_X: f32 = 10.0;
 const PREVIEW_FLOAT_PAD_Y: f32 = 4.0;
 /// Gap between the photo top edge and the floating caption box.
 const PREVIEW_FLOAT_MARGIN: f32 = 4.0;
@@ -687,6 +690,24 @@ struct DocumentCard {
     details: Arc<Galley>,
     width: f32,
     icon_color: Color32,
+    /// Already in ~/Downloads/Rustgram: the circle shows the file glyph and a
+    /// click opens it, as tdesktop does after a download.
+    saved: bool,
+}
+
+/// tdesktop's file circle (`msgFileOutBg`-like blue), white glyph on top.
+const DOCUMENT_CIRCLE_BG: Color32 = Color32::from_rgb(0x4C, 0x9C, 0xE2);
+
+/// Where a document lands once downloaded (`Request::DownloadDocument` saves
+/// to ~/Downloads/Rustgram); `Some` only when that file exists with the
+/// message's size, so a same-named stranger does not count.
+pub(crate) fn saved_document_path(file_name: &str, size: i64) -> Option<std::path::PathBuf> {
+    if file_name.is_empty() {
+        return None;
+    }
+    let path = dirs::download_dir()?.join("Rustgram").join(file_name);
+    let len = std::fs::metadata(&path).ok()?.len();
+    (size <= 0 || len == size as u64).then_some(path)
 }
 
 impl DocumentCard {
@@ -737,7 +758,10 @@ impl DocumentCard {
         let file_type = extension
             .map(str::to_ascii_uppercase)
             .unwrap_or_else(|| "ARQUIVO".to_owned());
-        let details = if row.file_size > 0 {
+        // tdesktop shows just the size under the name.
+        let details = if row.file_size > 0 && !is_v2 {
+            rich_text::format_file_size(row.file_size)
+        } else if row.file_size > 0 {
             format!("{file_type} · {}", rich_text::format_file_size(row.file_size))
         } else {
             file_type
@@ -767,6 +791,7 @@ impl DocumentCard {
             details,
             width,
             icon_color,
+            saved: saved_document_path(&row.file_name, row.file_size).is_some(),
         }
     }
 }
@@ -2125,12 +2150,7 @@ impl Bubble {
         let mut has_spoiler = false;
         let mut marks = Vec::new();
         let mut search_marks = Vec::new();
-        // The floating caption box over a large preview insets the text.
-        let body_inner = if preview_large && !is_v2 {
-            (inner - PREVIEW_FLOAT_PAD_X * 2.0).max(80.0)
-        } else {
-            inner
-        };
+        let body_inner = inner;
         let body = if !row.text.is_empty() {
             let message_scale = message_scale
                 * if large_emoji && rich_text::is_emoji_only(&row.text) {
@@ -2195,7 +2215,7 @@ impl Bubble {
         } else {
             appearance::peer_name_color(&colors, row.sender_id.unwrap_or(row.peer_id))
         };
-        let preview_width = if preview_large {
+        let preview_width = if preview_large && is_v2 {
             inner
         } else {
             (inner - 14.0).max(40.0)
@@ -2539,12 +2559,22 @@ impl Bubble {
                 let caption_h = body.as_ref().filter(|_| !is_v2).map_or(0.0, |b| {
                     b.size().y + PREVIEW_FLOAT_PAD_Y * 2.0 + PREVIEW_FLOAT_MARGIN * 2.0
                 });
-                media_width = width;
-                (width * ratio)
-                    .clamp(PREVIEW_MEDIA_MIN_H, PREVIEW_MEDIA_MAX_H)
-                    .max(caption_h)
-                    .min(PREVIEW_MEDIA_MAX_H)
-                    .round()
+                if is_v2 {
+                    media_width = width;
+                    (width * ratio)
+                        .clamp(PREVIEW_MEDIA_MIN_H, PREVIEW_MEDIA_MAX_H)
+                        .max(caption_h)
+                        .min(PREVIEW_MEDIA_MAX_H)
+                        .round()
+                } else {
+                    // tdesktop: the photo sits inside the preview block, below
+                    // the site/title/description lines.
+                    let _ = caption_h;
+                    media_width = (inner - PREVIEW_BLOCK_INSET).max(40.0);
+                    (media_width * ratio)
+                        .clamp(PREVIEW_MEDIA_MIN_H, PREVIEW_MEDIA_MAX_H)
+                        .round()
+                }
             } else {
                 let ratio = if row.image_w > 0 && row.image_h > 0 {
                     row.image_h as f32 / row.image_w as f32
@@ -2632,11 +2662,13 @@ impl Bubble {
             }
             if !preview.is_empty() {
                 let lines_h = preview.iter().map(|g| g.size().y + 2.0).sum::<f32>();
-                if preview_large {
-                    // Photo block, a gap, then the site/title/description
-                    // lines; the caption box rides inside the photo height.
+                if preview_large && !is_v2 {
+                    // One block: lines, a gap, then the photo.
+                    h += lines_h + 10.0 + media + PREVIEW_PHOTO_GAP + 3.0;
+                } else if preview_large {
+                    // Photo block, a gap, then the site/title/description lines.
                     h += media + 8.0 + lines_h + 8.0;
-                    if is_v2 && body.is_some() {
+                    if body.is_some() {
                         h += 6.0;
                     }
                 } else {
@@ -3525,24 +3557,56 @@ impl Bubble {
                 } else {
                     colors.reply_in_bg
                 };
-                p.rect_filled(card_rect, 8, card_fill);
-                let tile = Rect::from_min_size(
-                    pos2(card_rect.left() + 5.0, card_rect.top() + 5.0),
-                    vec2(38.0, 38.0),
-                );
-                p.rect_filled(tile, 7, card.icon_color.gamma_multiply(0.16));
-                icons::draw(p, tile.center(), Icon::File, 23.0, card.icon_color);
-                let text_x = tile.right() + 9.0;
-                p.galley(
-                    pos2(text_x, card_rect.top() + 8.0),
-                    card.file_name.clone(),
-                    colors.window_fg,
-                );
-                p.galley(
-                    pos2(text_x, card_rect.top() + 27.0),
-                    card.details.clone(),
-                    colors.dialogs_text_fg,
-                );
+                if is_v2 {
+                    p.rect_filled(card_rect, 8, card_fill);
+                    let tile = Rect::from_min_size(
+                        pos2(card_rect.left() + 5.0, card_rect.top() + 5.0),
+                        vec2(38.0, 38.0),
+                    );
+                    p.rect_filled(tile, 7, card.icon_color.gamma_multiply(0.16));
+                    icons::draw(p, tile.center(), Icon::File, 23.0, card.icon_color);
+                    let text_x = tile.right() + 9.0;
+                    p.galley(
+                        pos2(text_x, card_rect.top() + 8.0),
+                        card.file_name.clone(),
+                        colors.window_fg,
+                    );
+                    p.galley(
+                        pos2(text_x, card_rect.top() + 27.0),
+                        card.details.clone(),
+                        colors.dialogs_text_fg,
+                    );
+                } else {
+                    // tdesktop file row: no card, a 44px blue circle with the
+                    // download arrow (file glyph once saved), name and size.
+                    let center = pos2(card_rect.left() + 22.0, card_rect.center().y);
+                    p.circle_filled(center, 22.0, DOCUMENT_CIRCLE_BG);
+                    if card.saved {
+                        icons::draw(p, center, Icon::File, 22.0, Color32::WHITE);
+                    } else {
+                        let stroke = Stroke::new(2.2, Color32::WHITE);
+                        p.line_segment([center + vec2(0.0, -8.0), center + vec2(0.0, 7.0)], stroke);
+                        p.add(Shape::line(
+                            vec![
+                                center + vec2(-6.0, 1.5),
+                                center + vec2(0.0, 7.5),
+                                center + vec2(6.0, 1.5),
+                            ],
+                            stroke,
+                        ));
+                    }
+                    let text_x = card_rect.left() + 44.0 + 12.0;
+                    p.galley(
+                        pos2(text_x, card_rect.top() + 4.0),
+                        card.file_name.clone(),
+                        colors.window_fg,
+                    );
+                    p.galley(
+                        pos2(text_x, card_rect.top() + 26.0),
+                        card.details.clone(),
+                        if row.outgoing { colors.msg_out_date_fg } else { colors.msg_in_date_fg },
+                    );
+                }
                 y += DocumentCard::HEIGHT + if self.body.is_some() { 6.0 } else { 4.0 };
             }
 
@@ -3578,59 +3642,9 @@ impl Bubble {
                 y += card_height + if self.body.is_some() { 6.0 } else { 4.0 };
             }
 
-            // Large link-preview layout (tdesktop): the photo fills the whole
-            // bubble width and the message text floats over its top edge in a
-            // bubble-coloured box. Preview rows never carry cards, so this
-            // runs right where the caption paints.
-            let mut float_box = None;
-            if is_preview && self.preview_large && !is_v2 {
-                let media_area =
-                    Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), self.media));
-                let preview_at_top = self.sender.is_none()
-                    && self.reply_name.is_none()
-                    && self.document_card.is_none()
-                    && self.special_media_card.is_none()
-                    && self.poll_card.is_none()
-                    && self.voice_message.is_none();
-                let media_corners = if preview_at_top {
-                    CornerRadius { nw: corners.nw, ne: corners.ne, sw: 0, se: 0 }
-                } else {
-                    CornerRadius { nw: 8, ne: 8, sw: 0, se: 0 }
-                };
-                paint_media_box(ui, media_area, row, image, media_corners, theme);
-                media_rect = Some(media_area);
-                float_box = self.body.as_ref().map(|caption| {
-                    Rect::from_min_size(
-                        pos2(
-                            rect.left() + self.pad_x,
-                            y + PREVIEW_FLOAT_MARGIN,
-                        ),
-                        vec2(
-                            rect.width() - self.pad_x * 2.0,
-                            caption.size().y + PREVIEW_FLOAT_PAD_Y * 2.0,
-                        ),
-                    )
-                });
-                if let Some(box_rect) = float_box {
-                    p.rect_filled(
-                        box_rect,
-                        8,
-                        if row.outgoing { colors.msg_out_bg } else { colors.msg_in_bg },
-                    );
-                }
-                y += self.media + 8.0;
-            }
 
             if let Some(body) = &self.body {
-                let origin = float_box.map_or_else(
-                    || pos2(inner_x, y),
-                    |box_rect| {
-                        pos2(
-                            box_rect.left() + PREVIEW_FLOAT_PAD_X,
-                            box_rect.top() + PREVIEW_FLOAT_PAD_Y,
-                        )
-                    },
-                );
+                let origin = pos2(inner_x, y);
                 let marks = mark_rects(body, &self.marks, origin);
                 let (code_bg, spoiler_bg, bar_color, block_bg, mono_fg) = if row.outgoing {
                     (colors.code_out_bg, colors.spoiler_out_bg, colors.msg_out_reply_bar_color, colors.reply_out_bg, colors.msg_out_mono_fg)
@@ -3748,10 +3762,7 @@ impl Bubble {
                         _ => {}
                     }
                 }
-                // The large preview already advanced past photo + gap above.
-                if float_box.is_none() {
-                    y += body.size().y + 2.0;
-                }
+                y += body.size().y + 2.0;
             }
 
             if let Some(voice) = &self.voice_message {
@@ -4006,9 +4017,9 @@ impl Bubble {
             }
 
             if is_preview {
-                if self.preview_large {
+                if self.preview_large && is_v2 {
                     // V2 keeps the URL in the normal text flow above the image.
-                    if is_v2 {
+                    {
                         if self.body.is_some() {
                             y += 6.0;
                         }
@@ -4023,7 +4034,10 @@ impl Bubble {
                     }
                     y += 8.0;
                 } else {
-                    let ph = self.preview.iter().map(|l| l.size().y + 2.0).sum::<f32>() + 10.0;
+                    let lines_h = self.preview.iter().map(|l| l.size().y + 2.0).sum::<f32>() + 10.0;
+                    // tdesktop's large preview keeps the photo inside the block.
+                    let photo_h = if self.preview_large { self.media + PREVIEW_PHOTO_GAP } else { 0.0 };
+                    let ph = lines_h + photo_h;
                     let area = Rect::from_min_size(pos2(inner_x, y), vec2(inner_w, ph));
                     let p_bg = if row.outgoing {
                         colors.reply_out_bg
@@ -4046,6 +4060,14 @@ impl Bubble {
                     for line in &self.preview {
                         p.galley(pos2(inner_x + 9.0, py), line.clone(), colors.window_fg);
                         py += line.size().y + 2.0;
+                    }
+                    if self.preview_large {
+                        let photo = Rect::from_min_size(
+                            pos2(inner_x + 9.0, y + lines_h - 4.0),
+                            vec2(self.media_width, self.media),
+                        );
+                        paint_media_box(ui, photo, row, image, CornerRadius::same(6), theme);
+                        media_rect = Some(photo);
                     }
                     y += ph + 3.0;
                 }

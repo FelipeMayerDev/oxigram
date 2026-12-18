@@ -702,34 +702,18 @@ pub fn format_dialog_date(unix: i64) -> String {
     dialog_date_at(date.with_timezone(&Local), Local::now(), format_locale())
 }
 
-/// tdesktop's chat-list rule: today → clock, last 7 days → weekday,
-/// same year → day + short month, older → numeric date with year.
+/// tdesktop's `FormatDialogsDate`: today or the last 20 hours → clock,
+/// under 7 days → weekday, otherwise the locale's short numeric date.
 fn dialog_date_at(date: DateTime<Local>, now: DateTime<Local>, locale: FormatLocale) -> String {
     const EN_DAYS: [&str; 7] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
     const PT_DAYS: [&str; 7] = ["seg", "ter", "qua", "qui", "sex", "sáb", "dom"];
-    const EN_MONTHS: [&str; 12] = [
-        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
-    ];
-    const PT_MONTHS: [&str; 12] = [
-        "jan.", "fev.", "mar.", "abr.", "mai.", "jun.", "jul.", "ago.", "set.", "out.", "nov.",
-        "dez.",
-    ];
     let (day, today) = (date.date_naive(), now.date_naive());
-    let age = (today - day).num_days();
-    if age == 0 {
+    if day == today || (now - date).num_seconds().abs() < 20 * 3600 {
         return date.format(if locale.twelve_hour_clock { "%-I:%M %p" } else { "%H:%M" }).to_string();
     }
     let days = if locale.english { EN_DAYS } else { PT_DAYS };
-    let months = if locale.english { EN_MONTHS } else { PT_MONTHS };
-    if (1..7).contains(&age) {
+    if (today - day).num_days().abs() < 7 {
         days[day.weekday().num_days_from_monday() as usize].to_owned()
-    } else if day.year() == today.year() && age > 0 {
-        let month = months[day.month0() as usize];
-        if locale.month_first {
-            format!("{month} {}", day.day())
-        } else {
-            format!("{} {month}", day.day())
-        }
     } else if locale.month_first {
         date.format("%-m/%-d/%y").to_string()
     } else {
@@ -879,8 +863,11 @@ mod tests {
         assert_eq!(dialog_date_at(at(2026, 12, 9, 8), now, en), "8:52 AM");
         assert_eq!(dialog_date_at(at(2026, 12, 7, 8), now, pt), "seg");
         assert_eq!(dialog_date_at(at(2026, 12, 7, 8), now, en), "Mon");
-        assert_eq!(dialog_date_at(at(2026, 12, 2, 8), now, pt), "2 dez.");
-        assert_eq!(dialog_date_at(at(2026, 12, 2, 8), now, en), "Dec 2");
+        // Yesterday evening is still within tdesktop's 20-hour window.
+        assert_eq!(dialog_date_at(at(2026, 12, 8, 19), now, en), "7:52 PM");
+        assert_eq!(dialog_date_at(at(2026, 12, 8, 8), now, pt), "ter");
+        assert_eq!(dialog_date_at(at(2026, 12, 2, 8), now, pt), "02/12/2026");
+        assert_eq!(dialog_date_at(at(2026, 12, 2, 8), now, en), "12/2/26");
         assert_eq!(dialog_date_at(at(2025, 12, 2, 8), now, pt), "02/12/2025");
         assert_eq!(dialog_date_at(at(2025, 12, 2, 8), now, en), "12/2/25");
     }

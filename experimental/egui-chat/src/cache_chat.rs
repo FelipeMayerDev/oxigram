@@ -3245,6 +3245,8 @@ pub(crate) enum Update {
     QrLoginError(String),
     LoginNeedsPassword(Option<String>),
     LoginAuthenticated,
+    /// The signed-in account has Telegram Premium.
+    SelfPremium(bool),
     LoginError {
         message: String,
         stage: PhoneLoginStage,
@@ -6838,6 +6840,7 @@ fn publish_login_ready(
     me: rustgram_core::tg::Me,
 ) {
     sink.publish(Update::LoginAuthenticated);
+    sink.publish(Update::SelfPremium(me.premium));
     let folders_telegram = Arc::clone(telegram);
     let folders_sink = sink.clone();
     runtime.spawn(async move {
@@ -7302,6 +7305,7 @@ fn online_worker(
                 Ok(UiState::Ready { me }) => {
                     connected = true;
                     sink.publish(Update::Connected(Ok(())));
+                    sink.publish(Update::SelfPremium(me.premium));
                     let folders_telegram = Arc::clone(&telegram);
                     let folders_sink = sink.clone();
                     runtime.spawn(async move {
@@ -7336,6 +7340,7 @@ fn online_worker(
                         Ok(UiState::Ready { me }) => {
                             connected = true;
                             sink.publish(Update::Connected(Ok(())));
+                            sink.publish(Update::SelfPremium(me.premium));
                             let folders_telegram = Arc::clone(&telegram);
                             let folders_sink = sink.clone();
                             runtime.spawn(async move {
@@ -7358,7 +7363,8 @@ fn online_worker(
                         break;
                     }
                 }
-                continue;
+                // Connected now: serve the queued `Dialogs` request below
+                // instead of dropping it (the list stayed on the stale cache).
             }
         }
         match request {
@@ -9326,6 +9332,7 @@ fn draw_inline_video_v2(
         .unwrap_or(f64::from(fallback_duration.max(0)));
     let position = playback.map_or(0.0, crate::chat_playback::Playback::position);
     let painter = ui.painter();
+    if duration > 0.0 {
     let galley = painter.layout_no_wrap(
         remaining_label(duration, position),
         FontId::proportional(12.5),
@@ -9348,6 +9355,7 @@ fn draw_inline_video_v2(
         12.0,
         Color32::WHITE,
     );
+    }
     if playback.is_none() && !downloading {
         let center = media.center();
         painter.circle_filled(center, 27.0, colors.msg_date_img_bg);
@@ -12090,6 +12098,8 @@ pub struct CacheChat {
     transcripts_pending: std::collections::HashSet<(i64, i32)>,
     /// The voice bubble whose transcript popover is open, if any.
     transcript_open: Option<(i64, i32)>,
+    /// tdesktop only offers the "Aa" transcribe chip to Premium accounts.
+    self_premium: bool,
     peer_info_errors: HashMap<i64, String>,
     info_media_tab: SharedMediaTab,
     shared_media_pending: HashMap<(i64, SharedMediaTab), u64>,
@@ -13153,6 +13163,7 @@ impl CacheChat {
             transcripts: HashMap::new(),
             transcripts_pending: std::collections::HashSet::new(),
             transcript_open: None,
+            self_premium: false,
             peer_info_errors: HashMap::new(),
             info_media_tab: SharedMediaTab::default(),
             shared_media_pending: HashMap::new(),
@@ -17436,6 +17447,7 @@ impl CacheChat {
                     self.phone_password.zeroize();
                     self.phone_password_hint = hint;
                 }
+                Update::SelfPremium(premium) => self.self_premium = premium,
                 Update::LoginAuthenticated => {
                     self.qr_login_visible = false;
                     self.qr_login_path = None;
@@ -19173,7 +19185,14 @@ impl CacheChat {
                 if self.peer == Some(peer_id) && self.at_bottom {
                     self.force_latest = true;
                 }
-                if let Some(index) = self.dialogs.iter().position(|row| row.id == peer_id) {
+                // The startup catch-up (getDifference) replays messages the
+                // fresh dialog list already covers; counting them again made
+                // read chats show stale badges and jump to the top.
+                if let Some(index) = self
+                    .dialogs
+                    .iter()
+                    .position(|row| row.id == peer_id && message.id > row.last_id)
+                {
                     let dialog = &mut self.dialogs[index];
                     dialog.last_text =
                         chats::mask_spoilers(&message.text, &message.entities).into_owned();
@@ -19192,7 +19211,10 @@ impl CacheChat {
                     } else {
                         String::new()
                     };
-                    if self.peer != Some(peer_id) && !message.outgoing {
+                    if self.peer != Some(peer_id)
+                        && !message.outgoing
+                        && dialog.read_inbox.is_none_or(|read| message.id > read)
+                    {
                         dialog.unread = dialog.unread.saturating_add(1);
                     }
                     bump_dialog(&mut self.dialogs, index);
@@ -32568,11 +32590,8 @@ impl CacheChat {
                         p.circle_filled(status, 5.0, colors.window_bg);
                         p.circle_filled(status, 3.8, ONLINE_GREEN);
                     }
-                    let date = if show_online_presence {
-                        "online".to_owned()
-                    } else {
-                        dialog_date(row.last_date)
-                    };
+                    // tdesktop keeps the date; "online" is only the avatar dot.
+                    let date = dialog_date(row.last_date);
                     let date_width = p
                             .layout_no_wrap(
                                 date.clone(),
@@ -32587,13 +32606,7 @@ impl CacheChat {
                         Align2::RIGHT_TOP,
                         date,
                         appearance::themed_font(ui.ctx(), appearance::STYLE_DIALOG_DATE),
-                        if show_online_presence {
-                            ONLINE_GREEN
-                        } else if active {
-                            colors.window_fg
-                        } else {
-                            colors.dialogs_text_fg
-                        },
+                        if active { colors.window_fg } else { colors.dialogs_text_fg },
                     );
                         let mut status_right =
                             rect.right() - metrics.dialog_right_padding - date_width - 4.0;
@@ -35589,18 +35602,22 @@ impl CacheChat {
         let metrics = theme.metrics;
         let colors = theme.colors;
         let is_v2 = crate::theme::is_visual_v2(ui.ctx());
+        if self.peer.is_none() {
+            // Web K and tdesktop show only the wallpaper plus a hint pill, no topbar.
+            crate::bubble::paint_date_pill(
+                ui.painter(),
+                ui.max_rect().center().x,
+                ui.max_rect().center().y,
+                if is_v2 {
+                    "Selecione uma conversa"
+                } else {
+                    "Selecione uma conversa para começar a conversar"
+                },
+                theme,
+            );
+            return;
+        }
         if is_v2 {
-            if self.peer.is_none() {
-                // Web K shows only the wallpaper plus a small hint pill, no topbar.
-                crate::bubble::paint_date_pill(
-                    ui.painter(),
-                    ui.max_rect().center().x,
-                    ui.max_rect().center().y,
-                    "Selecione uma conversa",
-                    theme,
-                );
-                return;
-            }
             if !self.conversation_header_v2(ui, show_back, can_open_info) {
                 return;
             }
@@ -37339,7 +37356,7 @@ impl CacheChat {
                     if let Some(delta) = crate::chat_playback::step_controls(ui, key, &output) {
                         audio_step = Some(delta);
                     }
-                    if row.kind == "voice" {
+                    if row.kind == "voice" && self.self_premium {
                         let chip = transcript_chip_rect(bounds, output.audio_seek_rect);
                         let open = self.transcript_open == Some(key);
                         let chip = ui.interact(
@@ -39069,6 +39086,7 @@ impl CacheChat {
 
 impl eframe::App for CacheChat {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+
         // egui can lose cross-thread request_repaint wakes on Wayland when the
         // UI is fully parked; the MCP server depends on frames to drain calls,
         // so keep a heartbeat while it is armed. (zapfast hit the same.)
@@ -39113,6 +39131,7 @@ impl eframe::App for CacheChat {
     }
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+
         let ctx = ui.ctx();
         crate::sticker_anim::retire_idle();
         self.receive(ctx);
@@ -42623,6 +42642,35 @@ mod tests {
         assert_eq!(member_subtitle("supergroup", Some(1234), Some(5)), "1.234 membros, 5 online");
         assert_eq!(member_subtitle("channel", Some(1234567), Some(9)), "1.234.567 inscritos");
         assert_eq!(member_subtitle("group", None, None), "Grupo");
+    }
+
+    #[test]
+    fn catch_up_replays_do_not_recount_or_reorder_read_chats() {
+        let ctx = egui::Context::default();
+        let mut app = make_visual_v2_test_app(&ctx, false, true);
+        app.peer = None;
+        let (mut read, _, _) = super::pinned_fixture_data();
+        read.pinned = false;
+        read.id = -71;
+        read.last_id = 50;
+        read.read_inbox = Some(50);
+        read.unread = 0;
+        let mut top = read.clone();
+        top.id = -72;
+        app.dialogs = vec![top, read];
+        let summary = || online::PeerSummary {
+            kind: "group".into(),
+            is_group: true,
+            title: String::new(),
+            photo_id: None,
+            verified: false,
+        };
+        let replay = super::fixture_message(-71, 40, "velha", 1);
+        app.event(UiEvent::Message { message: replay, peer: summary() });
+        assert_eq!((app.dialogs[1].id, app.dialogs[1].unread), (-71, 0));
+        let fresh = super::fixture_message(-71, 52, "nova", 2);
+        app.event(UiEvent::Message { message: fresh, peer: summary() });
+        assert_eq!((app.dialogs[0].id, app.dialogs[0].unread), (-71, 1));
     }
 
     #[test]

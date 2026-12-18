@@ -1773,8 +1773,8 @@ pub fn local_time(unix: i64) -> String {
     rich_text::format_time(unix)
 }
 
-pub fn attachment_label(row: &MessageRow) -> Option<String> {
-    let base = match row.kind.as_str() {
+fn media_kind_label(kind: &str) -> Option<&'static str> {
+    Some(match kind {
         "photo" => "Foto",
         "video" => "Vídeo",
         "gif" => "GIF",
@@ -1785,8 +1785,13 @@ pub fn attachment_label(row: &MessageRow) -> Option<String> {
         "poll" => "Enquete",
         "location" => "Localização",
         "contact" => "Contato",
+        "round" => "Mensagem de vídeo",
         _ => return None,
-    };
+    })
+}
+
+pub fn attachment_label(row: &MessageRow) -> Option<String> {
+    let base = media_kind_label(&row.kind)?;
     if row.kind == "audio" && !row.track.is_empty() {
         return Some(format!("🎵 {}", row.track));
     }
@@ -2082,6 +2087,9 @@ impl Bubble {
                     })
                     .unwrap_or("Resposta")
             };
+            // tdesktop colors a media-only excerpt ("Voice message", "Photo")
+            // like the reply name and drops the duration.
+            let media_excerpt = !deleted_target && target.is_some_and(|t| t.text.is_empty());
             let excerpt = if deleted_target {
                 String::new()
             } else {
@@ -2097,8 +2105,10 @@ impl Bubble {
                             .collect::<String>()
                     } else if t.kind == "sticker" && !t.sticker_emoji.is_empty() {
                         format!("{} Sticker", t.sticker_emoji)
+                    } else if t.kind == "document" && !t.file_name.is_empty() {
+                        t.file_name.clone()
                     } else {
-                        attachment_label(t).unwrap_or_else(|| "Mídia".into())
+                        media_kind_label(&t.kind).unwrap_or("Mídia").to_owned()
                     }
                 })
                 .unwrap_or_else(|| "Mensagem original".into())
@@ -2118,7 +2128,8 @@ impl Bubble {
             let name_color = if bare_sticker { Color32::WHITE } else { bar_color };
             // tdesktop: reply name and excerpt are single ellipsized lines.
             let name_galley = card_line(ui, name, name_font, name_color, r_w);
-            let excerpt_galley = card_line(ui, &excerpt, excerpt_font, foreground, r_w);
+            let excerpt_color = if media_excerpt && !bare_sticker { bar_color } else { foreground };
+            let excerpt_galley = card_line(ui, &excerpt, excerpt_font, excerpt_color, r_w);
             (
                 Some(name_galley),
                 Some(excerpt_galley),

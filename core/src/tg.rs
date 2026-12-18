@@ -39,6 +39,8 @@ pub struct Me {
     pub phone: Option<String>,
     /// Profile photo ID, as a string: it does not fit a JavaScript number.
     pub photo_id: Option<String>,
+    /// Telegram Premium: gates voice transcription, like tdesktop.
+    pub premium: bool,
 }
 
 /// Which screen the frontend should show.
@@ -454,6 +456,7 @@ impl Telegram {
             username: user.username().map(str::to_owned),
             phone: user.phone().map(str::to_owned),
             photo_id: user.photo().map(|photo| photo.photo_id.to_string()),
+            premium: matches!(&user.raw, grammers_client::tl::enums::User::User(user) if user.premium),
         };
         connection.me = Some(me.clone());
         if let Some(receiver) = connection.updates.take() {

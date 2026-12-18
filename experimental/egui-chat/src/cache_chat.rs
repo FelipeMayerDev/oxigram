@@ -2662,6 +2662,8 @@ pub(crate) enum Request {
     StickerSetUninstall {
         short_name: String,
     },
+    /// The set of a clicked sticker message, for the sticker set box.
+    MessageStickerSet(MediaKey),
     ExportPhoto(MediaKey, PhotoOutput),
     MessageLink(MediaKey),
     Report {
@@ -3387,6 +3389,7 @@ pub(crate) enum Update {
         result: Result<Vec<chats::ReactionPeer>, String>,
     },
     StickerSetManaged(Result<(), String>),
+    MessageStickerSet(MediaKey, Result<Option<(PickerStickerSet, bool)>, String>),
     PhotoExport(MediaKey, Result<PhotoExport, String>),
     MessageLink(Result<String, String>),
     ButtonAnswer(Result<actions::ButtonAnswer, String>),
@@ -6698,6 +6701,7 @@ fn worker(
                 | Request::SeenBy { .. }
                 | Request::StickerSetInstall { .. }
                 | Request::StickerSetUninstall { .. }
+                | Request::MessageStickerSet(_)
                 | Request::UpdateAccountProfile { .. }
                 | Request::FullImage(_)
                 | Request::ImportContact { .. } => continue,
@@ -8102,6 +8106,29 @@ fn online_worker(
                         .await
                         .map_err(live_error);
                     sink.publish(Update::StickerSetManaged(result));
+                });
+            }
+            Request::MessageStickerSet(key) => {
+                let sink = sink.clone();
+                let telegram = telegram.clone();
+                runtime.spawn(async move {
+                    let result = actions::message_sticker_set(&telegram, key.0, key.1)
+                        .await
+                        .map(|found| {
+                            found.map(|(set, installed)| {
+                                (
+                                    PickerStickerSet {
+                                        title: set.title,
+                                        short_name: set.short_name,
+                                        archived: set.archived,
+                                        items: set.items.into_iter().map(Arc::new).collect(),
+                                    },
+                                    installed,
+                                )
+                            })
+                        })
+                        .map_err(live_error);
+                    sink.publish(Update::MessageStickerSet(key, result));
                 });
             }
             Request::DownloadDocument(key, cancel) => {
@@ -11216,6 +11243,30 @@ impl MessageStash {
 }
 
 /// A sticker set shown as one titled section of the picker's sticker grid.
+/// tdesktop's sticker set box, opened by clicking a sticker message.
+struct StickerSetBox {
+    /// The chat the sticker was clicked in; picks send there.
+    peer: i64,
+    set: PickerStickerSet,
+    installed: bool,
+    /// An install/uninstall is in flight; its result flips `installed`.
+    pending: bool,
+}
+
+/// The box footer: "Adicionar 1 sticker", "Remover 59 stickers".
+fn sticker_set_box_label(installed: bool, count: usize) -> String {
+    let verb = if installed { "Remover" } else { "Adicionar" };
+    let noun = if count == 1 { "sticker" } else { "stickers" };
+    format!("{verb} {count} {noun}")
+}
+
+#[test]
+fn sticker_set_box_label_pluralizes() {
+    assert_eq!(sticker_set_box_label(false, 1), "Adicionar 1 sticker");
+    assert_eq!(sticker_set_box_label(false, 59), "Adicionar 59 stickers");
+    assert_eq!(sticker_set_box_label(true, 120), "Remover 120 stickers");
+}
+
 #[derive(Clone)]
 struct PickerStickerSet {
     /// `None` for the server-side recent stickers ("Usados recentemente").
@@ -11657,6 +11708,7 @@ impl PickerState {
                                         sending,
                                         peer,
                                         composing,
+                                        PICKER_TILE_SIZE,
                                     );
                                 }
                             });
@@ -11706,6 +11758,7 @@ impl PickerState {
                                     sending,
                                     peer,
                                     composing,
+                                    PICKER_TILE_SIZE,
                                 );
                             });
                     }
@@ -11740,6 +11793,7 @@ impl PickerState {
         sending: &mut Option<i64>,
         peer: i64,
         composing: Option<(i32, bool)>,
+        size: f32,
     ) {
         ui.horizontal_wrapped(|ui| {
             for (index, asset) in assets.iter().enumerate() {
@@ -11778,7 +11832,7 @@ impl PickerState {
                             texture = crate::sticker_anim::panel_frame(
                                 ctx,
                                 asset,
-                                PICKER_TILE_SIZE,
+                                size,
                                 texture,
                             );
                         }
@@ -11788,7 +11842,7 @@ impl PickerState {
                     connected
                         && *sending != Some(peer)
                         && composing.is_none_or(|(_, editing)| !editing),
-                    PICKER_TILE_SIZE,
+                    size,
                     None,
                 )
                 .on_hover_text(&label);
@@ -12370,6 +12424,7 @@ pub struct CacheChat {
     /// The sticker-set removal waiting for its confirmation dialog.
     sticker_set_confirm: Option<photo_menu::StickerSetAction>,
     sticker_set_confirm_pending: bool,
+    sticker_set_box: Option<StickerSetBox>,
     exporting_photo: bool,
     download_progress: HashMap<MediaKey, DownloadProgress>,
     notice: Option<(String, Instant)>,
@@ -13437,6 +13492,7 @@ impl CacheChat {
             who_reacted_popup: None,
             sticker_set_confirm: None,
             sticker_set_confirm_pending: false,
+            sticker_set_box: None,
             exporting_photo: false,
             download_progress: HashMap::new(),
             notice: None,
@@ -18534,6 +18590,14 @@ impl CacheChat {
                     self.seen_by.insert((peer, id), readers);
                 }
                 Update::StickerSetManaged(result) => {
+                    if let Some(sticker_box) = self.sticker_set_box.as_mut()
+                        && sticker_box.pending
+                    {
+                        sticker_box.pending = false;
+                        if result.is_ok() {
+                            sticker_box.installed = !sticker_box.installed;
+                        }
+                    }
                     match result {
                         Ok(()) => {
                             // The set list changed on the server; drop the
@@ -18552,6 +18616,22 @@ impl CacheChat {
                         Err(error) => self.picker.error = Some(error),
                     }
                 }
+                Update::MessageStickerSet(key, result) => match result {
+                    Ok(Some((set, installed))) => {
+                        self.sticker_set_box = Some(StickerSetBox {
+                            peer: key.0,
+                            set,
+                            installed,
+                            pending: false,
+                        });
+                    }
+                    // No set (or no answer): the sticker keeps the viewer.
+                    Ok(None) | Err(_) => {
+                        self.viewer_transition_at = None;
+                        self.viewer_closing_at = None;
+                        self.media_viewer = Some(key);
+                    }
+                },
                 Update::DocumentSaved(key, result) => {
                     self.document_download.remove(&key);
                     self.download_progress.remove(&key);
@@ -29600,6 +29680,112 @@ impl CacheChat {
         }
     }
 
+    /// tdesktop's sticker set box: the pack title, its stickers five per row
+    /// (a pick sends to the chat and closes), and add/remove in the footer.
+    fn sticker_set_box_window(&mut self, ctx: &egui::Context) {
+        const CELL: f32 = 72.0;
+        const WIDTH: f32 = CELL * 5.0;
+        let Some(mut sticker_box) = self.sticker_set_box.take() else {
+            return;
+        };
+        let colors = crate::theme::current(ctx).colors;
+        let peer = sticker_box.peer;
+        let dialog = self.dialogs.iter().find(|row| row.id == peer);
+        let send_as_id = self.send_as_selection.get(&peer).copied();
+        // Channels send as the identity the composer picked; without one the
+        // composer is still loading it, so picks wait like its own panel.
+        let can_send = self.connected
+            && self.peer == Some(peer)
+            && dialog.is_some_and(|row| {
+                row.can_send_media && (row.kind != "channel" || send_as_id.is_some())
+            });
+        let frame = egui::Frame::popup(&ctx.global_style())
+            .fill(colors.window_bg)
+            .inner_margin(egui::Margin::same(12))
+            .corner_radius(8)
+            .stroke(egui::Stroke::new(1.0, colors.border));
+        let modal = egui::Modal::new(egui::Id::unique("sticker_set_box"))
+            .frame(frame)
+            .backdrop_color(Color32::from_black_alpha(160))
+            .show(ctx, |ui| {
+                ui.set_width(WIDTH);
+                let (header, _) = ui.allocate_exact_size(vec2(WIDTH, 40.0), egui::Sense::hover());
+                let close = Rect::from_center_size(
+                    pos2(header.right() - 16.0, header.center().y),
+                    vec2(32.0, 32.0),
+                );
+                let title = sticker_box.set.title.clone().unwrap_or_default();
+                ui.scope_builder(
+                    egui::UiBuilder::new()
+                        .max_rect(Rect::from_min_max(
+                            header.min + vec2(8.0, 0.0),
+                            pos2(close.left() - 8.0, header.bottom()),
+                        ))
+                        .layout(egui::Layout::left_to_right(egui::Align::Center)),
+                    |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(title).size(16.0).color(colors.window_bold_fg),
+                            )
+                            .truncate(),
+                        );
+                    },
+                );
+                if crate::widgets::icon_button(ui, close, "sticker-set-box-close", Icon::Close, 16.0, true)
+                    .clicked()
+                {
+                    ui.close();
+                }
+                ui.add_space(4.0);
+                egui::ScrollArea::vertical()
+                    .id_salt("sticker-set-box-grid")
+                    .max_height((ctx.content_rect().height() - 200.0).clamp(CELL, CELL * 6.0))
+                    .show(ui, |ui| {
+                        ui.set_width(WIDTH);
+                        ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+                        self.picker.media_tiles(
+                            ui,
+                            &self.request,
+                            &sticker_box.set.items,
+                            PickerTab::Stickers,
+                            can_send,
+                            send_as_id,
+                            &mut self.sending,
+                            peer,
+                            self.composing,
+                            CELL,
+                        );
+                    });
+                ui.add_space(12.0);
+                let installed = sticker_box.installed;
+                let label = sticker_set_box_label(installed, sticker_box.set.items.len());
+                let (text, fill) = if installed {
+                    (colors.window_fg, colors.attention_button_fg)
+                } else {
+                    (Color32::WHITE, colors.active_button_bg)
+                };
+                let button = egui::Button::new(egui::RichText::new(label).size(15.0).color(text))
+                    .fill(fill)
+                    .corner_radius(8)
+                    .min_size(vec2(WIDTH, 40.0));
+                let enabled = self.connected
+                    && !sticker_box.pending
+                    && !sticker_box.set.short_name.is_empty();
+                if ui.add_enabled(enabled, button).clicked() {
+                    let short_name = sticker_box.set.short_name.clone();
+                    let request = if installed {
+                        Request::StickerSetUninstall { short_name }
+                    } else {
+                        Request::StickerSetInstall { short_name, archived: false }
+                    };
+                    sticker_box.pending = self.request.send(request).is_ok();
+                }
+            });
+        if !modal.should_close() {
+            self.sticker_set_box = Some(sticker_box);
+        }
+    }
+
     fn folder_editor_window(&mut self, ctx: &egui::Context) {
         let Some(mut editor) = self.folder_editor.take() else {
             return;
@@ -37232,9 +37418,16 @@ impl CacheChat {
                         })
                     })
             {
-                self.viewer_transition_at = None;
-                self.viewer_closing_at = None;
-                self.media_viewer = Some(key);
+                // tdesktop opens the sticker's set box instead of the viewer.
+                let set_box = row.kind == "sticker"
+                    && self.live
+                    && self.connected
+                    && self.request.send(Request::MessageStickerSet(key)).is_ok();
+                if !set_box {
+                    self.viewer_transition_at = None;
+                    self.viewer_closing_at = None;
+                    self.media_viewer = Some(key);
+                }
             }
             // Created after the whole-bubble click interact above: egui hands
             // an overlapping click to the most recently created widget, so
@@ -39726,6 +39919,7 @@ impl eframe::App for CacheChat {
         self.unblock_confirmation_window(ui.ctx());
         self.chat_context_confirmation_window(ui.ctx());
         self.sticker_set_confirmation_window(ui.ctx());
+        self.sticker_set_box_window(ui.ctx());
         self.folder_editor_window(ui.ctx());
         self.privacy_window(ui.ctx());
         self.about_dialog(ui.ctx());

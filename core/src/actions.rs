@@ -1323,6 +1323,65 @@ pub async fn uninstall_sticker_set(tg: &Telegram, short_name: &str) -> Result<()
     Ok(())
 }
 
+/// The whole set a sticker message belongs to, for tdesktop's sticker set
+/// box, with whether it is installed. `None` for stickers without a set.
+pub async fn message_sticker_set(
+    tg: &Telegram,
+    peer_id: i64,
+    message_id: i32,
+) -> Result<Option<(ComposerStickerSet, bool)>, UiError> {
+    let handles = tg.handles().await?;
+    let peer = resolve_peer(&handles, peer_id).await?;
+    let message = handles
+        .client
+        .get_messages_by_id(peer, &[message_id])
+        .await?
+        .into_iter()
+        .next()
+        .flatten();
+    let Some(tl::enums::Message::Message(message)) = message.map(|message| message.raw) else {
+        return Ok(None);
+    };
+    let Some(tl::enums::MessageMedia::Document(media)) = message.media else {
+        return Ok(None);
+    };
+    let Some(tl::enums::Document::Document(document)) = media.document else {
+        return Ok(None);
+    };
+    let Some(stickerset) = document.attributes.into_iter().find_map(|attribute| match attribute {
+        tl::enums::DocumentAttribute::Sticker(sticker) => Some(sticker.stickerset),
+        _ => None,
+    }) else {
+        return Ok(None);
+    };
+    if matches!(stickerset, tl::enums::InputStickerSet::Empty) {
+        return Ok(None);
+    }
+    let result = handles
+        .client
+        .invoke(&tl::functions::messages::GetStickerSet { stickerset, hash: 0 })
+        .await?;
+    let tl::enums::messages::StickerSet::Set(result) = result else {
+        return Ok(None);
+    };
+    let tl::enums::StickerSet::Set(pack) = result.set;
+    let installed = pack.installed_date.is_some() && !pack.archived;
+    let items = composer_media_documents(
+        result.documents,
+        &mut std::collections::HashSet::new(),
+        usize::MAX,
+    );
+    Ok(Some((
+        ComposerStickerSet {
+            title: Some(pack.title),
+            short_name: pack.short_name,
+            archived: pack.archived,
+            items,
+        },
+        installed,
+    )))
+}
+
 pub async fn composer_thumbnail(tg: &Telegram, media: &ComposerMedia) -> Result<String, UiError> {
     let handles = tg.handles().await?;
     let source = crate::media::custom_emoji(&media.raw)

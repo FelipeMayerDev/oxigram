@@ -35808,10 +35808,10 @@ impl CacheChat {
             }
             // Narrow layout shows the avatar after the back arrow, like tdesktop.
             96.0
-        } else if selected_dialog.is_some() {
-            58.0
         } else {
-            16.0
+            // tdesktop `topBarArrowPadding.right()`: the title starts right
+            // at the chat edge (no avatar in the desktop header).
+            17.0
         };
         // tdesktop shows no avatar in the desktop header; only the narrow
         // (back-arrow) layout keeps one.

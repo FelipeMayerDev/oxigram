@@ -146,7 +146,7 @@ impl Server {
         // unfocused/occluded, leaving calls queued until the next user input.
         // A 400ms ticker keeps frames flowing so dispatch drains reliably.
         let wake = ctx.clone();
-        let mut flag_wake = flag.clone();
+        let flag_wake = flag.clone();
         let backlog_wake = backlog.clone();
         std::thread::Builder::new()
             .name("mcp-wake".into())

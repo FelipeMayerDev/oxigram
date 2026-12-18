@@ -10850,7 +10850,25 @@ fn bot_command_button(
     request: &mpsc::Sender<Request>,
 ) -> Option<String> {
     let button = if let Some(rect) = rect {
-        ui.put(rect, egui::Button::new(egui::RichText::new("/").size(19.0)))
+        // tdesktop `historyBotCommandStart` (chat/input_bot_command): a
+        // rounded square with a slash. The asset is not bundled, so paint it.
+        let colors = crate::theme::current(ui.ctx()).colors;
+        let response = ui.interact(rect, ui.make_persistent_id("composer-bot-commands"), egui::Sense::click());
+        let hovered = response.hovered();
+        if hovered {
+            ui.painter().circle_filled(rect.center(), rect.height() * 0.48, colors.dialogs_bg_over);
+        }
+        let color = if hovered { colors.menu_icon_fg_over } else { colors.menu_icon_fg };
+        let stroke = egui::Stroke::new(1.6, color);
+        let c = rect.center();
+        ui.painter().rect_stroke(
+            Rect::from_center_size(c, vec2(18.0, 18.0)),
+            4,
+            stroke,
+            egui::StrokeKind::Middle,
+        );
+        ui.painter().line_segment([c + vec2(2.2, -5.0), c + vec2(-2.2, 5.0)], stroke);
+        response
     } else {
         ui.add_sized(
             [34.0, 34.0],
@@ -20218,7 +20236,9 @@ impl CacheChat {
             {
                 let _ = self.request.send(Request::GroupMembers(peer));
             }
-            if dialog.bot && self.bot_commands_requested.insert(peer) {
+            if (dialog.bot || matches!(dialog.kind.as_str(), "group" | "supergroup"))
+                && self.bot_commands_requested.insert(peer)
+            {
                 let _ = self.request.send(Request::BotCommands(peer));
             }
         }
@@ -20581,8 +20601,7 @@ impl CacheChat {
         let mut pending_send = None;
         let mut sent_attachments = false;
         let mut pending_attachments = None;
-        let bot_chat = self.dialogs.iter().any(|dialog| dialog.id == peer && dialog.bot);
-        let mut selected_bot_command = None;
+        let mut selected_bot_command: Option<String> = None;
         ui.horizontal_centered(|ui| {
             let button_size = composer_height - 12.0;
             let (attach_rect, _) = ui.allocate_exact_size(
@@ -20659,17 +20678,9 @@ impl CacheChat {
                     ui.close();
                 }
             });
-            if bot_chat {
-                selected_bot_command = bot_command_button(
-                    ui,
-                    None,
-                    peer,
-                    self.bot_commands.get(&peer),
-                    &mut self.bot_commands_requested,
-                    &mut self.bot_commands_errors,
-                    &self.request,
-                );
-            }
+            // tdesktop shows the `/` button whenever the chat (or a bot in
+            // the group) has commands, just left of the emoji button.
+            let has_bot_commands = self.bot_commands.get(&peer).is_some_and(|c| !c.is_empty());
             let enabled = self.sending != Some(peer) && !voice_active;
             let show_schedule_button =
                 !draft.text.trim().is_empty() && queued_attachments.is_empty() && !editing;
@@ -20678,9 +20689,10 @@ impl CacheChat {
                 draft.text.chars().count() >= COMPOSER_COUNTER_VISIBLE_AT;
             let counter_width = if show_character_count { 68.0 } else { 0.0 };
             let counter_spacing = if show_character_count { 8.0 } else { 0.0 };
-            // Sticker, emoji and mic/send trail the editor.
+            // Emoji and mic/send trail the editor, as in tdesktop.
             let text_width = (ui.available_width()
-                - 3.0 * (button_size + ui.spacing().item_spacing.x)
+                - (2.0 + f32::from(u8::from(has_bot_commands)))
+                    * (button_size + ui.spacing().item_spacing.x)
                 - schedule_button_width
                 - 8.0
                 - counter_width
@@ -20782,11 +20794,6 @@ impl CacheChat {
                 draft.consume_typed_emoji();
             } else {
                 draft.selection = cursor;
-            }
-
-            if let Some(command) = selected_bot_command.take() {
-                insert_bot_command(draft, &command);
-                refocus_editor = true;
             }
 
             if show_character_count {
@@ -21046,25 +21053,30 @@ impl CacheChat {
                 );
                 schedule_clicked = can_schedule && schedule.clicked();
             }
-            // tdesktop keeps a dedicated sticker button beside the emoji one;
-            // it opens the picker straight on the stickers tab.
-            let (sticker_rect, _) =
-                ui.allocate_exact_size(vec2(button_size, button_size), egui::Sense::hover());
-            let sticker_button = appearance::on_hover_text(
-                icon_button(
+            if has_bot_commands {
+                let (commands_rect, _) =
+                    ui.allocate_exact_size(vec2(button_size, button_size), egui::Sense::hover());
+                selected_bot_command = bot_command_button(
                     ui,
-                    Rect::from_center_size(sticker_rect.center(), vec2(36.0, 36.0)),
-                    "composer-stickers",
-                    Icon::Sticker,
-                    theme.colors.menu_icon_fg,
-                    self.sending != Some(peer) && !voice_active,
-                ),
-                "Stickers e GIFs",
-            );
-            if sticker_button.clicked() {
-                self.picker.tab = PickerTab::Stickers;
-                self.picker.open(self.connected && send_as_ready, &self.request);
-                egui::Popup::open_id(ui.ctx(), ui.make_persistent_id("composer-picker"));
+                    Some(Rect::from_center_size(commands_rect.center(), vec2(36.0, 36.0))),
+                    peer,
+                    self.bot_commands.get(&peer),
+                    &mut self.bot_commands_requested,
+                    &mut self.bot_commands_errors,
+                    &self.request,
+                );
+                if let Some(command) = selected_bot_command.take() {
+                    insert_bot_command(draft, &command);
+                    let editor = output.response.id;
+                    let mut state =
+                        egui::TextEdit::load_state(ui.ctx(), editor).unwrap_or_default();
+                    state.cursor.set_char_range(Some(egui::text::CCursorRange::two(
+                        egui::text::CCursor::new(draft.selection.0),
+                        egui::text::CCursor::new(draft.selection.1),
+                    )));
+                    state.store(ui.ctx(), editor);
+                    ui.memory_mut(|memory| memory.request_focus(editor));
+                }
             }
             let (emoji_rect, _) =
                 ui.allocate_exact_size(vec2(button_size, button_size), egui::Sense::hover());
@@ -21620,7 +21632,9 @@ impl CacheChat {
             {
                 let _ = self.request.send(Request::GroupMembers(peer));
             }
-            if dialog.bot && self.bot_commands_requested.insert(peer) {
+            if (dialog.bot || matches!(dialog.kind.as_str(), "group" | "supergroup"))
+                && self.bot_commands_requested.insert(peer)
+            {
                 let _ = self.request.send(Request::BotCommands(peer));
             }
         }

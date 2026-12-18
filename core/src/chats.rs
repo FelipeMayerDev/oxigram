@@ -2129,20 +2129,51 @@ fn invite_link(invite: Option<tl::enums::ExportedChatInvite>) -> Option<String> 
 }
 
 /// Commands advertised by a bot in a private conversation.
+/// Commands for a bot chat, or for every bot in a group/supergroup (tdesktop
+/// shows its `/` button whenever the peer has any).
 pub async fn bot_commands(tg: &Telegram, peer_id: i64) -> Result<Vec<(String, String)>, UiError> {
+    use tl::enums::ChatFull;
     let handles = tg.handles().await?;
     let peer = resolve_peer(&handles, peer_id).await?;
-    let tl::enums::users::UserFull::Full(full) = handles.client.invoke(
-        &tl::functions::users::GetFullUser { id: (&peer).into() },
-    ).await?;
-    let tl::enums::UserFull::Full(user) = full.full_user;
-    let Some(tl::enums::BotInfo::Info(info)) = user.bot_info else {
-        return Ok(Vec::new());
+    let infos: Vec<tl::enums::BotInfo> = match peer.id.kind() {
+        PeerKind::User => {
+            let tl::enums::users::UserFull::Full(full) = handles.client.invoke(
+                &tl::functions::users::GetFullUser { id: (&peer).into() },
+            ).await?;
+            let tl::enums::UserFull::Full(user) = full.full_user;
+            user.bot_info.into_iter().collect()
+        }
+        PeerKind::Chat => {
+            let tl::enums::messages::ChatFull::Full(full) = handles.client.invoke(
+                &tl::functions::messages::GetFullChat { chat_id: peer.id.bare_id().unwrap_or_default() },
+            ).await?;
+            match full.full_chat {
+                ChatFull::Full(chat) => chat.bot_info.unwrap_or_default(),
+                ChatFull::ChannelFull(channel) => channel.bot_info,
+                _ => Vec::new(),
+            }
+        }
+        PeerKind::Channel => {
+            let tl::enums::messages::ChatFull::Full(full) = handles.client.invoke(
+                &tl::functions::channels::GetFullChannel { channel: (&peer).into() },
+            ).await?;
+            match full.full_chat {
+                ChatFull::Full(chat) => chat.bot_info.unwrap_or_default(),
+                ChatFull::ChannelFull(channel) => channel.bot_info,
+                _ => Vec::new(),
+            }
+        }
     };
-    Ok(info.commands.unwrap_or_default().into_iter().map(|command| {
-        let tl::enums::BotCommand::Command(command) = command;
-        (format!("/{}", command.command), command.description)
-    }).collect())
+    let mut commands = Vec::new();
+    for tl::enums::BotInfo::Info(info) in infos {
+        for tl::enums::BotCommand::Command(command) in info.commands.unwrap_or_default() {
+            let entry = (format!("/{}", command.command), command.description);
+            if !commands.contains(&entry) {
+                commands.push(entry);
+            }
+        }
+    }
+    Ok(commands)
 }
 
 pub async fn peer_info(tg: &Telegram, peer_id: i64) -> Result<PeerInfo, UiError> {

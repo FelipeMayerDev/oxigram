@@ -35388,6 +35388,15 @@ impl CacheChat {
         {
             ui.ctx().request_repaint_after(V2_ONLINES_REFRESH);
         }
+        // The member count in the subtitle comes from PeerInfo; ask once per chat
+        // (the v2 header does the same) instead of waiting for the info panel.
+        if self.connected
+            && let Some(dialog) = selected_dialog.as_ref()
+            && matches!(dialog.kind.as_str(), "group" | "supergroup" | "channel")
+            && self.peer_info_requested.insert(dialog.id)
+        {
+            let _ = self.request.send(Request::PeerInfo(dialog.id));
+        }
         self.request_peer_presence(selected_dialog.as_ref());
         let title = selected_dialog.as_ref().map_or("Rustgram", dialog_title);
         let status = if self.connected {

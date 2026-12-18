@@ -11970,6 +11970,10 @@ impl PickerState {
 pub struct CacheChat {
     mcp: Option<mcp::Server>,
     window_position_checked: bool,
+    /// Chat whose bot "Menu" command panel is open (tdesktop's bot menu).
+    bot_menu_peer: Option<i64>,
+    /// Command picked in that panel, sent on the next composer frame.
+    bot_menu_pick: Option<String>,
     /// Dialogs column width as a share of the window (tdesktop's ratio).
     sidebar_ratio: Option<f32>,
     sidebar_window_width: f32,
@@ -13043,6 +13047,8 @@ impl CacheChat {
         }
         let mut app = Self {
             window_position_checked: false,
+            bot_menu_peer: None,
+            bot_menu_pick: None,
             sidebar_ratio: None,
             sidebar_window_width: 0.0,
             mcp: mcp::autostart(ctx),
@@ -19268,6 +19274,97 @@ impl CacheChat {
         }
     }
 
+    /// tdesktop's bot menu: the command list docked above the composer, one
+    /// row per command (bot avatar, /command, description). A pick is sent
+    /// on the next composer frame; Esc or a click elsewhere closes it.
+    fn bot_menu_panel(&mut self, ctx: &egui::Context, peer: i64, composer: Rect) {
+        const ROW: f32 = 48.0;
+        let commands = self.bot_commands.get(&peer).cloned().unwrap_or_default();
+        let avatar = self
+            .dialogs
+            .iter()
+            .find(|dialog| dialog.id == peer)
+            .cloned()
+            .and_then(|dialog| self.request_avatar(&dialog).map(|avatar| (dialog, avatar)));
+        let title = self
+            .dialogs
+            .iter()
+            .find(|dialog| dialog.id == peer)
+            .map(|dialog| dialog_title(dialog).to_owned())
+            .unwrap_or_default();
+        let colors = crate::theme::current(ctx).colors;
+        let height = (commands.len() as f32 * ROW).min(ROW * 6.5);
+        let panel = Rect::from_min_max(
+            pos2(composer.left() - 8.0, composer.top() - 6.0 - height),
+            pos2(composer.right() + 8.0, composer.top() - 6.0),
+        );
+        let mut picked = None;
+        egui::Area::new(egui::Id::new(("bot-menu-panel", peer)))
+            .order(egui::Order::Foreground)
+            .fixed_pos(panel.min)
+            .show(ctx, |ui| {
+                ui.painter().rect_filled(panel, 0, colors.window_bg);
+                egui::ScrollArea::vertical()
+                    .max_height(height)
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        for (command, description) in &commands {
+                            let (rect, response) = ui.allocate_exact_size(
+                                vec2(panel.width(), ROW),
+                                egui::Sense::click(),
+                            );
+                            let painter = ui.painter_at(rect);
+                            if response.hovered() {
+                                painter.rect_filled(rect, 0, colors.dialogs_bg_over);
+                            }
+                            let center = pos2(rect.left() + 16.0 + 16.0, rect.center().y);
+                            match &avatar {
+                                Some((_, texture)) => egui::Image::new((texture.id(), vec2(32.0, 32.0)))
+                                    .corner_radius(16.0)
+                                    .paint_at(ui, Rect::from_center_size(center, vec2(32.0, 32.0))),
+                                None => appearance::draw_initials_avatar(&painter, center, 16.0, peer, &title),
+                            }
+                            let name = painter.layout_no_wrap(
+                                command.clone(),
+                                appearance::themed_font(ctx, appearance::STYLE_BODY_STRONG),
+                                colors.window_fg,
+                            );
+                            let name_width = name.size().x;
+                            let text_x = rect.left() + 64.0;
+                            painter.galley(
+                                pos2(text_x, rect.center().y - name.size().y * 0.5),
+                                name,
+                                colors.window_fg,
+                            );
+                            painter.text(
+                                pos2(text_x + name_width + 10.0, rect.center().y),
+                                Align2::LEFT_CENTER,
+                                description,
+                                appearance::themed_font(ctx, appearance::STYLE_BODY),
+                                colors.dialogs_text_fg,
+                            );
+                            if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                                picked = Some(command.clone());
+                            }
+                        }
+                    });
+            });
+        let clicked_outside = ctx.input(|input| {
+            input.pointer.any_click()
+                && input
+                    .pointer
+                    .interact_pos()
+                    .is_some_and(|pos| !panel.contains(pos) && !composer.contains(pos))
+        });
+        if picked.is_some() || clicked_outside || ctx.input(|input| input.key_pressed(egui::Key::Escape)) {
+            self.bot_menu_peer = None;
+        }
+        if let Some(command) = picked {
+            self.bot_menu_pick = Some(command);
+            ctx.request_repaint();
+        }
+    }
+
     /// Round "@" above the composer while the open chat has unread mentions;
     /// each press jumps to the next one.
     fn mention_button(&mut self, ctx: &egui::Context, history_rect: Rect) {
@@ -20702,8 +20799,50 @@ impl CacheChat {
         let mut sent_attachments = false;
         let mut pending_attachments = None;
         let mut selected_bot_command: Option<String> = None;
+        // tdesktop: a private bot chat with commands gets the blue "Menu"
+        // pill left of the attach button (and no "/" button on the right).
+        let bot_menu = self.dialogs.iter().any(|dialog| dialog.id == peer && dialog.bot)
+            && self.bot_commands.get(&peer).is_some_and(|commands| !commands.is_empty());
+        if !bot_menu && self.bot_menu_peer == Some(peer) {
+            self.bot_menu_peer = None;
+        }
+        let mut composer_row = Rect::NOTHING;
         ui.horizontal_centered(|ui| {
             let button_size = composer_height - 12.0;
+            composer_row = ui.max_rect();
+            // A command picked in the menu panel goes out right away, as in tdesktop.
+            let menu_pick = self.bot_menu_pick.take().filter(|_| bot_menu);
+            if let Some(command) = &menu_pick {
+                draft.text = command.clone();
+                draft.entities.clear();
+                let end = draft.text.chars().count();
+                draft.selection = (end, end);
+            }
+            if bot_menu {
+                let (rect, response) =
+                    ui.allocate_exact_size(vec2(62.0, button_size), egui::Sense::click());
+                let pill = Rect::from_center_size(rect.center(), vec2(58.0, 28.0));
+                ui.painter().rect_filled(
+                    pill,
+                    14,
+                    if response.hovered() {
+                        theme.colors.active_button_bg_over
+                    } else {
+                        theme.colors.window_bg_active
+                    },
+                );
+                ui.painter().text(
+                    pill.center(),
+                    Align2::CENTER_CENTER,
+                    "Menu",
+                    appearance::themed_font(ui.ctx(), appearance::STYLE_BODY_STRONG),
+                    Color32::WHITE,
+                );
+                if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                    self.bot_menu_peer =
+                        if self.bot_menu_peer == Some(peer) { None } else { Some(peer) };
+                }
+            }
             let (attach_rect, _) = ui.allocate_exact_size(
                 vec2(button_size, button_size),
                 egui::Sense::hover(),
@@ -20780,7 +20919,8 @@ impl CacheChat {
             });
             // tdesktop shows the `/` button whenever the chat (or a bot in
             // the group) has commands, just left of the emoji button.
-            let has_bot_commands = self.bot_commands.get(&peer).is_some_and(|c| !c.is_empty());
+            let has_bot_commands =
+                !bot_menu && self.bot_commands.get(&peer).is_some_and(|c| !c.is_empty());
             let enabled = self.sending != Some(peer) && !voice_active;
             let show_schedule_button =
                 !draft.text.trim().is_empty() && queued_attachments.is_empty() && !editing;
@@ -20793,6 +20933,7 @@ impl CacheChat {
             let text_width = (ui.available_width()
                 - (2.0 + f32::from(u8::from(has_bot_commands)))
                     * (button_size + ui.spacing().item_spacing.x)
+                - if bot_menu { 62.0 + ui.spacing().item_spacing.x } else { 0.0 }
                 - schedule_button_width
                 - 8.0
                 - counter_width
@@ -21304,7 +21445,7 @@ impl CacheChat {
                 false
             } else {
                 let send = crate::widgets::send_button(ui, button, Icon::Send, ready);
-                ready && (send || send_shortcut)
+                ready && (send || send_shortcut || menu_pick.is_some())
             };
             if clicked {
                 // Toolbar entities and input replacements ride the wire as
@@ -21413,6 +21554,9 @@ impl CacheChat {
                 self.send_silent = !self.send_silent;
             }
         });
+        if bot_menu && self.bot_menu_peer == Some(peer) && composer_row.is_positive() {
+            self.bot_menu_panel(ui.ctx(), peer, composer_row);
+        }
         if let Some(error) = pasted_image_error {
             self.notify(format!("Não foi possível anexar a imagem colada: {error}"));
         }

@@ -2,7 +2,8 @@
 # Run from the repository root after RUSTGRAM_PACKAGE=1 cargo build --release
 # --locked --manifest-path experimental/egui-chat/Cargo.toml on Arch x86_64.
 set -euo pipefail
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' experimental/egui-chat/Cargo.toml)
+version=$(sed -n '/^\[package\]$/,/^\[/s/^version = "\(.*\)"/\1/p' experimental/egui-chat/Cargo.toml)
+[[ -n "$version" && "$version" != *$'\n'* ]] || { echo "Invalid package version" >&2; exit 1; }
 out="$PWD/target/v$version"
 mkdir -p "$out"
 app=$(mktemp -d "$out/Rustgram.XXXXXXXX.AppDir")

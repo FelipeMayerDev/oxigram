@@ -19950,11 +19950,8 @@ impl CacheChat {
             if player.tick(ctx).is_err() {
                 self.failed_clip = Some(*key);
                 self.stash_playing_poster();
-            } else if player.ended()
-                && viewer != Some(*key)
-                && crate::theme::is_visual_v2(ctx)
-            {
-                // Web A: inline videos loop while visible.
+            } else if player.ended() && viewer != Some(*key) {
+                // tdesktop and Web A: autoplaying inline videos loop while visible.
                 player.restart();
                 ctx.request_repaint();
             }
@@ -37166,36 +37163,16 @@ impl CacheChat {
                         .as_mut()
                         .filter(|(playing, _)| *playing == key)
                         .map(|(_, playback)| playback);
-                    if crate::theme::is_visual_v2(ui.ctx()) {
-                        draw_inline_video_v2(
-                            ui,
-                            media_rect,
-                            row.duration,
-                            playback.as_deref(),
-                            self.download_progress.contains_key(&key),
-                        );
-                    } else if let Some(action) = draw_video_controls(
+                    // tdesktop (classic and Web alike): an autoplaying inline
+                    // video only shows the remaining-time + muted pill; a click
+                    // opens the media viewer, which carries the controls.
+                    draw_inline_video_v2(
                         ui,
                         media_rect,
-                        key,
                         row.duration,
-                        playback,
-                        &mut self.video_speed,
-                        &mut self.video_muted,
-                        &mut self.video_volume,
-                        false,
-                    ) {
-                        match action {
-                            VideoAction::Start => self.manual_clip = Some(key),
-                            // Fullscreen is the media viewer: it carries the
-                            // bottom controller, keyboard navigation and Esc.
-                            VideoAction::Fullscreen => {
-                                self.viewer_transition_at = None;
-                                self.viewer_closing_at = None;
-                                self.media_viewer = Some(key);
-                            }
-                        }
-                    }
+                        playback.as_deref(),
+                        self.download_progress.contains_key(&key),
+                    );
                 }
                 #[cfg(any(target_os = "linux", target_os = "windows"))]
                 if matches!(row.kind.as_str(), "voice" | "audio") && row.playable {

@@ -417,13 +417,6 @@ pub fn peer_avatar_gradient(colors: &Palette, id: i64) -> (Color32, Color32) {
     (colors.peer_userpic_bg[index], colors.peer_userpic_bg2[index])
 }
 
-/// `peer_name_color` for a sender known only by name: dialog rows carry no sender id.
-pub fn sender_name_color(colors: &Palette, name: &str) -> Color32 {
-    colors.peer_name_fg[peer_color_index(name.bytes().fold(0_i64, |hash, byte| {
-        (hash * 31 + i64::from(byte)) % 1_000_003
-    }))]
-}
-
 fn peer_color_index(id: i64) -> usize {
     let raw = if id < -1_000_000_000_000 {
         id.unsigned_abs() - 1_000_000_000_000

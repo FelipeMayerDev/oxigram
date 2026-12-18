@@ -2351,18 +2351,20 @@ impl Bubble {
         // classic and Web A layouts alike.
         // Voice rides the media overlay too: tdesktop paints the duration
         // (with the unplayed dot) inside the waveform row, no meta strip.
+        // A caption takes the time at its end instead, like a text message.
         let overlay_time = bare_sticker
             || voice_message.is_some()
             || (has_media
                 && !standalone_media
                 && !is_sticker
+                && body.is_none()
                 && preview.is_empty()
                 && document_card.is_none()
                 && special_media_card.is_none()
                 && poll_card.is_none());
 
         // Inline time if single-line body (or last line of multi-line body) has room on the right.
-        let (inline_time, inline_width) = if !has_media
+        let (inline_time, inline_width) = if (!has_media || (body.is_some() && !is_sticker))
             && document_card.is_none()
             && special_media_card.is_none()
             && poll_card.is_none()
@@ -2971,15 +2973,6 @@ impl Bubble {
     /// Web A / tdesktop: the dark rounded pill over the bottom-right corner of
     /// `area` that wraps the whole meta (views, "editada", time, ticks).
     /// Returns the comments chip and the failed-send retry rect.
-    /// tdesktop paints the timestamp over media only while the pointer is on it.
-    fn media_hovered(ui: &Ui, area: Rect) -> bool {
-        ui.input(|input| {
-            input
-                .pointer
-                .interact_pos()
-                .is_some_and(|pointer| area.contains(pointer))
-        })
-    }
 
     fn paint_media_time_pill(
         &self,
@@ -3287,10 +3280,9 @@ impl Bubble {
                     .corner_radius(corners)
                     .paint_at(ui, rect);
             }
-            if Self::media_hovered(ui, rect) {
-                (comments_chip, retry_rect) =
-                    self.paint_media_time_pill(ui, rect, row, read_outbox, theme);
-            }
+            // tdesktop keeps the media time pill visible, not hover-only.
+            (comments_chip, retry_rect) =
+                self.paint_media_time_pill(ui, rect, row, read_outbox, theme);
         } else {
             let bare_sticker = !is_v2 && row.kind == "sticker" && self.body.is_none();
             if is_v2 && !bare_sticker {
@@ -3500,7 +3492,7 @@ impl Bubble {
                         theme,
                     );
                     media_rect = Some(area);
-        if self.overlay_time && Self::media_hovered(ui, area) {
+        if self.overlay_time {
             (comments_chip, retry_rect) =
                 self.paint_media_time_pill(ui, area, row, read_outbox, theme);
         }
@@ -5551,9 +5543,8 @@ mod tests {
             r.fill == theme::DEFAULT_THEME.colors.msg_service_bg
                 && r.corner_radius == CornerRadius::same(12)
         }));
-        // The media timestamp pill is hover-only now: without a pointer over
-        // the media, no translucent black pill is painted.
-        assert!(!v1_rects.iter().any(|r| {
+        // tdesktop keeps the media timestamp pill visible without hover.
+        assert!(v1_rects.iter().any(|r| {
             r.fill == Color32::from_rgba_unmultiplied(0, 0, 0, 128)
         }));
         // Classic v1 never draws a full-row selection band spanning history.width().
@@ -5600,8 +5591,8 @@ mod tests {
             r.fill == Color32::from_rgba_unmultiplied_const(0x2A, 0x2A, 0x2A, 0xCC)
                 && r.corner_radius == CornerRadius::same(13)
         }));
-        // Media time overlay #00000059 is hover-only; no pointer here.
-        assert!(!v2_rects.iter().any(|r| {
+        // Media time overlay #00000059 stays visible without hover.
+        assert!(v2_rects.iter().any(|r| {
             r.fill == Color32::from_rgba_unmultiplied_const(0, 0, 0, 0x59)
         }));
         // Full-row selection highlight spanning full history width with rgba(119,48,144,0.40).

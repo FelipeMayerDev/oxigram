@@ -2408,9 +2408,10 @@ fn member_can_pin_messages(
         && !has_banned_right(defaults, now, |rights| rights.pin_messages)
 }
 
-/// Online member count shown by Telegram Desktop in a small group or
-/// megagroup. `None` means the member list is unavailable/too large, or that
-/// its only online member is the account itself.
+/// Members other than the account itself that are online right now, as
+/// Telegram Desktop counts them for a small group or megagroup header. The
+/// account counts too only while the client is active, so the UI adds it.
+/// `None` when nobody else is online or the list is unavailable/too large.
 pub async fn desktop_group_onlines(
     tg: &Telegram,
     peer_id: i64,
@@ -2440,12 +2441,9 @@ pub async fn desktop_group_onlines(
         let tl::enums::ChatFull::ChannelFull(full) = full.full_chat else {
             return Ok(None);
         };
-        // tdesktop's "N online" is the server-computed online_count from the
-        // full channel info; participant statuses arrive stale, so counting
-        // them here drifts from the official client. Shown raw like tdesktop.
-        if let Some(online) = full.online_count.filter(|count| *count > 0) {
-            return Ok(Some(online));
-        }
+        // tdesktop (TopBarWidget::updateOnlineDisplay) never shows the
+        // server's online_count/getOnlines figure in the header: it counts
+        // the recent participants whose status is online right now.
         if !full.can_view_participants
             || full
                 .participants_count
@@ -2465,8 +2463,7 @@ pub async fn desktop_group_onlines(
     }
 
     let now = unix_timestamp();
-    let mut online = 0_i32;
-    let mut self_online = false;
+    let mut others = 0_i32;
     let mut fetched = 0;
     loop {
         let participant = match participants.next().await {
@@ -2475,27 +2472,24 @@ pub async fn desktop_group_onlines(
             Err(_) => return Ok(None),
         };
         fetched += 1;
-        if let tl::enums::UserStatus::Online(status) = participant.user.status()
+        if !participant.user.is_self()
+            && let tl::enums::UserStatus::Online(status) = participant.user.status()
             && presence_is_active(status.expires, now)
         {
-            online += 1;
-            self_online |= participant.user.is_self();
+            others += 1;
         }
     }
     if fetched != total {
         return Ok(None);
     }
 
-    Ok(desktop_online_display_count(online, self_online))
+    Ok((others > 0).then_some(others))
 }
 
 fn presence_is_active(expires: i32, now: i64) -> bool {
     i64::from(expires) > now
 }
 
-fn desktop_online_display_count(online: i32, self_online: bool) -> Option<i32> {
-    (online > 0 && !(online == 1 && self_online)).then_some(online)
-}
 
 /// Profile details that only some kinds of chat have.
 #[derive(Default)]
@@ -2532,19 +2526,7 @@ fn path_string(path: PathBuf) -> String {
 
 #[cfg(test)]
 mod desktop_presence_tests {
-    use super::{desktop_online_display_count, presence_is_active};
-
-    #[test]
-    fn desktop_count_hides_empty_and_self_only() {
-        assert_eq!(desktop_online_display_count(0, false), None);
-        assert_eq!(desktop_online_display_count(1, true), None);
-    }
-
-    #[test]
-    fn desktop_count_includes_self_when_another_member_is_online() {
-        assert_eq!(desktop_online_display_count(2, true), Some(2));
-        assert_eq!(desktop_online_display_count(1, false), Some(1));
-    }
+    use super::presence_is_active;
 
     #[test]
     fn only_unexpired_online_statuses_are_active() {

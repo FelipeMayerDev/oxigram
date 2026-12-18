@@ -12401,6 +12401,7 @@ pub struct CacheChat {
     emoji_skin_tone: u8,
     picker_fixture_popup: bool,
     media_viewer: Option<MediaKey>,
+    window_focused: bool,
     /// tdesktop's viewer covers the whole monitor: the window goes
     /// fullscreen while it is open; holds the state to restore.
     viewer_fullscreen_restore: Option<bool>,
@@ -13126,6 +13127,7 @@ impl CacheChat {
         }
         let mut app = Self {
             viewer_fullscreen_restore: None,
+            window_focused: true,
             window_position_checked: false,
             bot_menu_peer: None,
             bot_menu_pick: None,
@@ -15325,6 +15327,17 @@ impl CacheChat {
             self.pending = false;
         }
         self.navigate_to_message(result.message.peer_id, result.message.id, ctx);
+    }
+
+    /// tdesktop's header count: the other online members plus the account
+    /// itself while this window is active (tdesktop only marks itself online
+    /// while in use); hidden when nobody else is online.
+    fn online_count(&self, peer: i64) -> Option<i32> {
+        self.peer_onlines
+            .get(&peer)
+            .copied()
+            .flatten()
+            .map(|others| others + i32::from(self.window_focused))
     }
 
     fn filter(&mut self) {
@@ -34017,7 +34030,7 @@ impl CacheChat {
                             info.and_then(|info| info.members),
                             selected_dialog
                                 .as_ref()
-                                .and_then(|row| self.peer_onlines.get(&row.id).copied().flatten()),
+                                .and_then(|row| self.online_count(row.id)),
                         )
                     }
                     Some("bot") => "Bot".to_owned(),
@@ -34921,7 +34934,7 @@ impl CacheChat {
             .unwrap_or_default();
         let peer_info_members = self.peer_info.get(&dialog.id).and_then(|info| info.members);
         let peer_info_online = dialog_has_group_members(&dialog, self.peer_info.get(&dialog.id))
-            .then(|| self.peer_onlines.get(&dialog.id).copied().flatten())
+            .then(|| self.online_count(dialog.id))
             .flatten();
         let peer_info_channel = self
             .peer_info
@@ -35374,7 +35387,7 @@ impl CacheChat {
                     .unwrap_or_default();
                 let peer_info_members = self.peer_info.get(&dialog.id).and_then(|info| info.members);
                 let peer_info_online = dialog_has_group_members(&dialog, self.peer_info.get(&dialog.id))
-                    .then(|| self.peer_onlines.get(&dialog.id).copied().flatten())
+                    .then(|| self.online_count(dialog.id))
                     .flatten();
                 let peer_info_invite_link = self
                     .peer_info
@@ -35774,7 +35787,7 @@ impl CacheChat {
                             info.and_then(|info| info.members),
                             selected_dialog
                                 .as_ref()
-                                .and_then(|row| self.peer_onlines.get(&row.id).copied().flatten()),
+                                .and_then(|row| self.online_count(row.id)),
                         )
                     }
                     Some("bot") => "Bot".to_owned(),
@@ -39167,6 +39180,7 @@ impl CacheChat {
 
 impl eframe::App for CacheChat {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        self.window_focused = ctx.input(|input| input.viewport().focused).unwrap_or(true);
         match (self.media_viewer.is_some(), self.viewer_fullscreen_restore) {
             (true, None) => {
                 let was = ctx.input(|input| input.viewport().fullscreen).unwrap_or(false);

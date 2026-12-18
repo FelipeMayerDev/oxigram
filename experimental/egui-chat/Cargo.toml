@@ -22,7 +22,10 @@ serde_json = "1"
 schemars = "1.2"
 getrandom = "0.4"
 base64 = "0.22"
-eframe = { version = "0.37", default-features = false, features = ["glow", "wayland", "x11", "default_fonts", "clipboard", "links", "persistence"] }
+eframe = { version = "0.37", default-features = false, features = ["glow", "wayland", "x11", "default_fonts", "links", "persistence"] }
+# Keep clipboard support through arboard. A second wl_data_device from
+# smithay-clipboard intercepts file drags on Hyprland before our receiver.
+egui-winit = { version = "0.37", default-features = false, features = ["arboard"] }
 raw-window-handle = "0.6"
 egui = { version = "0.37", default-features = false, features = ["monochrome_emoji_fonts"] }
 epaint = { version = "0.37", default-features = false, features = ["color_fonts"] }
@@ -79,3 +82,10 @@ windows = { version = "0.62", features = [
     "Win32_System_Registry",
 ] }
 windows-core = "0.62"
+
+[target.'cfg(target_os = "linux")'.dependencies.wayland-client]
+version = "0.31"
+features = ["system"]
+
+[target.'cfg(target_os = "linux")'.dependencies.url]
+version = "2"

@@ -1,3 +1,5 @@
+#[cfg(target_os="linux")]
+mod wayland_drop;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -120,6 +122,23 @@ fn format_cache_size(bytes: u64) -> String {
     } else {
         format!("{value:.1} {}", UNITS[unit])
     }
+}
+
+fn drop_split(chat: Rect) -> f32 {
+    chat.top() + chat.height() * 0.30
+}
+
+fn drop_as_document(chat: Rect, pos: Option<Pos2>, media: bool) -> bool {
+    !media || pos.is_some_and(|p| p.y < drop_split(chat))
+}
+
+#[test]
+fn chat_drop_targets() {
+    let chat = Rect::from_min_size(pos2(300.0, 50.0), vec2(500.0, 1000.0));
+    assert!(drop_as_document(chat, Some(pos2(400.0, 349.0)), true));
+    assert!(!drop_as_document(chat, Some(pos2(400.0, 350.0)), true));
+    assert!(drop_as_document(chat, Some(pos2(400.0, 900.0)), false));
+    assert!(!drop_as_document(chat, None, true));
 }
 
 fn attachment_is_photo(path: &Path) -> bool {
@@ -12789,6 +12808,10 @@ pub struct CacheChat {
     tray_initialized: bool,
     tray: Option<crate::tray::Controller>,
     wayland_backend: bool,
+    #[cfg(target_os = "linux")]
+    file_receiver: std::sync::OnceLock<Option<wayland_drop::Receiver>>,
+    drag_position: Option<Pos2>,
+    drag_files: Vec<PathBuf>,
     all_notifications_muted: bool,
     quit_requested: bool,
 }
@@ -13893,6 +13916,10 @@ impl CacheChat {
             tray_initialized: false,
             tray: None,
             wayland_backend: false,
+            #[cfg(target_os = "linux")]
+            file_receiver: Default::default(),
+            drag_position: None,
+            drag_files: Vec::new(),
             all_notifications_muted: preferences.mute_all,
             quit_requested: false,
         };
@@ -20766,7 +20793,78 @@ impl CacheChat {
         (selected_id, true)
     }
 
-    fn composer(&mut self, ui: &mut Ui) {
+    fn file_drop(&mut self, ui: &Ui, peer: i64, chat: Rect) {
+        let (hover, native_pos, mut files) = ui.input(|i| {
+            let hover = &i.raw.hovered_files;
+            let media = hover.iter().all(|f| f.path.as_deref().is_none_or(attachment_is_media));
+            let files = i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect::<Vec<_>>();
+            ((!hover.is_empty()).then_some(media), i.pointer.latest_pos(), files)
+        });
+        files.append(&mut self.drag_files);
+        let pos = self.drag_position.or(native_pos);
+        if !files.is_empty() {
+            if pos.is_some_and(|p| !chat.contains(p)) {
+                return;
+            }
+            files.retain(|path| path.is_file());
+            if files.is_empty() {
+                return;
+            }
+            let document = drop_as_document(chat, pos, files.iter().all(|p| attachment_is_media(p)));
+            let fresh = !self.attachments.contains_key(&peer);
+            self.queue_attachments(peer, files);
+            if fresh && let Some(options) = self.attachment_options.get_mut(&peer) {
+                options.send_as_document = document;
+            }
+            return;
+        }
+        let Some(media) = hover.or(self.drag_position.map(|_| true)) else { return };
+        if self.attachments.contains_key(&peer) {
+            return;
+        }
+        let colors = crate::theme::current(ui.ctx()).colors;
+        let painter = ui.ctx().layer_painter(egui::LayerId::new(
+            egui::Order::Foreground, egui::Id::unique("chat-file-drop"),
+        )).with_clip_rect(chat);
+        let split = drop_split(chat);
+        for doc in [true, false] {
+            if !doc && !media {
+                break;
+            }
+            let mut rect = chat;
+            if media {
+                if doc {
+                    rect.max.y = split;
+                } else {
+                    rect.min.y = split;
+                }
+            }
+            let active = pos.is_some_and(|p| chat.contains(p) && drop_as_document(chat, pos, media) == doc);
+            let fg = if active { colors.window_active_text_fg } else { colors.menu_icon_fg };
+            let (icon, title, hint) = if doc {
+                (Icon::File, "Solte arquivos aqui", "para enviar como documentos")
+            } else {
+                (Icon::Photo, "Solte fotos e vídeos", "para enviar como mídia")
+            };
+            let rect = rect.shrink(9.0);
+            let center = rect.center();
+            let scale = (rect.width() / 240.0).min(rect.height() / 140.0).clamp(0.4, 1.0);
+            painter.rect_filled(rect, 9.0, colors.window_bg);
+            crate::icons::draw(&painter, center - vec2(0.0, 39.0 * scale), icon, 42.0 * scale, fg);
+            painter.text(center + vec2(0.0, 12.0 * scale), Align2::CENTER_CENTER, title, FontId::proportional(23.0 * scale), fg);
+            painter.text(center + vec2(0.0, 48.0 * scale), Align2::CENTER_CENTER, hint, FontId::proportional(16.0 * scale), fg);
+        }
+    }
+
+    fn composer(&mut self, ui: &mut Ui, chat: Rect) {
+        if let Some(peer) = self.peer
+            && self.dialogs.iter().any(|d| d.id == peer && d.can_send_media)
+            && !matches!(self.composing, Some((_, true)))
+            && self.sending != Some(peer)
+            && !self.voice.as_ref().is_some_and(|voice| voice.peer == peer)
+        {
+            self.file_drop(ui, peer, chat);
+        }
         if crate::theme::is_visual_v2(ui.ctx()) {
             self.composer_v2(ui);
             return;
@@ -21145,35 +21243,6 @@ impl CacheChat {
                     }
                 }
                 Err(error) => pasted_image_error = Some(error),
-            }
-        }
-        if can_attach {
-            let dropped = ui.input(|input| {
-                input
-                    .raw
-                    .dropped_files
-                    .iter()
-                    .map(|file| file.path().to_path_buf())
-                    .filter(|path| path.is_file())
-                    .collect::<Vec<_>>()
-            });
-            if !dropped.is_empty() {
-                attachment_queue_full =
-                    Self::append_attachments(self.attachments.entry(peer).or_default(), dropped);
-                if let Some(queue) = self
-                    .attachments
-                    .get(&peer)
-                    .filter(|queue| !queue.is_empty())
-                {
-                    sync_attachment_captions(
-                        self.attachment_captions.entry(peer).or_default(),
-                        queue,
-                    );
-                    clamp_attachment_options(
-                        self.attachment_options.entry(peer).or_default(),
-                        queue,
-                    );
-                }
             }
         }
         let queued_attachments = self.attachments.get(&peer).cloned().unwrap_or_default();
@@ -21980,23 +22049,6 @@ impl CacheChat {
             .filter(|(_, editing)| !editing)
             .map(|(id, _)| id);
         // tdesktop's drag hint: files over the window highlight the composer.
-        if can_attach && ui.input(|input| !input.raw.hovered_files.is_empty()) {
-            let rect = ui.min_rect();
-            ui.painter().rect_filled(rect, 9.0, Color32::from_black_alpha(110));
-            ui.painter().rect_stroke(
-                rect,
-                9.0,
-                egui::Stroke::new(1.6, theme.colors.window_active_text_fg),
-                egui::StrokeKind::Outside,
-            );
-            ui.painter().text(
-                rect.center(),
-                Align2::CENTER_CENTER,
-                "Solte para anexar",
-                FontId::proportional(15.0),
-                theme.colors.window_fg,
-            );
-        }
         self.send_files_box(ui.ctx(), peer, send_as_id, reply_to, can_attach);
         self.cleanup_pasted_files(peer);
         self.poll_composer_window(ui.ctx(), peer, reply_to, send_as_id, send_as_ready);
@@ -22573,35 +22625,6 @@ impl CacheChat {
                     }
                 }
                 Err(error) => pasted_image_error = Some(error),
-            }
-        }
-        if can_attach {
-            let dropped = ui.input(|input| {
-                input
-                    .raw
-                    .dropped_files
-                    .iter()
-                    .map(|file| file.path().to_path_buf())
-                    .filter(|path| path.is_file())
-                    .collect::<Vec<_>>()
-            });
-            if !dropped.is_empty() {
-                attachment_queue_full =
-                    Self::append_attachments(self.attachments.entry(peer).or_default(), dropped);
-                if let Some(queue) = self
-                    .attachments
-                    .get(&peer)
-                    .filter(|queue| !queue.is_empty())
-                {
-                    sync_attachment_captions(
-                        self.attachment_captions.entry(peer).or_default(),
-                        queue,
-                    );
-                    clamp_attachment_options(
-                        self.attachment_options.entry(peer).or_default(),
-                        queue,
-                    );
-                }
             }
         }
         let queued_attachments = self.attachments.get(&peer).cloned().unwrap_or_default();
@@ -23364,23 +23387,6 @@ impl CacheChat {
             .composing
             .filter(|(_, editing)| !editing)
             .map(|(id, _)| id);
-        if can_attach && ui.input(|input| !input.raw.hovered_files.is_empty()) {
-            ui.painter()
-                .rect_filled(pill_rect, radius, Color32::from_black_alpha(110));
-            ui.painter().rect_stroke(
-                pill_rect,
-                radius,
-                egui::Stroke::new(1.6, colors.window_active_text_fg),
-                egui::StrokeKind::Outside,
-            );
-            ui.painter().text(
-                pill_rect.center(),
-                Align2::CENTER_CENTER,
-                "Solte para anexar",
-                appearance::themed_font(ui.ctx(), appearance::STYLE_BODY_STRONG),
-                colors.window_fg,
-            );
-        }
         self.send_files_box(ui.ctx(), peer, send_as_id, reply_to, can_attach);
         self.cleanup_pasted_files(peer);
         self.poll_composer_window(ui.ctx(), peer, reply_to, send_as_id, send_as_ready);
@@ -23433,7 +23439,7 @@ impl CacheChat {
         let mut add_more = false;
         let mut cancel = false;
 
-        egui::Modal::new(egui::Id::new(("send-files-box", peer)))
+        let modal = egui::Modal::new(egui::Id::new(("send-files-box", peer)))
             .frame(
                 egui::Frame::popup(&ctx.global_style())
                     .fill(theme.colors.window_bg)
@@ -23445,7 +23451,7 @@ impl CacheChat {
             .show(ctx, |ui| {
                 // tdesktop's SendFilesBox: a narrow box titled by the media
                 // type, with the album options under a kebab menu.
-                ui.set_width(380.0);
+                ui.set_width((ctx.content_rect().width() - 48.0).clamp(180.0, 370.0));
                 let all_photos = paths.iter().all(|path| attachment_is_photo(path));
                 let all_media = paths.iter().all(|path| {
                     attachment_is_photo(path) || attachment_is_video(path)
@@ -23586,7 +23592,7 @@ impl CacheChat {
                                         }
                                         let mut play_rect = None;
                                         if attachment_is_video(path) {
-                                            let center = tile_rect.center() - vec2(0.0, 11.0);
+                                            let center = tile_rect.center();
                                             painter.circle_filled(center, 21.0, Color32::from_black_alpha(150));
                                             painter.add(egui::Shape::convex_polygon(
                                                 vec![
@@ -23599,41 +23605,43 @@ impl CacheChat {
                                             ));
                                             play_rect = Some(Rect::from_center_size(center, vec2(48.0, 48.0)));
                                         }
-                                        painter.rect_filled(
-                                            Rect::from_min_max(
-                                                pos2(tile_rect.left(), tile_rect.bottom() - 38.0),
-                                                tile_rect.max,
-                                            ),
-                                            egui::CornerRadius {
-                                                nw: 0,
-                                                ne: 0,
-                                                sw: 10,
-                                                se: 10,
-                                            },
-                                            Color32::from_black_alpha(150),
-                                        );
-                                        let name = path
-                                            .file_name()
-                                            .map(|name| name.to_string_lossy())
-                                            .unwrap_or_else(|| "arquivo".into());
-                                        painter.text(
-                                            pos2(tile_rect.left() + 10.0, tile_rect.bottom() - 26.0),
-                                            Align2::LEFT_CENTER,
-                                            name,
-                                            FontId::proportional(13.0),
-                                            Color32::WHITE,
-                                        );
-                                        let details = path.metadata().ok().map_or_else(
-                                            || "Arquivo".to_owned(),
-                                            |metadata| format_cache_size(metadata.len()),
-                                        );
-                                        painter.text(
-                                            pos2(tile_rect.left() + 10.0, tile_rect.bottom() - 9.0),
-                                            Align2::LEFT_CENTER,
-                                            details,
-                                            FontId::proportional(10.0),
-                                            Color32::from_white_alpha(205),
-                                        );
+                                        if paths.len() > 1 || !has_media || options.send_as_document {
+                                            painter.rect_filled(
+                                                Rect::from_min_max(
+                                                    pos2(tile_rect.left(), tile_rect.bottom() - 38.0),
+                                                    tile_rect.max,
+                                                ),
+                                                egui::CornerRadius {
+                                                    nw: 0,
+                                                    ne: 0,
+                                                    sw: 10,
+                                                    se: 10,
+                                                },
+                                                Color32::from_black_alpha(150),
+                                            );
+                                            let name = path
+                                                .file_name()
+                                                .map(|name| name.to_string_lossy())
+                                                .unwrap_or_else(|| "arquivo".into());
+                                            painter.text(
+                                                pos2(tile_rect.left() + 10.0, tile_rect.bottom() - 26.0),
+                                                Align2::LEFT_CENTER,
+                                                name,
+                                                FontId::proportional(13.0),
+                                                Color32::WHITE,
+                                            );
+                                            let details = path.metadata().ok().map_or_else(
+                                                || "Arquivo".to_owned(),
+                                                |metadata| format_cache_size(metadata.len()),
+                                            );
+                                            painter.text(
+                                                pos2(tile_rect.left() + 10.0, tile_rect.bottom() - 9.0),
+                                                Align2::LEFT_CENTER,
+                                                details,
+                                                FontId::proportional(10.0),
+                                                Color32::from_white_alpha(205),
+                                            );
+                                        }
                                         painter.rect_stroke(
                                             tile_rect,
                                             10.0,
@@ -23677,6 +23685,9 @@ impl CacheChat {
                                             {
                                                 remove = Some(index);
                                             }
+                                            if paths.len() == 1 {
+                                                return;
+                                            }
                                             if ui
                                                 .put(
                                                     up_rect,
@@ -23716,7 +23727,16 @@ impl CacheChat {
                     });
 
                 ui.add_space(8.0);
-                ui.label("Legenda");
+                ui.add_space(6.0);
+                ui.add_enabled_ui(!sending, |ui| ui.horizontal(|ui| {
+                    if has_media {
+                        ui.checkbox(&mut options.send_as_document, "Enviar como documento")
+                            .on_hover_text("Envia fotos e vídeos como arquivos");
+                    }
+                }));
+
+                ui.add_space(8.0);
+                ui.colored_label(theme.colors.window_active_text_fg, "Legenda");
                 ui.add_enabled_ui(!sending, |ui| ui.horizontal(|ui| {
                     let caption_width = (ui.available_width() - 32.0).max(120.0);
                     let caption_id = ui.make_persistent_id(("attachment-caption-text", peer));
@@ -23778,14 +23798,6 @@ impl CacheChat {
                         });
                 }));
 
-                ui.add_space(6.0);
-                ui.add_enabled_ui(!sending, |ui| ui.horizontal(|ui| {
-                    if has_media {
-                        ui.checkbox(&mut options.send_as_document, "Enviar como documento")
-                            .on_hover_text("Envia fotos e vídeos como arquivos");
-                    }
-                }));
-
                 if video_metadata_unavailable {
                     ui.add_space(8.0);
                     let probe_failed = paths.iter().any(|path| {
@@ -23834,6 +23846,7 @@ impl CacheChat {
                 });
             });
 
+        cancel |= modal.should_close();
         if let Some(path) = play_video
             && let Err(error) = open_local_attachment(&path)
         {
@@ -36434,6 +36447,7 @@ impl CacheChat {
         if let Some(error) = &self.error {
             ui.colored_label(Color32::LIGHT_RED, error);
         }
+        let drop_rect = ui.available_rect_before_wrap();
         if let Some(peer) = self.peer {
             if is_v2 {
                 let v2 = crate::visual_v2::WebV2Metrics::from_theme(&theme);
@@ -36459,7 +36473,7 @@ impl CacheChat {
                             if selecting {
                                 self.selection_bar(ui);
                             } else {
-                                self.composer(ui);
+                                self.composer(ui, drop_rect);
                             }
                         });
                 } else {
@@ -36524,7 +36538,7 @@ impl CacheChat {
                         if selecting {
                             self.selection_bar(ui);
                         } else {
-                            self.composer(ui);
+                            self.composer(ui, drop_rect);
                         }
                     });
             }
@@ -39517,6 +39531,13 @@ impl eframe::App for CacheChat {
         self.wayland_backend = frame
             .display_handle()
             .is_ok_and(|handle| matches!(handle.as_raw(), RawDisplayHandle::Wayland(_)));
+        #[cfg(target_os = "linux")]
+        if self.wayland_backend {
+            self.file_receiver.get_or_init(|| wayland_drop::Receiver::new(frame));
+            if let Some(Some(receiver)) = self.file_receiver.get_mut() {
+                (self.drag_position, self.drag_files) = receiver.poll(ctx, self.peer);
+            }
+        }
         self.initialize_tray(ctx);
         self.handle_tray_actions(ctx);
         self.handle_notification_clicks(ctx);

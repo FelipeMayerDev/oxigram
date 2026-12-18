@@ -12318,6 +12318,9 @@ pub struct CacheChat {
     /// The shared-media section opened from a row of the info panel.
     info_media_page: Option<SharedMediaTab>,
     info_menu_anchor: Option<Rect>,
+    /// tdesktop's profile box: the info panel as a layer when the window has
+    /// no room for the third column.
+    info_modal: bool,
     shared_media_pending: HashMap<(i64, SharedMediaTab), u64>,
     shared_media: HashMap<(i64, SharedMediaTab), Result<Vec<MessageRow>, String>>,
     shared_media_sequence: u64,
@@ -13390,6 +13393,7 @@ impl CacheChat {
             info_media_tab: SharedMediaTab::default(),
             info_media_page: None,
             info_menu_anchor: None,
+            info_modal: false,
             shared_media_pending: HashMap::new(),
             shared_media: HashMap::new(),
             shared_media_sequence: 0,
@@ -35083,6 +35087,24 @@ impl CacheChat {
         }
     }
 
+    /// tdesktop's profile box (`Info::LayerWidget`): the info panel as a
+    /// rounded layer over a dimmed window, closed by X, Esc or a click outside.
+    fn info_modal_layer(&mut self, ctx: &egui::Context) {
+        let colors = crate::theme::current(ctx).colors;
+        let screen = ctx.content_rect();
+        let size = vec2(391.0_f32.min(screen.width() - 24.0), (screen.height() - 78.0).max(200.0));
+        let modal = egui::Modal::new(egui::Id::new("chat-info-layer"))
+            .frame(egui::Frame::new().fill(colors.window_bg).corner_radius(10).inner_margin(0.0))
+            .show(ctx, |ui| {
+                ui.set_min_size(size);
+                ui.set_max_size(size);
+                self.info_panel(ui);
+            });
+        if modal.should_close() || self.peer.is_none() {
+            self.info_modal = false;
+        }
+    }
+
     fn info_panel(&mut self, ui: &mut Ui) {
         if crate::theme::is_visual_v2(ui.ctx()) {
             self.info_panel_v2(ui);
@@ -35373,11 +35395,14 @@ impl CacheChat {
                     let (header, _) = ui.allocate_exact_size(vec2(width, 48.0), egui::Sense::hover());
                     let p = ui.painter();
                     crate::icons::draw(p, pos2(header.left() + 35.0, header.center().y), Icon::Group, 20.0, colors.menu_icon_fg);
-                    let count = info.as_ref().and_then(|info| info.members).unwrap_or(members.len() as i32);
+                    let count = info
+                        .as_ref()
+                        .and_then(|info| info.members)
+                        .or((!members.is_empty()).then_some(members.len() as i32));
                     p.text(
                         pos2(header.left() + 78.0, header.center().y),
                         Align2::LEFT_CENTER,
-                        format!("{count} MEMBROS"),
+                        count.map_or_else(|| "MEMBROS".to_owned(), |count| format!("{count} MEMBROS")),
                         font(appearance::STYLE_DIALOG_NAME_STRONG),
                         colors.window_fg,
                     );
@@ -35473,7 +35498,11 @@ impl CacheChat {
             });
 
         if close_clicked {
-            self.info_open = false;
+            if self.info_modal {
+                self.info_modal = false;
+            } else {
+                self.info_open = false;
+            }
         }
         if avatar_clicked && let Some(photo) = avatar_photo {
             self.profile_photo_viewer = Some((dialog_title(&dialog).to_owned(), photo));
@@ -36158,6 +36187,27 @@ impl CacheChat {
                 colors.dialogs_text_fg,
             );
         }
+        // tdesktop: clicking the title/subtitle opens the profile (third
+        // column when it fits, the profile box otherwise).
+        if selected_dialog.is_some() {
+            let title_area = Rect::from_min_max(
+                header.left_top() + vec2(title_left, 0.0),
+                pos2(header.left() + title_left + title_width, header.bottom()),
+            );
+            let title_click = ui
+                .interact(title_area, ui.scope_id().with("chat-title-info"), egui::Sense::click())
+                .on_hover_cursor(egui::CursorIcon::PointingHand);
+            if title_click.clicked() {
+                if can_open_info {
+                    self.info_open = !self.info_open;
+                } else {
+                    self.info_modal = true;
+                }
+            }
+        }
+        if self.info_modal && !crate::theme::is_visual_v2(ui.ctx()) {
+            self.info_modal_layer(ui.ctx());
+        }
         let menu_rect =
             Rect::from_center_size(header.right_center() - vec2(24.0, 0.0), vec2(36.0, 36.0));
         // tdesktop's top bar uses vertical dots (`title_menu_dots`, not
@@ -36211,7 +36261,7 @@ impl CacheChat {
                 if can_open_info {
                     self.info_open = !self.info_open;
                 } else {
-                    self.notify("Amplie a janela para mostrar Informações.");
+                    self.info_modal = true;
                 }
             }
             // Call button on private user chats, like tdesktop.

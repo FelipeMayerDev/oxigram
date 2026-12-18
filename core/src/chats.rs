@@ -214,6 +214,30 @@ pub async fn history(
     Ok(rows)
 }
 
+/// Fetch the next messages in chronological order when reading forward
+/// from an old reply. IDs can be sparse, so use Telegram's reverse cursor.
+pub async fn history_after(
+    tg: &Telegram,
+    peer_id: i64,
+    after: i32,
+    limit: usize,
+) -> Result<Vec<MessageRow>, UiError> {
+    let handles = tg.handles().await?;
+    let peer = resolve_peer(&handles, peer_id).await?;
+    let limit = limit.clamp(1, MAX_HISTORY_PAGE);
+    let mut iter = handles.client.iter_messages(peer).offset_id(after).reverse(true).limit(limit);
+    let mut rows = Vec::with_capacity(limit);
+    while let Some(message) = iter.next().await? {
+        if message.id() > after {
+            remember_message(tg, peer_id, &message);
+            rows.push(message_row(&message, peer_id));
+        }
+    }
+    // This is not a newest-first page. Do not reconcile gaps as deletions.
+    with_db(&handles.db, |conn| cache::save_messages(conn, &rows))?;
+    Ok(rows)
+}
+
 /// One page of a chat's shared media of one kind ("media" = photos and
 /// videos, "file", "link", "voice", "round" = round video notes, "audio"),
 /// newest first, older than `before_id`. Not cached: the profile panel asks

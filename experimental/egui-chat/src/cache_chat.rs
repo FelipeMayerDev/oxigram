@@ -1709,6 +1709,51 @@ fn message_history_scroll_multiplier(
     }
 }
 
+#[derive(Clone, Copy)]
+enum JumpOrigin {
+    Current,
+    Above,
+    Below,
+}
+
+#[derive(Clone, Copy)]
+struct JumpMotion {
+    key: MediaKey,
+    start: Instant,
+    from: f32,
+    duration: Duration,
+}
+
+impl JumpMotion {
+    fn new(key: MediaKey, now: Instant, from: f32, target: f32, height: f32) -> Self {
+        // For a long jump show only the final screenful, in the direction
+        // of travel. Avoid flashing hundreds of unrelated messages.
+        let distance = (from - target).clamp(-height, height);
+        let screens = distance.abs() / height.max(1.0);
+        Self {
+            key,
+            start: now,
+            from: target + distance,
+            duration: Duration::from_secs_f32(0.16 + 0.16 * screens.sqrt()),
+        }
+    }
+
+    fn sample(self, now: Instant, target: f32) -> (f32, bool) {
+        let t = now.saturating_duration_since(self.start).as_secs_f32() / self.duration.as_secs_f32();
+        if t >= 1.0 || (self.from - target).abs() < 1.0 {
+            return (target, true);
+        }
+        let eased = t * t * (3.0 - 2.0 * t);
+        (self.from + (target - self.from) * eased, false)
+    }
+}
+
+fn jump_offset(top: f32, bottom: f32, viewport: f32, total: f32) -> f32 {
+    // Tall messages should open at their beginning, with the reply visible.
+    (top - ((viewport - (bottom - top)) * 0.5).max(0.0))
+        .clamp(0.0, (total - viewport).max(0.0))
+}
+
 fn message_history_scroll_area(peer: Option<i64>, multiplier: f32) -> egui::ScrollArea {
     egui::ScrollArea::vertical()
         .id_salt(peer)
@@ -2348,7 +2393,15 @@ impl Profile {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PageWindow {
+    Older,
+    Around(i32),
+    Newer(i32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct PageRequest {
+    window: PageWindow,
     peer: i64,
     before: Option<i32>,
     revision: u64,
@@ -2399,6 +2452,10 @@ fn page_request_channel() -> (PageRequestSender, PageRequestReceiver) {
 
 impl PageRequestSender {
     fn send(&self, peer: i64, before: Option<i32>, revision: u64) -> Result<(), ()> {
+        self.send_window(peer, before, revision, PageWindow::Older)
+    }
+
+    fn send_window(&self, peer: i64, before: Option<i32>, revision: u64, window: PageWindow) -> Result<(), ()> {
         let queue = &self.0;
         queue.latest_revision.store(revision, Ordering::SeqCst);
         let session_epoch = queue.session_epoch.load(Ordering::SeqCst);
@@ -2411,6 +2468,7 @@ impl PageRequestSender {
             state.revision = Some(revision);
         }
         let request = PageRequest {
+            window,
             peer,
             before,
             revision,
@@ -3356,6 +3414,7 @@ pub(crate) enum Update {
     UnreadMentions(i64, i32),
     ForumTopics(i64, Result<forums::ForumTopicsPage, String>),
     Page {
+        window: PageWindow,
         peer: i64,
         revision: u64,
         before: Option<i32>,
@@ -6664,6 +6723,7 @@ fn worker(
                     before,
                     revision,
                 } => Update::Page {
+                    window: PageWindow::Older,
                     peer,
                     revision,
                     before,
@@ -7059,9 +7119,20 @@ fn online_worker(
                 if !guard.is_current(request, &telegram) {
                     return;
                 }
-                let result = online::history(&telegram, request.peer, request.before, PAGE_SIZE)
-                    .await
-                    .map_err(live_error);
+                let result = match request.window {
+                    PageWindow::Older => online::history(&telegram, request.peer, request.before, PAGE_SIZE).await,
+                    PageWindow::Newer(id) => online::history_after(&telegram, request.peer, id, PAGE_SIZE).await,
+                    PageWindow::Around(id) => {
+                        let (older, newer) = tokio::join!(
+                            online::history(&telegram, request.peer, request.before, PAGE_SIZE / 2),
+                            online::history_after(&telegram, request.peer, id, PAGE_SIZE / 2),
+                        );
+                        older.and_then(|mut rows| {
+                            rows.extend(newer?);
+                            Ok(rows)
+                        })
+                    }
+                }.map_err(live_error);
                 if !guard.is_current(request, &telegram) {
                     return;
                 }
@@ -7069,6 +7140,7 @@ fn online_worker(
                     Ok(rows) => rows,
                     Err(error) => {
                         sink.publish(Update::Page {
+                            window: request.window,
                             peer: request.peer,
                             revision: request.revision,
                             before: request.before,
@@ -7083,6 +7155,7 @@ fn online_worker(
                     .map(|row| row.id)
                     .collect::<Vec<_>>();
                 sink.publish(Update::Page {
+                    window: request.window,
                     peer: request.peer,
                     revision: request.revision,
                     before: request.before,
@@ -12474,7 +12547,9 @@ pub struct CacheChat {
     /// Live messages that arrived this session, animating their entrance.
     entry_anim: HashMap<MediaKey, Instant>,
     pending_jump: Option<MediaKey>,
-    scroll_to_message: Option<MediaKey>,
+    newer_cursor: Option<i32>,
+    jump_motion: Option<JumpMotion>,
+    scroll_to_message: Option<(MediaKey, JumpOrigin)>,
     /// A "@" press is waiting for its mention lookup; blocks double sends.
     mention_loading: bool,
     /// Source reply to return to after jumping to its target (V1).
@@ -13536,6 +13611,8 @@ impl CacheChat {
             pending_replies: HashMap::new(),
             entry_anim: HashMap::new(),
             pending_jump: None,
+            newer_cursor: None,
+            jump_motion: None,
             scroll_to_message: None,
             mention_loading: false,
             reading_return: None,
@@ -15761,6 +15838,8 @@ impl CacheChat {
         self.who_reacted_popup = None;
         self.confirm_delete = None;
         self.scroll_to_message = None;
+        self.newer_cursor = None;
+        self.jump_motion = None;
         self.reading_return = None;
         self.pinned = Pinned::default();
         // A chat opened from the list is not a discussion view; the header is
@@ -16005,28 +16084,31 @@ impl CacheChat {
             return;
         }
         self.scroll_to_unread = false;
-        let key = (peer, id);
-        if self.history.binary_search_by_key(&id, |row| row.id).is_ok() {
-            self.at_bottom = false;
-            self.scroll_to_message = Some(key);
-            self.highlight_message(key, ctx);
-            return;
-        }
-        self.revision += 1;
-        self.history.clear();
-        self.layout.clear();
-        self.offsets.truncate(1);
-        self.previous_top = 0.0;
-        self.at_bottom = false;
         self.force_latest = false;
-        self.history_established = false;
-        self.history_latest_id = None;
-        self.new_message_count = 0;
-        self.new_message_ids.clear();
-        self.prepend = 0;
-        self.pending_jump = Some(key);
+        self.jump_motion = None;
+        self.reply_highlight = None;
         self.scroll_to_message = None;
-        self.page(Some(id.saturating_add(1)));
+        let key = (peer, id);
+        let interrupted = self.pending_jump.take().is_some();
+        if self.history.binary_search_by_key(&id, |row| row.id).is_ok() {
+            if interrupted {
+                self.revision += 1;
+                self.pending = false;
+            }
+            self.at_bottom = false;
+            self.scroll_to_message = Some((key, JumpOrigin::Current));
+        } else {
+            // Keep the current page and its scroll state until the target is confirmed.
+            self.revision += 1;
+            self.pending_jump = Some(key);
+            self.page_window(Some(id.saturating_add(1)), PageWindow::Around(id));
+            if !self.pending {
+                self.pending_jump = None;
+                self.reading_return = None;
+                self.notify("Não foi possível carregar a mensagem.");
+            }
+        }
+        ctx.request_repaint();
     }
 
     fn highlight_message(&mut self, key: MediaKey, ctx: &egui::Context) {
@@ -16084,7 +16166,40 @@ impl CacheChat {
         }
     }
 
-    fn finish_pending_jump(&mut self, ctx: &egui::Context) {
+    fn apply_jump_page(&mut self, mut rows: Vec<MessageRow>, window: PageWindow, ctx: &egui::Context) {
+        let Some((_, id)) = self.pending_jump else { return };
+        let origin = if self.history.first().is_none_or(|row| id < row.id) {
+            JumpOrigin::Below
+        } else {
+            JumpOrigin::Above
+        };
+        if rows.iter().any(|row| row.id == id) {
+            let older = rows.iter().filter(|row| row.id <= id).count();
+            let newer = rows.len() - older;
+            let centered = matches!(window, PageWindow::Around(_));
+            self.more = older >= if centered { PAGE_SIZE / 2 } else { PAGE_SIZE };
+            resolve_forward_names(&mut rows, &self.dialogs);
+            rows.sort_by_key(|row| row.id);
+            rows.dedup_by_key(|row| row.id);
+            self.newer_cursor = if centered && newer >= PAGE_SIZE / 2 {
+                rows.last().map(|row| row.id)
+            } else {
+                None
+            };
+            self.history = rows;
+            self.layout.clear();
+            self.offsets.truncate(1);
+            self.prepend = 0;
+            self.history_established = true;
+            self.at_bottom = false;
+            self.force_latest = false;
+            self.previous_top = 0.0;
+            self.history_latest_id = self.history_latest_id.max(self.history.last().map(|r| r.id));
+        }
+        self.finish_pending_jump(ctx, origin);
+    }
+
+    fn finish_pending_jump(&mut self, ctx: &egui::Context, origin: JumpOrigin) {
         let Some(key @ (peer, id)) = self.pending_jump else {
             return;
         };
@@ -16095,11 +16210,12 @@ impl CacheChat {
         if self.history.binary_search_by_key(&id, |row| row.id).is_ok() {
             self.pending_jump = None;
             self.scroll_to_unread = false;
-            self.scroll_to_message = Some(key);
-            self.highlight_message(key, ctx);
+            self.scroll_to_message = Some((key, origin));
+            ctx.request_repaint();
         } else {
             self.pending_jump = None;
-            self.error = Some("A mensagem não está disponível no histórico.".into());
+            self.reading_return = None;
+            self.notify("A mensagem não está disponível no histórico.");
         }
     }
 
@@ -17138,7 +17254,7 @@ impl CacheChat {
         // the server history, so keep a pending notification/link jump armed
         // until Telegram's page has answered.
         if pending_jump_page_is_authoritative(cached) {
-            self.finish_pending_jump(ctx);
+            self.finish_pending_jump(ctx, JumpOrigin::Current);
         } else if let Some((peer, id)) = self.pending_jump
             && self.peer == Some(peer)
             && self.history.binary_search_by_key(&id, |row| row.id).is_ok()
@@ -17146,8 +17262,8 @@ impl CacheChat {
             // A cached hit can make the target usable immediately, while the
             // pending state remains for the authoritative response.
             self.scroll_to_unread = false;
-            self.scroll_to_message = Some((peer, id));
-            self.highlight_message((peer, id), ctx);
+            self.scroll_to_message = Some(((peer, id), JumpOrigin::Current));
+            ctx.request_repaint();
         }
     }
 
@@ -17243,6 +17359,10 @@ impl CacheChat {
     }
 
     fn page(&mut self, before: Option<i32>) {
+        self.page_window(before, PageWindow::Older);
+    }
+
+    fn page_window(&mut self, before: Option<i32>, window: PageWindow) {
         if self.live
             && (!self.connected
                 || self.locked
@@ -17254,9 +17374,10 @@ impl CacheChat {
         }
         if let Some(peer) = self.peer {
             self.pending = if let Some(page_requests) = &self.page_requests {
-                page_requests
-                    .send(peer, before, self.revision)
-                    .is_ok()
+                match window {
+                    PageWindow::Older => page_requests.send(peer, before, self.revision),
+                    _ => page_requests.send_window(peer, before, self.revision, window),
+                }.is_ok()
             } else {
                 self.request.send(Request::Page {
                     peer,
@@ -17460,6 +17581,8 @@ impl CacheChat {
         self.pending_replies.clear();
         self.pending_jump = None;
         self.scroll_to_message = None;
+        self.newer_cursor = None;
+        self.jump_motion = None;
         self.pinned = Pinned::default();
         self.revealed_spoilers.clear();
         self.history_established = false;
@@ -18205,6 +18328,7 @@ impl CacheChat {
                     self.merge_history_page(peer, before, rows, ctx, true);
                 }
                 Update::Page {
+                    window,
                     peer,
                     revision,
                     before,
@@ -18213,6 +18337,20 @@ impl CacheChat {
                     self.pending = false;
                     self.connection_activity = None;
                     match rows {
+                        Ok(rows) if self.pending_jump.is_some() => {
+                            self.apply_jump_page(rows, window, ctx);
+                        }
+                        Ok(mut rows) if matches!(window, PageWindow::Newer(_)) => {
+                            self.newer_cursor = if rows.len() >= PAGE_SIZE {
+                                rows.iter().map(|r| r.id).max()
+                            } else {
+                                None
+                            };
+                            resolve_forward_names(&mut rows, &self.dialogs);
+                            if merge_cached_rows(&mut self.history, rows) {
+                                self.layout.clear();
+                            }
+                        }
                         Ok(rows) => {
                             if let Some(before) = before {
                                 self.prefetch.complete(
@@ -18223,11 +18361,15 @@ impl CacheChat {
                             self.merge_history_page(peer, before, rows, ctx, false)
                         }
                         Err(err) => {
-                            if let Some(before) = before {
+                            if let Some(before) = before && window == PageWindow::Older {
                                 self.prefetch.fail(rustgram_core::prefetch::Page { peer, before });
                             }
-                            self.pending_jump = None;
-                            self.error = Some(err);
+                            if self.pending_jump.take().is_some() {
+                                self.reading_return = None;
+                                self.notify(err);
+                            } else {
+                                self.error = Some(err);
+                            }
                         }
                     }
                 }
@@ -19539,7 +19681,9 @@ impl CacheChat {
                     bump_dialog(&mut self.dialogs, index);
                     self.filter();
                 }
-                self.upsert(message);
+                if !self.newer_cursor.is_some_and(|cursor| message_id > cursor) {
+                    self.upsert(message);
+                }
             }
             UiEvent::Edited { message } => self.upsert(message),
             UiEvent::Pinned { peer_id } if self.peer == Some(peer_id) => {
@@ -33809,15 +33953,10 @@ impl CacheChat {
         let theme = crate::theme::current(ctx);
         let colors = theme.colors;
         let count = self.new_message_count;
-        let label = if return_to_source {
-            Some("Voltar ao ponto de leitura".to_owned())
-        } else {
-            (count > 0).then(|| format!("{count} novas mensagens"))
-        };
+        let label = (!return_to_source && count > 0).then(|| format!("{count} novas mensagens"));
         let size = if let Some(label) = &label {
-            let min_width = if return_to_source { 196.0 } else { 150.0 };
             vec2(
-                (50.0 + label.chars().count() as f32 * 7.0).clamp(min_width, 240.0),
+                (50.0 + label.chars().count() as f32 * 7.0).clamp(150.0, 240.0),
                 42.0,
             )
         } else {
@@ -33858,7 +33997,7 @@ impl CacheChat {
                     crate::icons::draw(
                         ui.painter(),
                         rect.right_center() - vec2(19.0, 0.0),
-                        if return_to_source { Icon::Back } else { Icon::DownArrow },
+                        Icon::DownArrow,
                         18.0,
                         colors.menu_icon_fg,
                     );
@@ -33884,16 +34023,15 @@ impl CacheChat {
             if return_to_source {
                 self.return_to_reading_point(ctx);
             } else {
-                self.new_message_count = 0;
-                self.new_message_ids.clear();
-                self.force_latest = true;
+                self.go_to_latest(ctx);
             }
             ctx.request_repaint();
         }
     }
 
     fn jump_to_latest_v2(&mut self, ctx: &egui::Context, history_rect: Rect) {
-        let wanted = !(self.at_bottom || self.history.is_empty());
+        let return_to_source = self.reading_return.is_some_and(|(peer, _)| Some(peer) == self.peer);
+        let wanted = return_to_source || !(self.at_bottom || self.history.is_empty());
         let anim = crate::motion::menu_progress(
             ctx,
             egui::Id::new(("go-down-anim", self.peer)),
@@ -33985,16 +34123,28 @@ impl CacheChat {
                     );
                 }
                 response
-                    .on_hover_text("Ir para a última mensagem")
+                    .on_hover_text(if return_to_source { "Voltar ao ponto de leitura" } else { "Ir para a última mensagem" })
                     .clicked()
             })
             .inner;
-        if clicked && wanted {
-            self.new_message_count = 0;
-            self.new_message_ids.clear();
-            self.force_latest = true;
-            ctx.request_repaint();
+        if clicked && wanted && return_to_source {
+            self.return_to_reading_point(ctx);
+        } else if clicked && wanted {
+            self.go_to_latest(ctx);
         }
+    }
+
+    fn go_to_latest(&mut self, ctx: &egui::Context) {
+        if self.newer_cursor.is_some()
+            && let Some(dialog) = self.dialogs.iter().find(|d| Some(d.id) == self.peer && d.last_id > 0)
+        {
+            self.navigate_to_message(dialog.id, dialog.last_id, ctx);
+        } else {
+            self.force_latest = true;
+        }
+        self.new_message_count = 0;
+        self.new_message_ids.clear();
+        ctx.request_repaint();
     }
 
     fn set_wallpaper_pattern(&mut self, ctx: &egui::Context, enabled: bool) {
@@ -36788,7 +36938,9 @@ impl CacheChat {
                 self.request.send(Request::CheckDeleted { peer, ids });
             }
         }
-        if self.more {
+        if self.more && self.pending_jump.is_none() && self.scroll_to_message.is_none()
+            && self.jump_motion.is_none()
+        {
             // Load older messages near the top without reserving a permanent row.
             if !self.pending
                 && self.history_established
@@ -36796,11 +36948,6 @@ impl CacheChat {
                 && self.previous_top < 200.0
             {
                 self.page(self.history.first().map(|row| row.id));
-            }
-            if self.pending {
-                ui.vertical_centered(|ui| {
-                    ui.label(egui::RichText::new("Carregando mensagens…").small());
-                });
             }
         }
         let total = *self.offsets.last().unwrap();
@@ -36817,7 +36964,8 @@ impl CacheChat {
             )
         });
         let mut scroll = message_history_scroll_area(self.peer, self.history_scroll_multiplier)
-            .stick_to_bottom(self.scroll_to_message.is_none());
+            .stick_to_bottom(self.scroll_to_message.is_none() && self.jump_motion.is_none()
+                && self.newer_cursor.is_none());
         let history_area_rect = ui.available_rect_before_wrap();
         let intentional_history_scroll = ui.input(|input| {
             history_user_scrolled(
@@ -36829,25 +36977,63 @@ impl CacheChat {
         });
         if intentional_history_scroll {
             self.scroll_to_unread = false;
+            self.jump_motion = None;
+            self.scroll_to_message = None;
+            if self.pending_jump.take().is_some() {
+                self.revision += 1;
+                self.pending = false;
+                self.reading_return = None;
+            }
         }
         let force_latest = std::mem::take(&mut self.force_latest);
         let scroll_target = self
             .scroll_to_message
             .take()
-            .filter(|(peer, _)| Some(*peer) == self.peer);
+            .filter(|((peer, _), _)| Some(*peer) == self.peer);
         let unread_scroll_target = if scroll_target.is_none() {
             take_unread_scroll_target(&mut self.scroll_to_unread, unread_index)
         } else {
             None
         };
-        // An in-memory target scrolls with egui's animated scroll_to_rect
-        // (tdesktop glides to the quoted message); a distant target reloads
-        // the page and lands instantly, like the unread jump.
-        let mut animated_target: Option<usize> = None;
-        if let Some((_, id)) = scroll_target
-            && let Ok(index) = self.history.binary_search_by_key(&id, |row| row.id)
-        {
-            animated_target = Some(index);
+        let now = Instant::now();
+        let height = viewport_height.max(1.0);
+        if force_latest {
+            self.jump_motion = None;
+        }
+        let target_key = scroll_target.map(|(key, _)| key)
+            .or_else(|| self.jump_motion.map(|motion| motion.key));
+        let mut jump_offset_now = None;
+        if let Some(key) = target_key {
+            if let Ok(mut index) = self.history.binary_search_by_key(&key.1, |row| row.id) {
+                // Only the first row of an album has a painted bubble.
+                while index > 0 && self.layout[index].is_hidden() {
+                    index -= 1;
+                }
+                let target = jump_offset(self.offsets[index], self.offsets[index + 1], height, total);
+                if let Some((_, origin)) = scroll_target {
+                    let from = match origin {
+                        JumpOrigin::Current => self.previous_top + self.offsets[self.prepend],
+                        JumpOrigin::Above => 0.0,
+                        JumpOrigin::Below => (total - height).max(0.0),
+                    };
+                    self.jump_motion = Some(JumpMotion::new(key, now, from, target, height));
+                }
+                if let Some(motion) = self.jump_motion {
+                    let (offset, done) = motion.sample(now, target);
+                    jump_offset_now = Some(offset);
+                    if done {
+                        self.jump_motion = None;
+                        self.highlight_message((key.0, self.history[index].id), ui.ctx());
+                    } else {
+                        ui.ctx().request_repaint();
+                    }
+                }
+            } else {
+                self.jump_motion = None;
+            }
+        }
+        if let Some(offset) = jump_offset_now {
+            scroll = scroll.vertical_scroll_offset(offset);
         } else if let Some(index) = unread_scroll_target {
             // Web A: open at the "Mensagens não lidas" divider. An explicit
             // offset suspends stick_to_bottom for this frame, and the
@@ -36890,13 +37076,6 @@ impl CacheChat {
         );
         let scroll_output = scroll.show_viewport(ui, |ui, viewport| {
             self.previous_top = viewport.min.y;
-            if let Some(index) = animated_target {
-                let rect = egui::Rect::from_min_size(
-                    egui::pos2(0.0, self.offsets[index]),
-                    egui::vec2(ui.available_width(), self.layout[index].height),
-                );
-                ui.scroll_to_rect(rect, Some(egui::Align::Center));
-            }
             let (rect, _) =
                 ui.allocate_exact_size(vec2(ui.available_width(), total), egui::Sense::hover());
             let visible_rows = visible(&self.offsets, viewport.min.y, viewport.max.y);
@@ -38279,7 +38458,22 @@ impl CacheChat {
             );
         }
         let max_scroll = (scroll_output.content_size.y - scroll_output.inner_rect.height()).max(0.0);
-        self.at_bottom = scroll_output.state.clamped_offset().y >= max_scroll - 1.0;
+        let top = scroll_output.state.clamped_offset().y;
+        self.at_bottom = self.newer_cursor.is_none() && self.jump_motion.is_none()
+            && top >= max_scroll - 1.0;
+        if let Some(cursor) = self.newer_cursor
+            && !self.pending && self.jump_motion.is_none() && top >= max_scroll - 200.0
+            && (self.error.is_none() || intentional_history_scroll)
+        {
+            self.page_window(Some(cursor), PageWindow::Newer(cursor));
+        }
+        if self.pending_jump.is_some() {
+            // Paint over the viewport so waiting for Telegram never shifts the rows.
+            let center = scroll_output.inner_rect.center_top() + vec2(0.0, 26.0);
+            ui.painter().circle_filled(center, 15.0, colors.window_bg);
+            egui::Spinner::new().color(colors.window_active_text_fg)
+                .paint_at(ui, Rect::from_center_size(center, vec2(18.0, 18.0)));
+        }
         self.jump_to_latest_control(ui.ctx(), scroll_output.inner_rect);
         self.mention_button(ui.ctx(), scroll_output.inner_rect);
         self.start_fixture_arrivals(ui.ctx());
@@ -42069,6 +42263,112 @@ mod tests {
     fn cached_preview_miss_does_not_finish_a_pending_message_jump() {
         assert!(!super::pending_jump_page_is_authoritative(true));
         assert!(super::pending_jump_page_is_authoritative(false));
+    }
+
+    #[test]
+    fn reply_jump_motion_limits_travel_and_centers_short_rows() {
+        let now = std::time::Instant::now();
+        let target = super::jump_offset(1200.0, 1300.0, 500.0, 4000.0);
+        assert_eq!(target, 1000.0);
+        assert_eq!(super::jump_offset(20.0, 60.0, 500.0, 4000.0), 0.0);
+        assert_eq!(super::jump_offset(900.0, 1800.0, 500.0, 4000.0), 900.0);
+        assert_eq!(super::jump_offset(3950.0, 4000.0, 500.0, 4000.0), 3500.0);
+        for (from, start) in [(5000.0, 1500.0), (0.0, 500.0), (1030.0, 1030.0)] {
+            let motion = super::JumpMotion::new((7, 42), now, from, target, 500.0);
+            assert_eq!(motion.sample(now, target), (start, false));
+            let mid = motion.sample(now + motion.duration / 2, target);
+            assert!((mid.0 - (start + target) / 2.0).abs() < 0.01 && !mid.1);
+            assert_eq!(motion.sample(now + motion.duration, target), (target, true));
+        }
+    }
+
+    #[test]
+    fn reply_jump_preserves_history_until_a_matching_page_arrives() {
+        let ctx = egui::Context::default();
+        let mut app = make_visual_v2_test_app(&ctx, false, true);
+        let (sender, _receiver) = super::page_request_channel();
+        app.page_requests = Some(sender);
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.updates = rx;
+        let peer = app.peer.unwrap();
+        let source = (peer, 2000);
+        app.history = vec![super::fixture_message(peer, source.1, "resposta", 100)];
+        let page = |revision, id, ids: Vec<i32>| super::Update::Page {
+            window: super::PageWindow::Around(id),
+            peer,
+            revision,
+            before: Some(id + 1),
+            rows: Ok(ids.into_iter().map(|i| super::fixture_message(peer, i, "texto", i as i64)).collect()),
+        };
+        app.jump_to_replied(source, 11, &ctx);
+        let first = app.revision;
+        assert_eq!(app.history[0].id, 2000);
+        app.jump_to_replied(source, 23, &ctx);
+        tx.send(page(first, 11, vec![11, 10])).unwrap();
+        app.receive(&ctx);
+        assert_eq!(app.history[0].id, 2000);
+        tx.send(page(app.revision, 23, vec![9, 27])).unwrap();
+        app.receive(&ctx);
+        assert_eq!(app.history[0].id, 2000);
+        assert!(app.pending_jump.is_none());
+        app.jump_to_replied(source, 23, &ctx);
+        let mut ids = vec![23, 14, 7];
+        ids.extend((1..=40).map(|i| 23 + i * 2));
+        tx.send(page(app.revision, 23, ids)).unwrap();
+        app.receive(&ctx);
+        assert_eq!(app.history[2].id, 23);
+        assert_eq!(app.newer_cursor, Some(103));
+        assert!(app.history.windows(2).all(|pair| pair[0].id < pair[1].id));
+        assert_eq!(app.scroll_to_message.unwrap().0, (peer, 23));
+        app.return_to_reading_point(&ctx);
+        assert_eq!(app.pending_jump, Some(source));
+        assert_eq!(app.history[2].id, 23);
+    }
+
+    #[test]
+    fn reply_jump_glides_and_highlights_only_after_landing() {
+        for v2 in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = make_visual_v2_test_app(&ctx, v2, true);
+            let (dialog, rows) = super::history_scrollbar_fixture_data();
+            app.peer = Some(dialog.id);
+            app.history = rows;
+            app.layout.clear();
+            app.force_latest = true;
+            app.more = false;
+            let frame = |app: &mut CacheChat| {
+                let _ = ctx.run_ui(egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(800.0, 520.0))),
+                    ..Default::default()
+                }, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        app.conversation(ui, false, false);
+                    });
+                });
+            };
+            frame(&mut app);
+            frame(&mut app);
+            // Start the click from the newest message after layout has settled.
+            app.force_latest = true;
+            frame(&mut app);
+            let source = app.previous_top;
+            app.jump_to_replied((dialog.id, 60), 21, &ctx);
+            frame(&mut app);
+            let start = app.previous_top;
+            assert!(start < source && app.reply_highlight.is_none(),
+                "v2={v2} source={source} start={start} total={:?} motion={} highlight={:?}",
+                app.offsets.last(), app.jump_motion.is_some(), app.reply_highlight);
+            app.jump_motion.as_mut().unwrap().start -= std::time::Duration::from_millis(160);
+            frame(&mut app);
+            let mid = app.previous_top;
+            app.jump_motion.as_mut().unwrap().start -= std::time::Duration::from_millis(200);
+            frame(&mut app);
+            assert!(start > mid && mid > app.previous_top);
+            assert_eq!(app.reply_highlight.unwrap().0, (dialog.id, 21));
+            let landed = app.previous_top;
+            frame(&mut app);
+            assert!((app.previous_top - landed).abs() < 1.0);
+        }
     }
 
     #[test]

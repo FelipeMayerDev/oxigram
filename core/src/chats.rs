@@ -2676,7 +2676,10 @@ fn dialog_row(dialog: &Dialog) -> DialogRow {
         unread_mentions,
         last_sender: last.and_then(Message::sender).map(display_name).unwrap_or_default(),
         last_kind: last_media.as_ref().map(|media| media.kind.to_owned()).unwrap_or_default(),
-        last_has_image: last_media.as_ref().is_some_and(|media| media.image.is_some()),
+        last_has_image: last_media.as_ref().is_some_and(|media| {
+            media.image.is_some()
+                && (media.kind != "text" || last.is_some_and(media::webpage_has_list_thumb))
+        }),
         last_sticker_emoji: last.map(media::sticker_emoji).unwrap_or_default(),
         last_file_name: last_media
             .as_ref()

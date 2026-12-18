@@ -417,3 +417,42 @@ mod tests {
         assert!(auto.allows("video", u64::MAX));
     }
 }
+
+/// eframe rewrites `app.ron` in place (truncate, then write), so a kill or
+/// power loss mid-save leaves it unreadable and every preference (interface
+/// scale included) silently resets. The live app also keeps its preferences
+/// in this file, written atomically (temp + rename), and reads it whenever
+/// `app.ron` has none.
+fn preferences_backup_path() -> Option<std::path::PathBuf> {
+    dirs::data_dir().map(|dir| dir.join("app.rustgram.egui.live").join("preferences.json"))
+}
+
+pub fn save_preferences_backup(preferences: &Preferences) {
+    let Some(path) = preferences_backup_path() else {
+        return;
+    };
+    let Ok(json) = serde_json::to_vec(preferences) else {
+        return;
+    };
+    let temp = path.with_extension("json.tmp");
+    if std::fs::write(&temp, json).is_ok() {
+        let _ = std::fs::rename(&temp, &path);
+    }
+}
+
+pub fn load_preferences_backup() -> Option<Preferences> {
+    serde_json::from_slice(&std::fs::read(preferences_backup_path()?).ok()?).ok()
+}
+
+#[test]
+fn preferences_backup_round_trips_through_json() {
+    let mut preferences = Preferences { interface_scale: Some(75), ..Default::default() };
+    preferences.shortcut_bindings.insert(
+        crate::shortcuts::ShortcutAction::GlobalSearch,
+        crate::shortcuts::ShortcutBinding::new("K", true, false, false),
+    );
+    let json = serde_json::to_vec(&preferences).expect("serialize");
+    let back: Preferences = serde_json::from_slice(&json).expect("deserialize");
+    assert_eq!(back.interface_scale, Some(75));
+    assert_eq!(back.shortcut_bindings.len(), 1);
+}

@@ -207,12 +207,40 @@ pub fn describe(message: &Message) -> MediaInfo {
     }
 }
 
+/// tdesktop `MediaWebPage::toPreview`: only photo/video/document pages (or
+/// embeds) show their picture as a chat-list thumbnail; articles do not.
+pub fn webpage_has_list_thumb(message: &Message) -> bool {
+    let Some(Media::WebPage(page)) = media_of(message) else {
+        return false;
+    };
+    match &page.raw.webpage {
+        tl::enums::WebPage::Page(page) => {
+            page.photo.is_some()
+                && (page.embed_url.is_some()
+                    || matches!(
+                        page.r#type.as_deref(),
+                        Some("video" | "gif" | "photo" | "document")
+                    ))
+        }
+        _ => false,
+    }
+}
+
 /// The tiny inline JPEG (already re-headered, ~40px) of a photo, video or GIF
 /// message; empty when it has none. Needs no download.
 pub fn stripped_thumb(message: &Message) -> Vec<u8> {
     let thumbs = match media_of(message) {
         Some(Media::Photo(photo)) => photo.thumbs(),
         Some(Media::Document(document)) => document.thumbs(),
+        // ponytail: webpage photo only; a video embed without a photo gets
+        // no thumbnail (tdesktop falls back to the document's).
+        Some(Media::WebPage(page)) => match page.raw.webpage {
+            tl::enums::WebPage::Page(page) => match page.photo {
+                Some(photo) => grammers_client::media::Photo::from_raw(photo).thumbs(),
+                None => return Vec::new(),
+            },
+            _ => return Vec::new(),
+        },
         _ => return Vec::new(),
     };
     thumbs

@@ -842,7 +842,7 @@ pub const DEFAULT_THEME: Theme = Theme {
             Color32::from_rgb(0x96, 0x67, 0x4A),
         ],
         emoji_tone_default: Color32::from_rgb(0xFF, 0xCC, 0x4D),
-        media_viewer_scrim: Color32::from_rgba_unmultiplied_const(0x00, 0x00, 0x00, 0xF0),
+        media_viewer_scrim: Color32::from_rgba_unmultiplied_const(0x22, 0x22, 0x22, 0xEB),
         media_viewer_bar_bg: Color32::from_rgba_unmultiplied_const(0x00, 0x00, 0x00, 0x66),
         selection_bar_bg: Color32::from_rgb(0x17, 0x21, 0x2B),
         selection_bar_fg: Color32::from_rgb(0xF5, 0xF5, 0xF5),

@@ -588,6 +588,7 @@ fn main() -> eframe::Result {
                                 layout::PREFERENCES_KEY,
                             )
                         })
+                        .or_else(|| live.then(layout::load_preferences_backup).flatten())
                         .unwrap_or_default()
                 };
                 let preferences = if light_theme_fixture {

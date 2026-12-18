@@ -8396,7 +8396,8 @@ fn online_worker(
                         Ok(rows) => rows,
                         Err(error) => {
                             eprintln!("[check-deleted] erro ({error:?}); ids={ids:?}");
-                            let wait = error.wait_seconds.unwrap_or(0);
+                            // Any failure cools down (and re-arms the ids).
+                            let wait = error.wait_seconds.unwrap_or(0).max(1);
                             sink.publish(Update::CheckedDeleted { peer, found: Vec::new(), missing: Vec::new(), cool_seconds: wait });
                             return;
                         }
@@ -12400,6 +12401,9 @@ pub struct CacheChat {
     emoji_skin_tone: u8,
     picker_fixture_popup: bool,
     media_viewer: Option<MediaKey>,
+    /// tdesktop's viewer covers the whole monitor: the window goes
+    /// fullscreen while it is open; holds the state to restore.
+    viewer_fullscreen_restore: Option<bool>,
     /// Timestamp used for the short lightbox entrance and exit fade.
     viewer_transition_at: Option<Instant>,
     viewer_closing_at: Option<Instant>,
@@ -13121,6 +13125,7 @@ impl CacheChat {
                 .expect("spawn mcp-wake-boot");
         }
         let mut app = Self {
+            viewer_fullscreen_restore: None,
             window_position_checked: false,
             bot_menu_peer: None,
             bot_menu_pick: None,
@@ -18234,11 +18239,12 @@ impl CacheChat {
                         let secs = base.min(600).saturating_mul(2).max(60).max(u64::from(cool_seconds) + 5);
                         self.deleted_cooldown
                             .insert(peer, (std::time::Instant::now(), secs));
+                        // The failed batch never answered: let those ids be
+                        // asked again once the cooldown ends.
+                        self.deleted_pending.retain(|(p, _)| *p != peer);
                     }
-                    for id in &missing {
-                        if let Some(entry) = self.deleted_ids.get_mut(&peer) {
-                            entry.insert(*id);
-                        }
+                    if !missing.is_empty() {
+                        self.deleted_ids.entry(peer).or_default().extend(missing.iter().copied());
                     }
                     self.deleted_pending.retain(|(p, id)| {
                         !(p == &peer && (missing.contains(id) || found.iter().any(|(fid, _)| fid == id)))
@@ -31513,7 +31519,7 @@ impl CacheChat {
                                 .map(|item| ((row.id, item.id), item.stripped_thumb.as_slice()))
                                 .collect()
                         } else if row.details.last_has_image
-                            && matches!(row.details.last_kind.as_str(), "photo" | "video" | "gif")
+                            && matches!(row.details.last_kind.as_str(), "photo" | "video" | "gif" | "text" | "")
                         {
                             vec![((row.id, row.last_id), row.details.last_stripped_thumb.as_slice())]
                         } else {
@@ -32787,6 +32793,9 @@ impl CacheChat {
                     // tdesktop `kMaxPreviewImages`: up to three album thumbnails;
                     // round video notes are drawn as ellipses.
                     let thumbable = |kind: &str| matches!(kind, "photo" | "video" | "gif" | "round");
+                    // A link preview with a photo/video page (core only flags
+                    // those) is a text message with an image.
+                    let link_thumb = matches!(row.details.last_kind.as_str(), "" | "text");
                     let thumb_items: Vec<(MediaKey, &[u8], bool)> =
                         if typing_preview.is_some() || draft.is_some() {
                             Vec::new()
@@ -32800,7 +32809,9 @@ impl CacheChat {
                                     ((row.id, item.id), item.stripped_thumb.as_slice(), item.kind == "round")
                                 })
                                 .collect()
-                        } else if row.details.last_has_image && thumbable(&row.details.last_kind) {
+                        } else if row.details.last_has_image
+                            && (thumbable(&row.details.last_kind) || link_thumb)
+                        {
                             vec![(
                                 (row.id, row.last_id),
                                 row.details.last_stripped_thumb.as_slice(),
@@ -39156,6 +39167,22 @@ impl CacheChat {
 
 impl eframe::App for CacheChat {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        match (self.media_viewer.is_some(), self.viewer_fullscreen_restore) {
+            (true, None) => {
+                let was = ctx.input(|input| input.viewport().fullscreen).unwrap_or(false);
+                if !was {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
+                }
+                self.viewer_fullscreen_restore = Some(was);
+            }
+            (false, Some(was)) => {
+                if !was {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
+                }
+                self.viewer_fullscreen_restore = None;
+            }
+            _ => {}
+        }
 
         // egui can lose cross-thread request_repaint wakes on Wayland when the
         // UI is fully parked; the MCP server depends on frames to drain calls,
@@ -40077,10 +40104,7 @@ impl eframe::App for CacheChat {
         {
             return;
         }
-        eframe::set_value(
-            storage,
-            crate::layout::PREFERENCES_KEY,
-            &crate::layout::Preferences {
+        let preferences = crate::layout::Preferences {
                 language: self.language.clone(),
                 info_open: self.info_open,
                 message_text_size: self.message_text_size,
@@ -40107,8 +40131,11 @@ impl eframe::App for CacheChat {
                 shortcut_bindings: self.shortcut_bindings.clone(),
                 auto_lock_duration: self.auto_lock_duration,
                 auto_download: self.auto_download,
-            },
-        );
+            };
+        if self.live {
+            crate::layout::save_preferences_backup(&preferences);
+        }
+        eframe::set_value(storage, crate::layout::PREFERENCES_KEY, &preferences);
         eframe::set_value(storage, SEARCH_RECENTS_KEY, &self.global_recents);
         // ponytail: drafts persist as text-only (entities/formatting are lost on
         // restart) and the 50-entry cap has no recency order (HashMap is

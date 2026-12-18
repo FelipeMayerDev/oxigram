@@ -2089,14 +2089,13 @@ impl Bubble {
                 .binary_search_by_key(&reply_id, |r| r.id)
                 .ok()
                 .and_then(|i| rows.get(i));
-            // A deleted original: tdesktop labels the chip outright in red,
-            // even when a stale local row is still around.
+            // A deleted original: tdesktop shows a single "Deleted message"
+            // line in the plain reply color, even when a stale local row is
+            // still around.
             let deleted_target = deleted.contains(&reply_id);
-            let bar_color = if deleted_target {
-                theme.photo_menu.danger
-            } else if row.outgoing {
+            let bar_color = if row.outgoing {
                 colors.msg_out_reply_bar_color
-            } else if let Some(t) = target {
+            } else if let Some(t) = target.filter(|_| !deleted_target) {
                 appearance::peer_name_color(&colors, t.sender_id.unwrap_or(t.peer_id))
             } else {
                 colors.msg_in_reply_bar_color
@@ -4704,7 +4703,9 @@ fn paint_media_box(
 fn reply_height(name: Option<&Arc<Galley>>, text: Option<&Arc<Galley>>, thumb: bool) -> f32 {
     match (name, text) {
         (Some(name), Some(text)) => {
-            (name.size().y + text.size().y + 7.0).max(if thumb { 40.0 } else { 0.0 })
+            // An empty excerpt (deleted original) is a one-line quote.
+            let text_h = if text.text().is_empty() { 0.0 } else { text.size().y };
+            (name.size().y + text_h + 7.0).max(if thumb { 40.0 } else { 0.0 })
         }
         _ => 0.0,
     }
